@@ -127,6 +127,18 @@ header i {
   background: var(--line);
   margin: 0 6px;
 }
+header .update {
+  background: var(--accent);
+  color: var(--bar);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-weight: 600;
+  margin: 0 4px;
+}
+header .update:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .exit:hover {
   background: #b72536;
   color: white;
