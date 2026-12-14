@@ -59,10 +59,11 @@ async function importPackage() {
     if (!result) return;
     themes = result.themes;
     const installed = themes.filter((t) => t.packageId === result.packageId);
+    const scheme = getComputedStyle(document.documentElement).colorScheme;
     const selected =
       installed.find((t) => t.id === s.theme) ??
       installed.find((t) =>
-        t.name.toLowerCase().includes(s.theme === "Sage" ? "light" : "dark"),
+        t.name.toLowerCase().includes(scheme === "light" ? "light" : "dark"),
       ) ??
       installed[0];
     if (!selected) throw Error("No themes found.");

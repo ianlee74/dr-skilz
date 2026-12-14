@@ -30,7 +30,7 @@ The recovery file is ordinary unencrypted JSON in the application data directory
 
 ## Appearance and integration
 
-Choose Midnight, Sage, Graphite or Espresso in Settings. Midnight is the default. The folded M keeps its graphite colors across all themes.
+Choose Midnight, Sage, Paper, Graphite or Espresso in Settings. Paper pairs a warm ivory background with dark ink and rust accents. Midnight is the default. The folded M keeps its graphite colors across all themes.
 
 Use **Settings → Import theme ZIP** to install a trusted package without extracting it. The importer is compatible with Typora templates that use standard document elements and `#write`. For a package containing `young-dark.css`, `young-light.css` and a shared `young-fonts/` folder, both Young Dark and Young Light appear in the Theme selector. A wrapping repository folder is fine. Settings also accepts individual CSS files.
 

@@ -28,6 +28,20 @@
   --sel: #deedd3;
   --accent: #39672c;
 }
+:root[data-theme="Paper"] {
+  color-scheme: light;
+  --paper: #fff6e8;
+  --panel: #f6e8d5;
+  --bar: #f6e8d5;
+  --ink: #1b140f;
+  --muted: #715947;
+  --accent: #a02d12;
+  --line: #49280736;
+  --sel: #f2cfb0;
+}
+:root[data-theme="Paper"] #write .fence:not(:has(svg)) {
+  background: var(--panel);
+}
 :root[data-theme="Graphite"] {
   --paper: #1a1d21;
   --panel: #252a30;

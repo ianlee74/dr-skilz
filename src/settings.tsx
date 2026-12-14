@@ -41,6 +41,7 @@ function Appearance({
         >
           {[
             "Sage",
+            "Paper",
             "Graphite",
             "Midnight",
             "Espresso",

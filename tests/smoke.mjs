@@ -44,6 +44,10 @@ await launch([dir], async (p, app) => {
   await p.waitForSelector(".katex");
   await p.waitForSelector(".fence svg");
   await p.waitForSelector(".shiki");
+  await p.keyboard.press(mod + "+,");
+  await p.selectOption("select", "Paper");
+  await p.click('[title="Close settings"]');
+  await p.waitForSelector(".shiki.github-light");
   await p.keyboard.press(mod + "+f");
   await p.fill("#find", "ridge");
   await p.press("#find", "Enter");
@@ -71,6 +75,7 @@ await launch([dir], async (p, app) => {
   );
 });
 await launch([], async (p) => {
+  assert.equal(await p.locator("html").getAttribute("data-theme"), "Paper");
   await p.waitForSelector(".cm-content");
   assert.match(await p.locator(".cm-content").innerText(), /Recovery/);
   await p.keyboard.press(mod + "+s");

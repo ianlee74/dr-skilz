@@ -149,6 +149,14 @@ try {
     await p.keyboard.press("Escape");
     await p.click('[title="Settings…"]');
     await p.selectOption("select", "Sage");
+    await p.selectOption("select", "Paper");
+    await p.waitForSelector('html[data-theme="Paper"]');
+    assert.equal(
+      await p
+        .locator(".shell")
+        .evaluate((el) => getComputedStyle(el).backgroundColor),
+      "rgb(255, 246, 232)",
+    );
     await p.setViewportSize({ width: 680, height: 440 });
     await tab("Editor").click();
     await p.getByLabel("Show line numbers").click();
@@ -193,6 +201,17 @@ try {
     await p.waitForSelector(".shell.full");
     await p.keyboard.press("Escape");
     await p.waitForSelector(".shell:not(.full)");
+    await p.waitForFunction(
+      () => window.session?.theme === "Paper" && !window.session.docs[0].raw,
+    );
+    await p.addInitScript(
+      (session) => {
+        window.session = session;
+      },
+      await p.evaluate(() => window.session),
+    );
+    await p.reload();
+    await p.waitForSelector('html[data-theme="Paper"] .shiki.github-light');
     await p.route("**/sample-*.css", (route) =>
       route.fulfill({
         contentType: "text/css",
