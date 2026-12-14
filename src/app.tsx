@@ -178,6 +178,7 @@ async function open(paths: string[], fromList = false) {
     });
   }
   if (!fromList) {
+    for (const p of paths) unhide(p);
     resetSearch();
     void refresh();
     s.hidden = false;
@@ -207,6 +208,7 @@ async function folder(p: string) {
   if (!p) return;
   s.root = p;
   s.hidden = false;
+  s.hide = [];
   rows = [];
   resetSearch();
   full(false);
@@ -227,6 +229,7 @@ async function save(as = false, d = current()) {
     );
     if (!result) return false;
     Object.assign(d, result, { base: text, conflict: false });
+    unhide(result.path);
     persist();
     changed();
     void refresh();
@@ -239,10 +242,10 @@ function saveDoc(doc: Doc) {
   if (!doc.path || doc.conflict) select(doc);
   return save(false, doc);
 }
-async function closeDoc(d: Doc) {
+async function closeDoc(d: Doc): Promise<boolean> {
   if (dirty(d)) {
     const choice = await call("closeDoc");
-    if (!choice || (choice === 1 && !(await save(false, d)))) return;
+    if (!choice || (choice === 1 && !(await save(false, d)))) return false;
   }
   s.docs = s.docs.filter((x) => x !== d);
   if (!s.docs.length) s.docs.push(fresh());
@@ -250,6 +253,16 @@ async function closeDoc(d: Doc) {
   persist();
   changed();
   void refresh();
+  return true;
+}
+function unhide(p: string) {
+  if (s.hide.includes(p)) s.hide = s.hide.filter((x) => x !== p);
+}
+async function remove(path: string, doc?: Doc) {
+  if (doc && !(await closeDoc(doc))) return;
+  if (path && rows.some((x) => x.path === path) && !s.hide.includes(path))
+    s.hide = [...s.hide, path];
+  changed();
 }
 function highlight(step = 0) {
   match = ctl?.search(q, step) || "";
@@ -369,6 +382,7 @@ async function command(cmd: string, args: string[] = []) {
         "Export HTML",
         "Toggle Markdown",
         "Sidebar",
+        "Show Hidden Files",
       ].includes(cmd)
     )
       return;
@@ -394,11 +408,16 @@ async function command(cmd: string, args: string[] = []) {
       return folder((await call("pick", "folder"))[0]);
     case "Close Folder":
       s.root = "";
+      s.hide = [];
       resetSearch();
       void refresh();
       break;
+    case "Show Hidden Files":
+      s.hide = [];
+      break;
     case "Close Document":
-      return closeDoc(d);
+      await closeDoc(d);
+      return;
     case "Save":
     case "Save As…":
       return save(cmd !== "Save");
@@ -607,7 +626,8 @@ function App() {
       doc,
     }))
     .filter((r) => (!q || r.hits) && !rows.some((x) => x.path === r.doc.path));
-  const all: (Row & { doc?: Doc })[] = [...files, ...rows].sort(
+  const shown = rows.filter((r) => !s.hide.includes(r.path));
+  const all: (Row & { doc?: Doc })[] = [...files, ...shown].sort(
     (a, b) => b.time - a.time,
   );
   const bar = searching && (
@@ -761,6 +781,7 @@ function App() {
               {all.map((r) => {
                 const doc = r.doc || s.docs.find((x) => x.path === r.path);
                 const unsaved = !!doc && dirty(doc);
+                const name = doc ? title(doc) : nameOf(r.path);
                 return (
                   <div
                     key={doc?.id || r.path}
@@ -770,6 +791,12 @@ function App() {
                     className={"file " + (doc === d ? "selected" : "")}
                     title={r.path}
                     onClick={() => (doc ? select(doc) : open([r.path], true))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Delete") {
+                        e.preventDefault();
+                        void remove(r.path, doc);
+                      }
+                    }}
                   >
                     <small>
                       <span>{r.folder}</span>
@@ -799,6 +826,14 @@ function App() {
                       <Save />
                     </button>
                   )}
+                  <button
+                    className="remove"
+                    title={"Remove " + name + " from sidebar"}
+                    aria-label={"Remove " + name + " from sidebar"}
+                    onClick={() => void remove(r.path, doc)}
+                  >
+                    <X />
+                  </button>
                   </div>
                 );
               })}
@@ -856,6 +891,7 @@ function App() {
 async function start() {
   const data = await call("start");
   s = { ...empty, ...data.s };
+  if (!Array.isArray(s.hide)) s.hide = [];
   themes = data.themes ?? [];
   update = !!data.update;
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme))

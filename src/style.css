@@ -200,12 +200,37 @@ article {
 .item {
   position: relative;
 }
+.item .file {
+  padding-right: 44px;
+}
 .item.unsaved .file {
-  padding-right: 46px;
+  padding-right: 80px;
+}
+.item > .remove {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 6px;
+  color: var(--muted);
+  opacity: 0;
+}
+.item:hover > .remove,
+.item:focus-within > .remove {
+  opacity: 1;
+}
+.item > .remove:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+@media (hover: none) {
+  .item > .remove {
+    opacity: 1;
+  }
 }
 .item > .save {
   position: absolute;
-  right: 8px;
+  right: 40px;
   top: 50%;
   transform: translateY(-50%);
   padding: 6px;

@@ -75,6 +75,7 @@ try {
         }
         if (a === "read") return { text: files[b] ?? text, time };
         if (a === "base") return "markasset://test/";
+        if (a === "closeDoc") return window.closeChoice ?? 0;
       },
     };
   });
@@ -94,6 +95,29 @@ try {
     if (process.env.MARKUS_SCREENSHOT)
       await p.screenshot({ path: process.env.MARKUS_SCREENSHOT });
     await p.keyboard.press("Escape");
+    const ridge = () => p.locator(".file", { hasText: "Ridge.md" });
+    await p.locator(".item", { hasText: "Ridge.md" }).hover();
+    await p
+      .locator(".item", { hasText: "Ridge.md" })
+      .locator(".remove")
+      .click();
+    await ridge().waitFor({ state: "detached" });
+    await p.waitForFunction(() =>
+      window.session?.hide?.includes("/Trips/Ridge.md"),
+    );
+    await p.keyboard.press("ControlOrMeta+f");
+    await p.fill("#find", "ridge");
+    await p.press("#find", "Enter");
+    await p.waitForSelector('.summary:has-text("2 matches across 1 files")');
+    await p.keyboard.press("Escape");
+    await p.evaluate(() => window.command("Show Hidden Files"));
+    await ridge().waitFor();
+    await p.waitForFunction(() => window.session.hide.length === 0);
+    await ridge().focus();
+    await p.keyboard.press("Delete");
+    await ridge().waitFor({ state: "detached" });
+    await p.evaluate(() => window.command("Show Hidden Files"));
+    await ridge().waitFor();
     await p.click(".ProseMirror h1");
     await p.keyboard.press(
       process.platform === "darwin" ? "Meta+ArrowRight" : "End",
@@ -264,6 +288,18 @@ try {
     sv = await last();
     assert.equal(sv.path, "/Trips/Untitled.md");
     assert.equal(await p.locator(".filename").innerText(), "Trail planner.md");
+    await p.click(".ProseMirror");
+    await p.keyboard.type("x");
+    await p.locator(".file", { hasText: "Untitled" }).click();
+    await p.click(".ProseMirror");
+    await p.keyboard.type(" dirty");
+    await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
+    await p.waitForTimeout(200);
+    assert.equal(await p.locator(".file").count(), 2);
+    await p.evaluate(() => (window.closeChoice = 2));
+    await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
+    await p.waitForFunction(() => window.session.docs.length === 1);
+    await p.locator("aside").waitFor({ state: "detached" });
     assert.equal(await p.locator("header .update").count(), 0);
     await p.evaluate(() => window.command("update-ready"));
     await p.waitForSelector("header .update");

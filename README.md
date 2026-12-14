@@ -20,13 +20,15 @@ Use the menu in the upper left to open a file or folder. The sidebar shows the c
 
 Move the pointer to the top edge to reveal controls in full screen. Type a query and press Enter to search. Each pill counts occurrences in both the filename and the document source. The rendered editor highlights visible matches, so switch to source to find markup. Escape clears search.
 
+To remove an entry from the sidebar, hover it and click ×, or focus it and press Delete. An open document closes as with Close Document, so unsaved changes still prompt you to save or discard. A file listed because a folder is open is hidden instead, and stays hidden (across restarts) until you reopen the folder or choose File → Show Hidden Files. Opening a hidden file directly shows it again.
+
 The rendered editor uses Milkdown and ProseMirror for common Markdown and GitHub-style extensions. Mermaid, KaTeX and Shiki load as needed. Double-click a formula, diagram or code block to edit its Markdown in CodeMirror. Editing in rendered view can normalize whitespace and Markdown delimiters. For exact source formatting or MDX, use source view. Markus does not execute JSX. Pasted images are saved in an adjacent assets directory after the document has a file location.
 
 ## Recovery and saving
 
 A dot beside the filename means there are unsaved changes. Typing updates a recovery snapshot after one second of inactivity by default. Closing the window preserves the session, including unnamed drafts. Closing an individual edited document offers Save, Discard or Cancel. Click the save icon in the title bar (or press Ctrl+S / ⌘S) to save the current document; a new document asks where to save. In the sidebar, documents with unsaved changes show their own save icon. Use Save As to write a copy under a new name. If the original changes externally, clean documents reload and edited documents retain their local version with a conflict notice.
 
-The recovery file is ordinary unencrypted JSON in the application data directory. It includes document paths, settings, unsaved text and its original baseline. Disabling typing recovery still allows session restoration on a normal close. Images pasted into a saved document are separate files and persist if you discard the draft.
+The recovery file is ordinary unencrypted JSON in the application data directory. It includes document paths, hidden sidebar paths, settings, unsaved text and its original baseline. Disabling typing recovery still allows session restoration on a normal close. Images pasted into a saved document are separate files and persist if you discard the draft.
 
 ## Appearance and integration
 
