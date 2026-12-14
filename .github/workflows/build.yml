@@ -24,7 +24,13 @@ jobs:
       - run: npm run build
       - run: npm run test:renderer
       - run: npm run test:desktop
-      - run: npx electron-builder --publish never
+      - name: Package desktop app
+        shell: bash
+        run: |
+          if [[ -z "${CSC_LINK:-}" ]]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+          fi
+          npx electron-builder --publish never
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -41,7 +47,7 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-       github.event.before == '3f0504adfeed96af171e02de55ba5a2fec72aa01' &&
+       github.event.before == 'a73d6252046df19784c0ed24f81ce0a9d155ad8c' &&
        startsWith(github.event.head_commit.message, 'Release Markus v1.0.0'))
     needs: build
     runs-on: ubuntu-latest
