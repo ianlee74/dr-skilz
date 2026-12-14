@@ -55,6 +55,23 @@ npm start
 
 Run the build before the two UI tests. The desktop test reports editor readiness, including process launch. The startup target is two seconds. Measure cold starts on each target system before release.
 
-The Desktop workflow builds Windows NSIS and macOS DMG/ZIP packages. A v-prefixed version tag stages a draft GitHub release with updater metadata. Configure platform signing credentials and macOS notarization for distribution. Updates require a published release and a signed application on macOS.
+## Release batching
+
+Pull requests run desktop checks without scheduling a release. A push to `main` starts a 30-minute quiet period. Another push restarts the timer and cancels any superseded candidate build. The **Release now** workflow can also be run manually on `main` to skip the wait.
+
+Markus considers all changes since the latest published stable release and takes the highest applicable bump once. It uses the merged PR title and description, falling back to the commit message for direct pushes.
+
+| Change | Version bump |
+| --- | --- |
+| `feat!:`, another type with `!`, or a `BREAKING CHANGE:` footer | Major |
+| `feat:` | Minor |
+| `fix:`, `perf:` and unrecognized titles | Patch |
+| `docs:`, `test:`, `ci:`, `build:` and `chore:` | None |
+
+Use one of `release:major`, `release:minor`, `release:patch` or `release:none` to override an individual PR. Conflicting labels stop the batch. A batch with no release-worthy changes produces no release, even when started manually.
+
+Both Windows and macOS must pass tests and package the same version. A separate publication workflow checks that the candidate still matches `main`, records the version in both package files and publishes the tagged installers, updater metadata and generated release notes. Once publication starts, new merges leave it running and form the next batch. The Actions token needs permission to push version commits to `main` and create tags and releases. Manual version tags still stage drafts and are unnecessary for routine updates.
+
+Configure platform signing credentials and macOS notarization for distribution. Updates require a published release and a signed application on macOS.
 
 MIT licensed. See LICENSE.
