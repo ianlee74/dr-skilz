@@ -1,0 +1,214 @@
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+import assert from "node:assert/strict";
+const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+let browser;
+try {
+  browser = await chromium.launch({
+    channel: process.env.BROWSER_CHANNEL || "chrome",
+  });
+  const p = await browser.newPage({ viewport: { width: 1200, height: 780 } });
+  p.on("pageerror", console.error);
+  p.on("console", (m) => {
+    if (m.type() === "error") console.error(m.text().slice(0, 300));
+  });
+  p.setDefaultTimeout(5000);
+  await p.addInitScript(() => {
+    const text =
+      "# Trail planner\n\nFollow the ridge to the lake.\n\n## Route overview\n\n```mermaid\nflowchart LR\n A[Trailhead] --> B[Ridge] --> C[Lake]\n```\n\n$$\nx^2\n$$\n\n```js\nconst hours = 1\n```\n";
+    const path = "/Trips/Trail planner.md",
+      time = Date.now();
+    window.markus = {
+      mac: navigator.platform.startsWith("Mac"),
+      listen: (f) => (window.command = f),
+      persist: (s) => {
+        window.session = structuredClone(s);
+        return "";
+      },
+      call: async (a, b, q, payload) => {
+        if (a === "importTheme")
+          return {
+            packageId: "sample",
+            themes: ["Dark", "Light"].map((name) => ({
+              id: "zip-" + name,
+              packageId: "sample",
+              name: "Sample " + name,
+              url: "/sample-" + name + ".css",
+            })),
+          };
+        if (a === "export") window.exported = payload;
+        if (a === "start")
+          return {
+            s: window.session || {
+              docs: [{ id: "1", path, time, text, base: text, raw: false }],
+              active: "1",
+              root: "/Trips",
+            },
+            files: [],
+          };
+        if (a === "scan")
+          return [
+            {
+              path,
+              folder: "Trips",
+              time,
+              preview: "Follow the ridge to the lake.",
+              hits: q ? 2 : 0,
+            },
+            {
+              path: "/Trips/Ridge.md",
+              folder: "Trips",
+              time,
+              preview: "Other notes",
+              hits: q ? 1 : 0,
+            },
+          ];
+        if (a === "read") return { text, time };
+        if (a === "base") return "markasset://test/";
+      },
+    };
+  });
+  const start = performance.now();
+  await p.goto(server.resolvedUrls.local[0]);
+  try {
+    await p.waitForSelector(".ProseMirror");
+    console.log("Renderer ready", Math.round(performance.now() - start));
+    await p.waitForSelector(".katex");
+    await p.waitForSelector(".fence svg");
+    await p.waitForSelector(".shiki");
+    await p.keyboard.press("ControlOrMeta+f");
+    await p.fill("#find", "ridge");
+    await p.press("#find", "Enter");
+    await p.waitForSelector('.summary:has-text("3 matches")');
+    assert.deepEqual(await p.locator(".file b").allTextContents(), ["2", "1"]);
+    if (process.env.MARKUS_SCREENSHOT)
+      await p.screenshot({ path: process.env.MARKUS_SCREENSHOT });
+    await p.keyboard.press("Escape");
+    await p.click(".ProseMirror h1");
+    await p.keyboard.press(
+      process.platform === "darwin" ? "Meta+ArrowRight" : "End",
+    );
+    await p.keyboard.type(" updated");
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("heading", { name: "Settings" }).waitFor();
+    assert.equal(await p.locator('[role="dialog"]').count(), 0);
+    assert.equal(await p.locator("section").isVisible(), false);
+    const tab = (name) => p.getByRole("tab", { name, exact: true });
+    assert.equal(await p.getByRole("tab").count(), 4);
+    assert.equal(await tab("Appearance").getAttribute("aria-selected"), "true");
+    assert.equal(await p.getByRole("checkbox").count(), 0);
+    if (process.env.SETTINGS_SCREENSHOT)
+      await p.screenshot({ path: process.env.SETTINGS_SCREENSHOT });
+    await tab("Appearance").focus();
+    await p.keyboard.press("ArrowDown");
+    await p.getByRole("tabpanel", { name: "Editor" }).waitFor();
+    assert.equal(await p.locator("select").count(), 0);
+    await p.getByLabel("Spell check prose").click();
+    await tab("Default editor").click();
+    if (process.platform === "darwin") {
+      await p.getByText(/In Finder, choose Get Info/).waitFor();
+    } else {
+      await p
+        .getByRole("button", { name: "Open default apps settings" })
+        .waitFor();
+    }
+    await p.keyboard.press("End");
+    await p.getByRole("tabpanel", { name: "Feedback" }).waitFor();
+    await tab("Editor").click();
+    assert.equal(await p.getByLabel("Spell check prose").isChecked(), false);
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".ProseMirror:focus");
+    await p.keyboard.type("!");
+    assert.match(await p.locator(".ProseMirror h1").innerText(), /updated!$/);
+    await p.keyboard.press("ControlOrMeta+z");
+    assert.doesNotMatch(await p.locator(".ProseMirror h1").innerText(), /!$/);
+    await p.keyboard.press("ControlOrMeta+Shift+z");
+    await p.click('[title="Toggle Markdown"]');
+    await p.waitForSelector(".cm-content");
+    assert.match(await p.locator(".cm-content").innerText(), /updated/);
+    await p.keyboard.press(
+      process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+    );
+    await p.keyboard.type("Recovery");
+    await p.waitForTimeout(1250);
+    assert.match(
+      await p.evaluate(() => window.session.docs[0].text),
+      /Recovery/,
+    );
+    await p.keyboard.press("ControlOrMeta+f");
+    await p.fill("#find", "ridge");
+    await p.press("#find", "Enter");
+    await p.waitForSelector(".found");
+    await p.keyboard.press("Escape");
+    await p.click('[title="Settings…"]');
+    await p.selectOption("select", "Sage");
+    await p.setViewportSize({ width: 680, height: 440 });
+    await tab("Editor").click();
+    await p.getByLabel("Show line numbers").click();
+    await tab("Feedback").click();
+    await p
+      .getByRole("button", { name: "Report a bug" })
+      .scrollIntoViewIfNeeded();
+    assert.equal(
+      await p
+        .locator(".settings")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      true,
+    );
+    await p.click('[title="Close settings"]');
+    await p.waitForSelector(".cm-content:focus");
+    await p.keyboard.type("!");
+    assert.match(
+      await p.locator(".cm-content").innerText(),
+      /Follow the ! to the lake/,
+    );
+    await p.keyboard.press("ControlOrMeta+z");
+    assert.match(
+      await p.locator(".cm-content").innerText(),
+      /Follow the ridge to the lake/,
+    );
+    await p.setViewportSize({ width: 1200, height: 780 });
+    await p.click('[title="Toggle Markdown"]');
+    await p.waitForSelector(".ProseMirror");
+    assert.match(await p.locator(".ProseMirror").innerText(), /Recovery/);
+    await p.evaluate(() => window.command("Close Folder"));
+    await p.keyboard.press("ControlOrMeta+f");
+    await p.waitForSelector("main #find");
+    await p.fill("#find", "updated");
+    await p.press("#find", "Enter");
+    await p.waitForSelector('.bar small:has-text("1 of 1")');
+    await p.keyboard.press("Escape");
+    await p.evaluate(() => window.command("Export HTML"));
+    const html = await p.evaluate(() => window.exported);
+    assert.match(html, /Recovery/);
+    assert.doesNotMatch(html.split("<body>")[1], /contenteditable="true"/);
+    await p.keyboard.press("F11");
+    await p.waitForSelector(".shell.full");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".shell:not(.full)");
+    await p.route("**/sample-*.css", (route) =>
+      route.fulfill({
+        contentType: "text/css",
+        body: ":root { --bg-color: #dedee0; --text-color: #4b4b4e; } #write { max-width:680px }",
+      }),
+    );
+    await p.click('[title^="Settings"]');
+    await p.getByRole("button", { name: /Import theme ZIP/ }).click();
+    await p.waitForFunction(
+      () =>
+        getComputedStyle(document.querySelector(".shell")).backgroundColor ===
+        "rgb(222, 222, 224)",
+    );
+    assert.equal(await p.locator("select").inputValue(), "zip-Light");
+    assert.equal(await p.locator('option[value^="zip-"]').count(), 2);
+    await p.selectOption("select", "Midnight");
+    await p.waitForSelector('link[href^="/sample-"]', { state: "detached" });
+    console.log("Renderer passed");
+  } catch (e) {
+    console.log((await p.locator("body").innerText()).slice(0, 600));
+    throw e;
+  }
+} finally {
+  await browser?.close();
+  server.httpServer.close();
+}

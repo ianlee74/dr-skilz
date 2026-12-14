@@ -1,0 +1,639 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  --paper: #101624;
+  --panel: #1a2439;
+  --bar: #151e31;
+  --ink: #f1f3ff;
+  --muted: #acbad4;
+  --accent: #a8afff;
+  --line: #31405b;
+  --sel: #303e66;
+  --serif: Georgia, "Times New Roman", serif;
+  color-scheme: dark;
+  font:
+    14px "Segoe UI",
+    system-ui,
+    sans-serif;
+}
+:root[data-theme="Sage"] {
+  color-scheme: light;
+  --paper: #fffefa;
+  --panel: #f0f5eb;
+  --bar: #fafbf6;
+  --ink: #20261c;
+  --muted: #576451;
+  --line: #d4dfcc;
+  --sel: #deedd3;
+  --accent: #39672c;
+}
+:root[data-theme="Graphite"] {
+  --paper: #1a1d21;
+  --panel: #252a30;
+  --bar: #21252a;
+  --ink: #f2f4f6;
+  --muted: #b2becb;
+  --accent: #9ed3fb;
+  --line: #39424b;
+  --sel: #33485c;
+}
+:root[data-theme="Espresso"] {
+  --paper: #211a18;
+  --panel: #302520;
+  --bar: #2a211e;
+  --ink: #fff3df;
+  --muted: #d5bda9;
+  --accent: #ffb579;
+  --line: #513e36;
+  --sel: #62402c;
+}
+.shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  color: var(--ink);
+  background: var(--paper);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px;
+  border-radius: 6px;
+}
+button:hover {
+  background: var(--sel);
+}
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.lucide {
+  width: 19px;
+  height: 19px;
+  stroke-width: 1.8;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  min-height: 50px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+header button {
+  -webkit-app-region: no-drag;
+  color: var(--accent);
+}
+header img {
+  width: 29px;
+  margin: 0 5px 0 13px;
+}
+header strong {
+  font-size: 19px;
+  letter-spacing: -0.5px;
+}
+header i {
+  height: 20px;
+  width: 1px;
+  background: var(--line);
+  margin: 0 6px;
+}
+.exit:hover {
+  background: #b72536;
+  color: white;
+}
+.filename {
+  flex: 1;
+  text-align: center;
+  font: 17px var(--serif);
+  padding: 0 8px;
+}
+.filename,
+.file span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.filename b {
+  color: var(--accent);
+  font-size: 14px;
+}
+section,
+main,
+article,
+.list {
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+}
+section,
+main,
+aside {
+  display: flex;
+}
+main,
+aside {
+  flex-direction: column;
+}
+aside {
+  width: clamp(245px, 27%, 355px);
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.list,
+article {
+  overflow: auto;
+  scrollbar-color: var(--line) transparent;
+}
+.list {
+  padding: 9px;
+}
+.file {
+  width: 100%;
+  display: block;
+  text-align: left;
+  padding: 14px 15px;
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid transparent;
+}
+.file.selected {
+  background: var(--sel);
+  border-left-color: var(--accent);
+}
+.file small,
+.file strong {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.file small,
+.summary,
+.bar small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.file time {
+  white-space: nowrap;
+}
+.file strong {
+  font: bold 19px var(--serif);
+  margin: 5px 0;
+}
+.file b {
+  font: 600 12px system-ui;
+  background: var(--accent);
+  color: var(--paper);
+  padding: 2px 8px;
+  border-radius: 20px;
+}
+.file div {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.bar,
+.notice,
+footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+}
+.bar input {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+}
+.bar:focus-within {
+  box-shadow: inset 0 -2px var(--accent);
+}
+.bar button {
+  padding: 3px;
+}
+.summary {
+  padding: 10px 17px 0;
+}
+.notice {
+  justify-content: center;
+  background: var(--sel);
+}
+.notice button,
+footer button,
+.settings button {
+  color: var(--accent);
+}
+footer {
+  border: 0;
+  justify-content: center;
+  padding-bottom: 20px;
+}
+#write {
+  max-width: 910px;
+  margin: auto;
+  padding: clamp(28px, 4vw, 66px) 6% 100px;
+  font: 19px/1.65 var(--serif);
+  overflow-wrap: anywhere;
+}
+.ProseMirror {
+  outline: none;
+  min-height: 65vh;
+}
+.ProseMirror > p:only-child:has(> br:only-child):before {
+  content: "Start writing…";
+  color: var(--muted);
+  position: absolute;
+  pointer-events: none;
+}
+#write h1,
+#write h2,
+#write h3 {
+  line-height: 1.16;
+  margin: 1.05em 0 0.42em;
+  letter-spacing: -0.025em;
+}
+#write h1 {
+  font-size: 2.65em;
+  margin-top: 0;
+}
+#write h2 {
+  font-size: 1.8em;
+}
+#write p {
+  margin: 0.7em 0;
+}
+#write a {
+  color: var(--accent);
+  cursor: pointer;
+}
+#write blockquote {
+  border-left: 4px solid var(--accent);
+  margin-left: 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+#write img,
+#write svg {
+  max-width: 100%;
+}
+#write table {
+  border-collapse: collapse;
+  width: 100%;
+}
+#write td,
+#write th {
+  border: 1px solid var(--line);
+  padding: 5px 12px;
+}
+#write th,
+#write :not(pre) > code {
+  background: var(--panel);
+}
+#write code {
+  font:
+    0.85em/1.65 Consolas,
+    monospace;
+}
+#write .fence {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+  margin: 20px 0;
+}
+.fence > div:first-child:not(:only-child) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: var(--panel);
+  font: 14px system-ui;
+  color: var(--accent);
+}
+#write pre {
+  padding: 14px;
+  margin: 0;
+  background: transparent !important;
+  overflow: auto;
+}
+.fence svg {
+  margin: auto;
+  display: block;
+}
+#source,
+.cm-editor {
+  height: 100%;
+  font:
+    16px/1.7 Consolas,
+    monospace;
+}
+.cm-editor .cm-content {
+  padding: 22px 12px;
+  caret-color: var(--accent);
+}
+.cm-editor .cm-gutters {
+  padding-top: 22px;
+  background: var(--panel);
+  color: var(--muted);
+  border: 0;
+}
+.cm-editor.cm-focused {
+  outline: none;
+}
+.cm-editor .cm-activeLine,
+.cm-editor.cm-focused .cm-selectionBackground {
+  background: var(--sel);
+}
+.cm-editor .cm-cursor {
+  border-color: var(--accent);
+}
+mark,
+.found {
+  background: #ffe381;
+  color: #241707;
+  border-radius: 3px;
+}
+::highlight(results) {
+  background: #ffe381;
+  color: #241707;
+}
+::highlight(current) {
+  background: orange;
+  color: black;
+}
+section[hidden] {
+  display: none !important;
+}
+.settings {
+  flex-direction: row;
+  background: var(--paper);
+}
+.settings-sidebar,
+.settings-content {
+  overflow: auto;
+  scrollbar-color: var(--line) transparent;
+}
+.settings-sidebar {
+  flex: 0 0 clamp(205px, 24%, 300px);
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  padding: 32px 12px;
+}
+.settings-sidebar h1 {
+  font: bold 29px/1.15 var(--serif);
+  margin: 0 14px 26px;
+}
+.settings [role="tab"] {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  gap: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  text-align: left;
+  border: 0;
+  border-left: 3px solid transparent;
+  padding: 13px 12px;
+  margin-bottom: 4px;
+}
+.settings [role="tab"] svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.settings [role="tab"]:hover {
+  background: var(--bar);
+  border-color: transparent;
+}
+.settings [role="tab"][aria-selected="true"] {
+  background: var(--sel);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.settings [aria-selected="true"] svg {
+  color: var(--accent);
+}
+.settings-content {
+  flex: 1;
+  min-width: 0;
+}
+.preferences {
+  max-width: 850px;
+  padding: clamp(30px, 5vh, 60px) clamp(22px, 5vw, 72px);
+}
+.preferences h2 {
+  font: bold 34px/1.15 var(--serif);
+  margin: 0 0 18px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.preferences h3 {
+  font-size: 16px;
+  margin: 20px 0 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.preferences label {
+  padding: 14px 0;
+}
+.preferences label + label {
+  border-top: 1px solid var(--line);
+}
+.settings p {
+  line-height: 1.5;
+  margin: 8px 0;
+  color: var(--muted);
+}
+.settings label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 40px;
+  gap: 16px;
+  cursor: pointer;
+  font-size: 15px;
+}
+.settings select,
+.settings button {
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 13px;
+  cursor: pointer;
+}
+.settings select {
+  min-width: min(200px, 60%);
+}
+.settings button:hover {
+  background: var(--sel);
+  border-color: var(--accent);
+}
+.preference-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.settings .preference-actions {
+  margin-top: 15px;
+}
+.settings input {
+  appearance: none;
+  cursor: pointer;
+  margin: 0;
+  flex: 0 0 36px;
+  height: 21px;
+  border-radius: 12px;
+  background: var(--line);
+  padding: 3px;
+}
+.settings input::before {
+  content: "";
+  display: block;
+  border-radius: 50%;
+  height: 15px;
+  width: 15px;
+  background: var(--ink);
+}
+.settings input:checked {
+  background: var(--accent);
+}
+.settings input:checked::before {
+  background: var(--paper);
+  transform: translateX(15px);
+}
+@media (forced-colors: active) {
+  .settings input {
+    appearance: auto;
+  }
+  .settings input::before {
+    display: none;
+  }
+}
+.full header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  transform: translateY(calc(-100% + 5px));
+  transition: transform 0.16s;
+  z-index: 10;
+}
+.full header:hover,
+.full header:focus-within {
+  transform: none;
+}
+@media print {
+  header,
+  aside,
+  .bar,
+  button,
+  footer,
+  .notice,
+  .settings {
+    display: none !important;
+  }
+  .shell,
+  section,
+  main,
+  article,
+  #write {
+    display: block;
+    height: auto;
+    overflow: visible;
+    padding: 0;
+    max-width: none;
+  }
+  .fence,
+  table {
+    break-inside: avoid;
+  }
+  * {
+    print-color-adjust: exact;
+  }
+}
+#write li[data-item-type="task"] {
+  position: relative;
+  list-style: none;
+  padding-left: 24px;
+  cursor: text;
+}
+#write li[data-item-type="task"]::before {
+  position: absolute;
+  left: 0;
+  top: 0;
+  content: "☐";
+  cursor: pointer;
+  color: var(--accent);
+}
+#write li[data-checked="true"]::before {
+  content: "☑";
+}
+#write .fence:has(svg) {
+  border: 0;
+}
+#write .fence svg .node rect {
+  fill: var(--panel) !important;
+  stroke: var(--accent) !important;
+  stroke-width: 1.5 !important;
+  rx: 8px;
+  ry: 8px;
+  filter: none !important;
+}
+#write .fence svg text,
+#write .fence svg tspan {
+  fill: var(--ink) !important;
+}
+#write .fence svg .flowchart-link {
+  stroke: var(--accent) !important;
+}
+#write .fence svg marker path {
+  fill: var(--accent) !important;
+}
+
+/* Map package colors to the shell while leaving document rules to the theme. */
+:where([data-theme^="zip-"], [data-theme="Imported"]):root {
+  --paper: var(--bg-color, #101624);
+  --ink: var(--text-color, #f1f3ff);
+  --bar: var(--side-bar-bg-color, var(--paper));
+  --accent: var(--primary-color, var(--ink));
+  --sel: var(--active-file-bg-color, var(--selection, #303e66));
+  --panel: var(--side-bar-bg-color, #1a2439);
+  --line: color-mix(in srgb, var(--ink) 18%, var(--paper));
+  --muted: color-mix(in srgb, var(--ink) 75%, var(--paper));
+  --serif: var(--font-family, Georgia, serif);
+}
+:is([data-theme^="zip-"], [data-theme="Imported"]) aside {
+  background: var(--side-bar-bg-color, var(--panel));
+}
+:is([data-theme^="zip-"], [data-theme="Imported"]) .file.selected {
+  color: var(--active-file-text-color, var(--ink));
+  border-left-color: var(--active-file-border-color, var(--accent));
+}
+:is([data-theme^="zip-"], [data-theme="Imported"]) #source .cm-editor {
+  font-family: var(--monospace, monospace);
+}
+.settings select {
+  max-width: 70%;
+}
+.settings [role="status"] {
+  overflow-wrap: anywhere;
+}
