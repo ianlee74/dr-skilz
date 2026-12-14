@@ -18,6 +18,7 @@ try {
       "# Trail planner\n\nFollow the ridge to the lake.\n\n## Route overview\n\n```mermaid\nflowchart LR\n A[Trailhead] --> B[Ridge] --> C[Lake]\n```\n\n$$\nx^2\n$$\n\n```js\nconst hours = 1\n```\n";
     const path = "/Trips/Trail planner.md",
       time = Date.now();
+    const files = {};
     window.markus = {
       mac: navigator.platform.startsWith("Mac"),
       listen: (f) => (window.command = f),
@@ -63,7 +64,13 @@ try {
               hits: q ? 1 : 0,
             },
           ];
-        if (a === "read") return { text, time };
+        if (a === "save") {
+          const p = b.path || "/Trips/Untitled.md";
+          files[p] = b.text;
+          (window.saved ||= []).push({ path: b.path, as: q, others: payload });
+          return { path: p, time: Date.now() };
+        }
+        if (a === "read") return { text: files[b] ?? text, time };
         if (a === "base") return "markasset://test/";
       },
     };
@@ -203,6 +210,38 @@ try {
     assert.equal(await p.locator('option[value^="zip-"]').count(), 2);
     await p.selectOption("select", "Midnight");
     await p.waitForSelector('link[href^="/sample-"]', { state: "detached" });
+    assert.equal(await p.locator('header [title="Save"]').count(), 0);
+    await p.click('[title="Close settings"]');
+    await p.waitForSelector(".ProseMirror");
+    await p.waitForSelector(".filename b");
+    await p.click('header [title="Save"]');
+    await p.waitForSelector(".filename b", { state: "detached" });
+    const last = () => p.evaluate(() => window.saved.at(-1));
+    let sv = await last();
+    assert.equal(sv.path, "/Trips/Trail planner.md");
+    assert.equal(sv.as, false);
+    await p.evaluate(() => window.command("New"));
+    await p.click(".ProseMirror");
+    await p.keyboard.type("Draft notes");
+    await p.waitForSelector(".item .save");
+    assert.equal(await p.locator(".item .save").count(), 1);
+    await p.locator(".file", { hasText: "Trail planner" }).click();
+    await p.click(".item .save");
+    await p.waitForFunction(() => !document.querySelector(".item .save"));
+    sv = await last();
+    assert.equal(sv.as, false);
+    assert.ok(!sv.path);
+    assert.ok(sv.others.includes("/Trips/Trail planner.md"));
+    assert.equal(await p.locator(".filename").innerText(), "Untitled.md");
+    await p.click(".ProseMirror");
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.type(" more");
+    await p.locator(".file", { hasText: "Trail planner" }).click();
+    await p.click(".item .save");
+    await p.waitForFunction(() => !document.querySelector(".item .save"));
+    sv = await last();
+    assert.equal(sv.path, "/Trips/Untitled.md");
+    assert.equal(await p.locator(".filename").innerText(), "Trail planner.md");
     console.log("Renderer passed");
   } catch (e) {
     console.log((await p.locator("body").innerText()).slice(0, 600));

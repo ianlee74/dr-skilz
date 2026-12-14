@@ -171,6 +171,23 @@ article {
   border-bottom: 1px solid var(--line);
   border-left: 3px solid transparent;
 }
+.item {
+  position: relative;
+}
+.item.unsaved .file {
+  padding-right: 46px;
+}
+.item > .save {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 6px;
+  color: var(--accent);
+}
+.item > .save:hover {
+  background: var(--panel);
+}
 .file.selected {
   background: var(--sel);
   border-left-color: var(--accent);

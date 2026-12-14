@@ -24,7 +24,7 @@ The rendered editor uses Milkdown and ProseMirror for common Markdown and GitHub
 
 ## Recovery and saving
 
-A dot beside the filename means there are unsaved changes. Typing updates a recovery snapshot after one second of inactivity by default. Closing the window preserves the session, including unnamed drafts. Closing an individual edited document offers Save, Discard or Cancel. Use Save or Save As to write a document. If the original changes externally, clean documents reload and edited documents retain their local version with a conflict notice.
+A dot beside the filename means there are unsaved changes. Typing updates a recovery snapshot after one second of inactivity by default. Closing the window preserves the session, including unnamed drafts. Closing an individual edited document offers Save, Discard or Cancel. Click the save icon in the title bar (or press Ctrl+S / ⌘S) to save the current document; a new document asks where to save. In the sidebar, documents with unsaved changes show their own save icon. Use Save As to write a copy under a new name. If the original changes externally, clean documents reload and edited documents retain their local version with a conflict notice.
 
 The recovery file is ordinary unencrypted JSON in the application data directory. It includes document paths, settings, unsaved text and its original baseline. Disabling typing recovery still allows session restoration on a normal close. Images pasted into a saved document are separate files and persist if you discard the draft.
 

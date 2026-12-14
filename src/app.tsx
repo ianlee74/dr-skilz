@@ -17,6 +17,7 @@ import {
   Search,
   FilePlus2,
   FolderOpen,
+  Save,
 } from "lucide-react";
 import {
   dirty,
@@ -214,6 +215,10 @@ async function save(as = false, d = current()) {
   } finally {
     saving = false;
   }
+}
+function saveDoc(doc: Doc) {
+  if (!doc.path || doc.conflict) select(doc);
+  return save(false, doc);
 }
 async function closeDoc(d: Doc) {
   if (dirty(d)) {
@@ -671,7 +676,8 @@ function App() {
               {dirty(d) && <b title="Unsaved changes">● </b>}
               {title(d)}
             </span>
-            {icon("Toggle Markdown", d.raw ? <BookOpen /> : <CodeXml />)}
+            {icon("Save", <Save />)}
+            {icon("Toggle Markdown",d.raw ? <BookOpen /> : <CodeXml />)}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
             {icon("Settings…", <Settings />)}
           </>
@@ -721,9 +727,13 @@ function App() {
             <div className="list">
               {all.map((r) => {
                 const doc = r.doc || s.docs.find((x) => x.path === r.path);
+                const unsaved = !!doc && dirty(doc);
                 return (
-                  <button
+                  <div
                     key={doc?.id || r.path}
+                    className={"item" + (unsaved ? " unsaved" : "")}
+                  >
+                  <button
                     className={"file " + (doc === d ? "selected" : "")}
                     title={r.path}
                     onClick={() => (doc ? select(doc) : open([r.path], true))}
@@ -746,6 +756,17 @@ function App() {
                     </strong>
                     <div>{mark(r.preview) || "Empty document"}</div>
                   </button>
+                  {unsaved && (
+                    <button
+                      className="save"
+                      title={"Save " + title(doc)}
+                      aria-label={"Save " + title(doc)}
+                      onClick={() => void saveDoc(doc)}
+                    >
+                      <Save />
+                    </button>
+                  )}
+                  </div>
                 );
               })}
             </div>
