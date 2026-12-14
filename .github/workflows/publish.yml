@@ -24,9 +24,12 @@ jobs:
       SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
       RUN_ID: ${{ github.event.workflow_run.id }}
     steps:
+      # With the repository secret RELEASE_DEPLOY_KEY (a write deploy key that main's ruleset lets
+      # bypass), the version commit is pushed with it; otherwise with the Actions token.
       - uses: actions/checkout@v4
         with:
           ref: main
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24

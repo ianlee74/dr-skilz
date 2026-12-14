@@ -70,7 +70,7 @@ Markus considers all changes since the latest published stable release and takes
 
 Use one of `release:major`, `release:minor`, `release:patch` or `release:none` to override an individual PR. Conflicting labels stop the batch. A batch with no release-worthy changes produces no release, even when started manually.
 
-Both Windows and macOS must pass tests and package the same version. A separate publication workflow checks that the candidate still matches `main`, records the version in both package files and publishes the tagged installers, updater metadata and generated release notes. Once publication starts, new merges leave it running and form the next batch. The Actions token needs permission to push version commits to `main` and create tags and releases. Manual version tags still stage drafts and are unnecessary for routine updates.
+Both Windows and macOS must pass tests and package the same version. A separate publication workflow checks that the candidate still matches `main`, records the version in both package files and publishes the tagged installers, updater metadata and generated release notes. Once publication starts, new merges leave it running and form the next batch. The version commit is pushed with the write deploy key in the repository secret `RELEASE_DEPLOY_KEY` (the Actions token when it is unset), and the `main` ruleset lets deploy keys bypass it, so `main` can require pull requests and checks without blocking releases. The Actions token creates the tags and releases. Manual version tags still stage drafts and are unnecessary for routine updates.
 
 Configure platform signing credentials and macOS notarization for distribution. Updates require a published release and a signed application on macOS.
 
