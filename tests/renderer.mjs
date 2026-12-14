@@ -229,7 +229,10 @@ try {
     await p.keyboard.press("Escape");
     await p.waitForSelector(".shell:not(.full)");
     await p.waitForFunction(
-      () => window.session?.theme === "Paper" && !window.session.docs[0].raw,
+      () =>
+        window.session?.theme === "Paper" &&
+        !window.session.docs[0].raw &&
+        window.session.root === "",
     );
     await p.addInitScript(
       (session) => {
@@ -293,8 +296,9 @@ try {
     await p.locator(".file", { hasText: "Untitled" }).click();
     await p.click(".ProseMirror");
     await p.keyboard.type(" dirty");
+    await p.evaluate(() => (window.log = []));
     await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
-    await p.waitForTimeout(200);
+    await p.waitForFunction(() => window.log.includes("closeDoc"));
     assert.equal(await p.locator(".file").count(), 2);
     await p.evaluate(() => (window.closeChoice = 2));
     await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
