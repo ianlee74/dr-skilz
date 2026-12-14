@@ -95,6 +95,7 @@ function menus() {
       "Open File…|CmdOrCtrl+O",
       "Open Folder…|CmdOrCtrl+Shift+O",
       "Close Folder",
+      "Show Hidden Files",
       "-",
       "Save|CmdOrCtrl+S",
       "Save As…|CmdOrCtrl+Shift+S",
