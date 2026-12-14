@@ -28,6 +28,7 @@ const filters = [{ name: "Markdown and text", extensions }];
 let win: BrowserWindow,
   menu: Menu,
   started = false,
+  updateReady = false,
   serial = 0;
 let pending: string[] = [];
 const send = (cmd: string, args?: string[]) =>
@@ -171,6 +172,18 @@ function menus() {
     );
   else win.setMenu(null);
 }
+function updater() {
+  const { autoUpdater } =
+    require("electron-updater") as typeof import("electron-updater");
+  autoUpdater.autoInstallOnAppQuit = true;
+  if (!autoUpdater.listenerCount("update-downloaded")) {
+    autoUpdater.on("update-downloaded", () => {
+      updateReady = true;
+      if (started) send("update-ready");
+    });
+  }
+  return autoUpdater;
+}
 async function updates(manual: boolean) {
   if (!app.isPackaged) {
     if (manual)
@@ -179,20 +192,20 @@ async function updates(manual: boolean) {
       });
     return;
   }
-  const { autoUpdater } =
-    require("electron-updater") as typeof import("electron-updater");
-  if (!autoUpdater.listenerCount("update-downloaded")) {
-    autoUpdater.on("update-downloaded", () =>
+  const autoUpdater = updater();
+  if (updateReady) {
+    if (manual)
       dialog.showMessageBox(win, {
-        message: "Markus will update when you quit.",
-      }),
-    );
+        message:
+          "An update is ready. Click Update in the title bar to restart and install it.",
+      });
+    return;
   }
   const r = await autoUpdater.checkForUpdates();
   if (manual)
     dialog.showMessageBox(win, {
       message: r?.isUpdateAvailable
-        ? "Downloading an update…"
+        ? "Downloading an update… An Update button will appear in the title bar when it's ready."
         : "Markus is up to date.",
     });
 }
@@ -221,6 +234,7 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
         themes: await listThemes(themes),
         files: pending.filter((p) => allowed.has(p)),
         folder: pending.find((p) => roots.has(p)),
+        update: updateReady,
       };
     }
     case "importTheme": {
@@ -392,6 +406,10 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return;
     case "update":
       return updates(true);
+    case "install":
+      if (!app.isPackaged || !updateReady) throw Error("No update is ready.");
+      updater().quitAndInstall(true, true);
+      return;
     case "about":
       app.showAboutPanel();
       return;

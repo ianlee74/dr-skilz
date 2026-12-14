@@ -89,6 +89,8 @@ let settings = false,
   q = "",
   match = "",
   saving = false;
+let update = false,
+  installing = false;
 let timer: number,
   scanTimer: number,
   ready = false;
@@ -113,6 +115,22 @@ function persist() {
   const problem = api.persist(s);
   if (problem) fail(problem);
   return problem;
+}
+async function installUpdate() {
+  if (installing) return;
+  installing = true;
+  draw();
+  if (persist()) {
+    installing = false;
+    draw();
+    return;
+  }
+  try {
+    await call("install");
+  } catch (e) {
+    installing = false;
+    fail(e);
+  }
 }
 function changed(edit = false) {
   draw();
@@ -414,6 +432,9 @@ async function command(cmd: string, args: string[] = []) {
     case "Report a Bug":
     case "Request a Feature":
       return call("feedback", cmd);
+    case "update-ready":
+      update = true;
+      break;
     case "Check for Updates":
       return call("update");
     case "About Markus":
@@ -683,6 +704,17 @@ function App() {
             {icon("Settings…", <Settings />)}
           </>
         )}
+        {update && (
+          <button
+            className="update"
+            aria-label="Update"
+            title="Restart Markus to install the update"
+            disabled={installing}
+            onClick={installUpdate}
+          >
+            {installing ? "Updating…" : "Update"}
+          </button>
+        )}
         {!s.full && (
           <>
             <i />
@@ -825,6 +857,7 @@ async function start() {
   const data = await call("start");
   s = { ...empty, ...data.s };
   themes = data.themes ?? [];
+  update = !!data.update;
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme))
     s.theme = "Midnight";
   if (!s.docs.length) s.docs.push(fresh());
