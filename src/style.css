@@ -189,9 +189,10 @@ article {
   position: relative;
 }
 .item.unsaved .file {
-  padding-right: 46px;
+  padding-right: 84px;
 }
-.item > .save {
+.item > .save,
+.item > .discard {
   position: absolute;
   right: 8px;
   top: 50%;
@@ -199,6 +200,11 @@ article {
   padding: 6px;
   color: var(--accent);
 }
+.item > .discard {
+  right: 44px;
+  color: var(--muted);
+}
+.item > .discard:hover,
 .item > .save:hover {
   background: var(--panel);
 }

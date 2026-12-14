@@ -26,6 +26,8 @@ The rendered editor uses Milkdown and ProseMirror for common Markdown and GitHub
 
 A dot beside the filename means there are unsaved changes. Typing updates a recovery snapshot after one second of inactivity by default. Closing the window preserves the session, including unnamed drafts. Closing an individual edited document offers Save, Discard or Cancel. Click the save icon in the title bar (or press Ctrl+S / ⌘S) to save the current document; a new document asks where to save. In the sidebar, documents with unsaved changes show their own save icon. Use Save As to write a copy under a new name. If the original changes externally, clean documents reload and edited documents retain their local version with a conflict notice.
 
+To throw away unsaved edits without closing, choose File → Discard Changes or click the discard icon in the title bar or beside the document in the sidebar. A saved file returns to its last saved version (or reloads from disk if it changed there), and an unsaved draft is removed. Discarding asks for confirmation and can't be undone.
+
 The recovery file is ordinary unencrypted JSON in the application data directory. It includes document paths, settings, unsaved text and its original baseline. Disabling typing recovery still allows session restoration on a normal close. Images pasted into a saved document are separate files and persist if you discard the draft.
 
 ## Appearance and integration

@@ -38,6 +38,10 @@ try {
             })),
           };
         if (a === "export") window.exported = payload;
+        if (a === "discard") {
+          (window.discards ||= []).push([b, q]);
+          return window.discardChoice ?? 1;
+        }
         if (a === "start")
           return {
             s: window.session || {
@@ -261,6 +265,46 @@ try {
     sv = await last();
     assert.equal(sv.path, "/Trips/Untitled.md");
     assert.equal(await p.locator(".filename").innerText(), "Trail planner.md");
+    // Discard a saved file's edits
+    await p.locator(".ProseMirror p").first().click();
+    await p.keyboard.press("End");
+    await p.keyboard.type(" zzedit");
+    await p.waitForSelector(".filename b");
+    await p.waitForSelector('header [title="Discard Changes"]');
+    await p.evaluate(() => (window.discardChoice = 0));
+    await p.click('header [title="Discard Changes"]');
+    await p.waitForFunction(() => window.discards?.length === 1);
+    assert.match(await p.locator(".ProseMirror").innerText(), /zzedit/);
+    await p.evaluate(() => (window.discardChoice = 1));
+    await p.click('header [title="Discard Changes"]');
+    await p.waitForSelector(".filename b", { state: "detached" });
+    assert.doesNotMatch(await p.locator(".ProseMirror").innerText(), /zzedit/);
+    assert.ok(
+      await p.evaluate(() =>
+        window.session.docs.every((d) => !d.text.includes("zzedit")),
+      ),
+    );
+    assert.equal(await p.locator('header [title="Discard Changes"]').count(), 0);
+    // Discard a draft from the sidebar
+    await p.evaluate(() => window.command("New"));
+    await p.click(".ProseMirror");
+    await p.keyboard.type("Throwaway");
+    await p.waitForSelector(".item .discard");
+    const rows = await p.locator(".item").count();
+    await p.click(".item.unsaved .discard");
+    await p.waitForFunction((n) => document.querySelectorAll(".item").length < n, rows);
+    assert.ok(
+      await p.evaluate(() =>
+        window.session.docs.every((d) => !d.text.includes("Throwaway")),
+      ),
+    );
+    // Settings mode ignores the command
+    await p.click('header [title="Settings…"]');
+    await p.keyboard.type("");
+    const before = await p.evaluate(() => window.discards.length);
+    await p.evaluate(() => window.command("Discard Changes"));
+    assert.equal(await p.evaluate(() => window.discards.length), before);
+    await p.click('[title="Close settings"]');
     console.log("Renderer passed");
   } catch (e) {
     console.log((await p.locator("body").innerText()).slice(0, 600));

@@ -98,6 +98,7 @@ function menus() {
       "-",
       "Save|CmdOrCtrl+S",
       "Save As…|CmdOrCtrl+Shift+S",
+      "Discard Changes",
       "Close Document|CmdOrCtrl+W",
       "-",
       "Export HTML",
@@ -323,6 +324,23 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
           cancelId: 0,
         })
       ).response;
+    case "discard": {
+      const name = String(a).slice(0, 200);
+      return (
+        await dialog.showMessageBox(win, {
+          type: "warning",
+          message: b
+            ? `Discard ${name}?`
+            : `Discard unsaved changes to ${name}?`,
+          detail: b
+            ? "This draft has never been saved and will be removed."
+            : "This can't be undone.",
+          buttons: ["Cancel", "Discard"],
+          cancelId: 0,
+          defaultId: 0,
+        })
+      ).response;
+    }
     case "image": {
       check(a);
       const dir = path.join(path.dirname(a), "assets");
