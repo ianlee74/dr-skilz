@@ -1,6 +1,6 @@
 # Markus
 
-Markus is a frameless Markdown editor for Windows and macOS built with Electron, TypeScript, React and Vite. It opens a single file in full screen, or lists documents in a flat sidebar when you open several files or a folder.
+Markus is a frameless Markdown editor for Windows and macOS built with Electron, TypeScript, React and Vite. It opens a single file in a clean window with the sidebar hidden, and lists documents in a flat sidebar when you open several files or a folder, or open a file while others are already open. Press F11 for full screen.
 
 ## Working with documents
 

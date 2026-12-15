@@ -82,4 +82,16 @@ await launch([], async (p) => {
   await p.waitForTimeout(350);
   assert.match(fs.readFileSync(file, "utf8"), /Recovery/);
 });
+await launch([file], async (p, app) => {
+  await p.waitForSelector(".cm-content, .ProseMirror");
+  await p.waitForTimeout(300);
+  assert.equal(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].isFullScreen(),
+    ),
+    false,
+  );
+  assert.equal(await p.locator("aside").count(), 0);
+  assert.equal(await p.locator(".shell.full").count(), 0);
+});
 console.log("Passed");
