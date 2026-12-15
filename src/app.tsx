@@ -722,6 +722,17 @@ function App() {
       {content}
     </button>
   );
+  const updateButton = update && (
+    <button
+      className="update"
+      aria-label="Update"
+      title="Restart Markus to install the update"
+      disabled={installing}
+      onClick={installUpdate}
+    >
+      {installing ? "Updating…" : "Update"}
+    </button>
+  );
   return (
     <div className={"shell " + (s.full && !settings ? "full" : "")}>
       {s.theme === "Imported" && <style>{s.custom}</style>}
@@ -753,6 +764,7 @@ function App() {
             <img src="./mark.svg" alt="" />
             <strong>Markus</strong>
             <span className="filename" />
+            {updateButton}
           </>
         ) : (
           <>
@@ -766,23 +778,13 @@ function App() {
               {dirty(d) && <b title="Unsaved changes">● </b>}
               {title(d)}
             </span>
+            {updateButton}
             {dirty(d) && icon("Save", <Save />)}
             {(dirty(d) || d.conflict) && icon("Discard Changes", <Undo2 />)}
             {icon("Toggle Markdown",d.raw ? <BookOpen /> : <CodeXml />)}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
             {icon("Settings…", <Settings />)}
           </>
-        )}
-        {update && (
-          <button
-            className="update"
-            aria-label="Update"
-            title="Restart Markus to install the update"
-            disabled={installing}
-            onClick={installUpdate}
-          >
-            {installing ? "Updating…" : "Update"}
-          </button>
         )}
         {!s.full && (
           <>

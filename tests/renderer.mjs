@@ -534,12 +534,39 @@ try {
     await p.waitForFunction(() => window.session.docs.length === 1);
     await p.locator("aside").waitFor({ state: "detached" });
     assert.equal(await p.locator("header .update").count(), 0);
+    const icons = ["Toggle Markdown", "Full Screen", "Settings…"];
+    const xs = async () =>
+      Promise.all(
+        icons.map(
+          async (t) =>
+            (await p.locator(`header [title="${t}"]`).boundingBox()).x,
+        ),
+      );
+    const before = await xs();
     await p.evaluate(() => window.command("update-ready"));
     await p.waitForSelector("header .update");
     assert.equal(await p.locator("header .update").innerText(), "Update");
+    const after = await xs();
+    before.forEach((x, i) => assert.ok(Math.abs(after[i] - x) < 1));
+    const pill = (await p.locator("header .update").boundingBox()).x;
+    assert.ok(pill < after[0]);
+    assert.ok(
+      await p.evaluate(() =>
+        document
+          .querySelector("header .filename")
+          .nextElementSibling.classList.contains("update"),
+      ),
+    );
     await p.evaluate(() => window.command("Settings…"));
     await p.waitForSelector('[title="Close settings"]');
     assert.equal(await p.locator("header .update").count(), 1);
+    assert.ok(
+      await p.evaluate(() =>
+        document
+          .querySelector("header .filename")
+          .nextElementSibling.classList.contains("update"),
+      ),
+    );
     await p.click('[title="Close settings"]');
     await p.evaluate(() => window.command("Full Screen"));
     await p.waitForSelector(".shell.full");
