@@ -125,6 +125,9 @@ try {
         );
       const discard = async () => {
         await p.click('header [title="Discard Changes"]');
+        await p.waitForSelector("dialog.confirm[open]");
+        await p.click("dialog.confirm button.danger");
+        await p.waitForSelector("dialog.confirm", { state: "detached" });
         await p.locator(".filename b").waitFor({ state: "detached" });
       };
       for (const path of ["/Trips/Messy.md", "/Trips/MessyCrlf.md"]) {
