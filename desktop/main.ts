@@ -15,6 +15,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, scan } from "./files";
+import { scheduleChecks } from "./schedule";
 import { installTheme, listThemes, themeResponse } from "./themes";
 import { empty, extensions, type Session } from "../src/model";
 const mac = process.platform === "darwin";
@@ -490,7 +491,6 @@ else {
     });
     menus();
     win.loadFile(path.join(__dirname, "../dist/index.html"));
-    if (app.isPackaged)
-      setTimeout(() => updates(false).catch(console.error), 15000);
+    if (app.isPackaged) scheduleChecks(() => updates(false));
   });
 }
