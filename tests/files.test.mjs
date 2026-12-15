@@ -4,7 +4,27 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { atomic, restore, snapshot, read, scan } from "../desktop/files.ts";
-import { fresh, empty, reconcile, dirty, row } from "../src/model.ts";
+import {
+  fresh,
+  empty,
+  reconcile,
+  dirty,
+  row,
+  clampZoom,
+} from "../src/model.ts";
+test("zoom is clamped, defaults to 0 and survives a snapshot", (t) => {
+  assert.equal(clampZoom(undefined), 0);
+  assert.equal(clampZoom("2"), 0);
+  assert.equal(clampZoom(NaN), 0);
+  assert.equal(clampZoom(2.4), 2);
+  assert.equal(clampZoom(9), 4);
+  assert.equal(clampZoom(-9), -3);
+  assert.equal(empty.zoom, 0);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "markus-z-")), "recovery.json");
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  snapshot(file, { ...empty, zoom: 2 });
+  assert.equal(restore(file).zoom, 2);
+});
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "markus-unit-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

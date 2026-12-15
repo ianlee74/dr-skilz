@@ -27,6 +27,7 @@ import {
   nameOf,
   row,
   empty,
+  clampZoom,
   reconcile,
   type Session,
   type Doc,
@@ -523,10 +524,17 @@ async function command(cmd: string, args: string[] = []) {
     case "Print":
       return exportDoc(cmd);
     case "Zoom In":
+      return zoom(s.zoom + 1);
     case "Zoom Out":
+      return zoom(s.zoom - 1);
     case "Reset Zoom":
-      return call("zoom", cmd === "Zoom In" ? 1 : cmd === "Zoom Out" ? -1 : 0);
+      return zoom(0);
   }
+  changed();
+}
+function zoom(level: number) {
+  s.zoom = clampZoom(level);
+  void call("zoom", s.zoom);
   changed();
 }
 window.addEventListener(
@@ -542,6 +550,19 @@ window.addEventListener(
       } else if (s.full) full(false);
       return;
     }
+    const zoomKeys: Record<string, string> = {
+      "+": "Zoom In",
+      "=": "Zoom In",
+      "-": "Zoom Out",
+      "0": "Reset Zoom",
+    };
+    const mod = api.mac ? e.metaKey : e.ctrlKey;
+    if (mod && zoomKeys[e.key]) {
+      e.preventDefault();
+      e.stopPropagation();
+      void command(zoomKeys[e.key]);
+      return;
+    }
     if (settings) return;
     const map: Record<string, string> = {
       n: "New",
@@ -555,10 +576,6 @@ window.addEventListener(
       ",": "Settings…",
       B: "Sidebar",
       p: "Print",
-      "+": "Zoom In",
-      "=": "Zoom In",
-      "-": "Zoom Out",
-      "0": "Reset Zoom",
       q: "Quit",
     };
     const cmd =
@@ -574,6 +591,32 @@ window.addEventListener(
     }
   },
   true,
+);
+const WHEEL_STEP = 100;
+let wheelAcc = 0,
+  wheelTimer = 0;
+window.addEventListener(
+  "wheel",
+  (e) => {
+    if (!ready || !(e.ctrlKey || (api.mac && e.metaKey))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const px =
+      e.deltaMode === 1
+        ? e.deltaY * 40
+        : e.deltaMode === 2
+          ? e.deltaY * 800
+          : e.deltaY;
+    wheelAcc += px;
+    clearTimeout(wheelTimer);
+    wheelTimer = window.setTimeout(() => (wheelAcc = 0), 250);
+    if (Math.abs(wheelAcc) >= WHEEL_STEP) {
+      const dir = wheelAcc < 0 ? 1 : -1;
+      wheelAcc = 0;
+      zoom(s.zoom + dir);
+    }
+  },
+  { capture: true, passive: false },
 );
 window.addEventListener(
   "paste",
@@ -990,6 +1033,8 @@ async function start() {
   const data = await call("start");
   s = { ...empty, ...data.s };
   if (!Array.isArray(s.hide)) s.hide = [];
+  s.zoom = clampZoom(s.zoom);
+  void call("zoom", s.zoom);
   themes = data.themes ?? [];
   update = !!data.update;
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme))

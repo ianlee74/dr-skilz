@@ -73,11 +73,32 @@ await launch([dir], async (p, app) => {
     fs.readFileSync(path.join(home, "recovery.json"), "utf8"),
     /Recovery/,
   );
+  await p.keyboard.press(mod + "+=");
+  await p.keyboard.press(mod + "+=");
+  await p.waitForTimeout(300);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(home, "recovery.json"), "utf8")).zoom,
+    2,
+  );
+  assert.equal(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.getZoomLevel(),
+    ),
+    2,
+  );
 });
-await launch([], async (p) => {
+await launch([], async (p, app) => {
   assert.equal(await p.locator("html").getAttribute("data-theme"), "Paper");
   await p.waitForSelector(".cm-content");
   assert.match(await p.locator(".cm-content").innerText(), /Recovery/);
+  const zoomLevel = () =>
+    app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.getZoomLevel(),
+    );
+  assert.equal(await zoomLevel(), 2);
+  await p.keyboard.press(mod + "+0");
+  await p.waitForTimeout(100);
+  assert.equal(await zoomLevel(), 0);
   await p.keyboard.press(mod + "+s");
   await p.waitForTimeout(350);
   assert.match(fs.readFileSync(file, "utf8"), /Recovery/);
