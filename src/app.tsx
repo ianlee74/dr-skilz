@@ -18,6 +18,7 @@ import {
   FilePlus2,
   FolderOpen,
   Save,
+  Undo2,
 } from "lucide-react";
 import {
   dirty,
@@ -247,6 +248,9 @@ async function closeDoc(d: Doc): Promise<boolean> {
     const choice = await call("closeDoc");
     if (!choice || (choice === 1 && !(await save(false, d)))) return false;
   }
+  return removeDoc(d);
+}
+function removeDoc(d: Doc) {
   s.docs = s.docs.filter((x) => x !== d);
   if (!s.docs.length) s.docs.push(fresh());
   if (s.active === d.id) select(s.docs[0]);
@@ -263,6 +267,27 @@ async function remove(path: string, doc?: Doc) {
   if (path && rows.some((x) => x.path === path) && !s.hide.includes(path))
     s.hide = [...s.hide, path];
   changed();
+}
+async function discard(d = current()) {
+  if (saving || !(dirty(d) || d.conflict)) return;
+  if ((await call("discard", title(d), !d.path)) !== 1) return;
+  if (saving || !s.docs.includes(d)) return;
+  clearTimeout(scanTimer);
+  if (!d.path) return removeDoc(d);
+  if (d.conflict) {
+    const disk = await call("read", d.path).catch(() => null);
+    if (!disk) return removeDoc(d);
+    Object.assign(d, {
+      text: disk.text,
+      base: disk.text,
+      time: disk.time,
+      conflict: false,
+    });
+  } else Object.assign(d, { text: d.base, conflict: false });
+  if (current() === d) version++;
+  persist();
+  changed();
+  void refresh();
 }
 function highlight(step = 0) {
   match = ctl?.search(q, step) || "";
@@ -382,6 +407,7 @@ async function command(cmd: string, args: string[] = []) {
         "Export HTML",
         "Toggle Markdown",
         "Sidebar",
+        "Discard Changes",
         "Show Hidden Files",
       ].includes(cmd)
     )
@@ -418,6 +444,8 @@ async function command(cmd: string, args: string[] = []) {
     case "Close Document":
       await closeDoc(d);
       return;
+    case "Discard Changes":
+      return discard(d);
     case "Save":
     case "Save As…":
       return save(cmd !== "Save");
@@ -719,6 +747,7 @@ function App() {
               {title(d)}
             </span>
             {icon("Save", <Save />)}
+            {(dirty(d) || d.conflict) && icon("Discard Changes", <Undo2 />)}
             {icon("Toggle Markdown",d.raw ? <BookOpen /> : <CodeXml />)}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
             {icon("Settings…", <Settings />)}
@@ -818,6 +847,24 @@ function App() {
                   </button>
                   {unsaved && (
                     <button
+                      className="discard"
+                      title={
+                        doc.path
+                          ? "Discard changes to " + title(doc)
+                          : "Discard " + title(doc)
+                      }
+                      aria-label={
+                        doc.path
+                          ? "Discard changes to " + title(doc)
+                          : "Discard " + title(doc)
+                      }
+                      onClick={() => void discard(doc)}
+                    >
+                      <Undo2 />
+                    </button>
+                  )}
+                  {unsaved && (
+                    <button
                       className="save"
                       title={"Save " + title(doc)}
                       aria-label={"Save " + title(doc)}
@@ -846,6 +893,7 @@ function App() {
             <div className="notice">
               File changed or removed on disk. Your copy is preserved.
               <button onClick={() => save(true)}>Save As…</button>
+              <button onClick={() => void discard(d)}>Reload from disk</button>
             </div>
           )}
           <article>

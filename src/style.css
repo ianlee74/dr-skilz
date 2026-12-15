@@ -204,7 +204,7 @@ article {
   padding-right: 44px;
 }
 .item.unsaved .file {
-  padding-right: 80px;
+  padding-right: 116px;
 }
 .item > .remove {
   position: absolute;
@@ -228,7 +228,8 @@ article {
     opacity: 1;
   }
 }
-.item > .save {
+.item > .save,
+.item > .discard {
   position: absolute;
   right: 40px;
   top: 50%;
@@ -236,6 +237,11 @@ article {
   padding: 6px;
   color: var(--accent);
 }
+.item > .discard {
+  right: 76px;
+  color: var(--muted);
+}
+.item > .discard:hover,
 .item > .save:hover {
   background: var(--panel);
 }
