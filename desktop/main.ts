@@ -18,7 +18,7 @@ import { atomic, restore, snapshot, read, scan } from "./files";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
-import { empty, extensions, type Session } from "../src/model";
+import { empty, extensions, clampZoom, type Session } from "../src/model";
 const mac = process.platform === "darwin";
 if (!app.isPackaged && process.env.MARKUS_TEST_HOME)
   app.setPath("userData", process.env.MARKUS_TEST_HOME);
@@ -436,11 +436,11 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
     case "quit":
       win.close();
       return;
-    case "zoom":
-      win.webContents.setZoomLevel(
-        a ? Math.min(4, Math.max(-3, win.webContents.getZoomLevel() + a)) : 0,
-      );
-      return;
+    case "zoom": {
+      const z = clampZoom(a);
+      win.webContents.setZoomLevel(z);
+      return z;
+    }
     case "feedback":
       return shell.openExternal(
         "https://github.com/ianlee74/markus/issues/new?title=" +

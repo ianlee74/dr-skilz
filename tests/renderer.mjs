@@ -25,6 +25,7 @@ try {
       persist: (s) => {
         (window.log ||= []).push("persist");
         window.session = structuredClone(s);
+        sessionStorage.session = JSON.stringify(s);
         return window.failPersist ? "disk full" : "";
       },
       call: async (a, b, q, payload) => {
@@ -41,9 +42,14 @@ try {
             })),
           };
         if (a === "export") window.exported = payload;
+        if (a === "zoom") {
+          (window.zooms ||= []).push(b);
+          return b;
+        }
         if (a === "start")
           return {
-            s: window.session || {
+            s: window.session ||
+              (sessionStorage.session && JSON.parse(sessionStorage.session)) || {
               docs: [{ id: "1", path, time, text, base: text, raw: false }],
               active: "1",
               root: "/Trips",
@@ -87,6 +93,56 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    {
+      const lastZoom = () => p.evaluate(() => window.zooms.at(-1));
+      await p.keyboard.press("ControlOrMeta+=");
+      assert.equal(await lastZoom(), 1);
+      await p.waitForTimeout(150);
+      assert.equal(await p.evaluate(() => window.session.zoom), 1);
+      await p.keyboard.press("ControlOrMeta+0");
+      assert.equal(await lastZoom(), 0);
+      const scroller = () =>
+        p.evaluate(() => {
+          const pm = document.querySelector(".ProseMirror");
+          let el = pm;
+          while (el && el.scrollHeight <= el.clientHeight) el = el.parentElement;
+          return el ? el.scrollTop : 0;
+        });
+      const top = await scroller();
+      await p.mouse.move(600, 400);
+      await p.keyboard.down("Control");
+      await p.mouse.wheel(0, 100);
+      await p.keyboard.up("Control");
+      await p.waitForTimeout(100);
+      assert.equal(await lastZoom(), -1, "wheel down zooms out");
+      assert.equal(await scroller(), top, "ctrl+wheel must not scroll");
+      await p.waitForTimeout(150);
+    }
+    {
+      const lastZoom = () => p.evaluate(() => window.zooms.at(-1));
+      assert.equal(await p.evaluate(() => window.session.zoom), -1);
+      await p.keyboard.down("Control");
+      await p.mouse.wheel(0, -100);
+      await p.mouse.wheel(0, -100);
+      await p.keyboard.up("Control");
+      await p.waitForTimeout(100);
+      assert.equal(await lastZoom(), 1);
+      await p.keyboard.press("ControlOrMeta+0");
+      assert.equal(await lastZoom(), 0);
+      for (let i = 0; i < 3; i++) await p.keyboard.press("ControlOrMeta+=");
+      await p.waitForTimeout(150);
+      await p.reload();
+      await p.waitForSelector(".ProseMirror");
+      assert.equal(await p.evaluate(() => window.zooms[0]), 3);
+      await p.keyboard.press("ControlOrMeta+,");
+      await p.keyboard.press("ControlOrMeta+-");
+      assert.equal(await lastZoom(), 2);
+      await p.keyboard.press("Escape");
+      await p.waitForSelector(".ProseMirror");
+      await p.keyboard.press("ControlOrMeta+0");
+      assert.equal(await lastZoom(), 0);
+      await p.waitForTimeout(150);
+    }
     {
       const body =
         "Setext title\n============\n\n* one\n* two\n\nSome __bold__ text\n\n## Second\n\n| a | b |\n|---|---|\n| 1 | 2 |";

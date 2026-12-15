@@ -29,7 +29,14 @@ export type Session = {
   wrap: boolean;
   lines: boolean;
   hide: string[];
+  zoom: number;
 };
+export const ZOOM_MIN = -3,
+  ZOOM_MAX = 4;
+export function clampZoom(z: unknown): number {
+  const n = typeof z === "number" && Number.isFinite(z) ? Math.round(z) : 0;
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
+}
 export const empty: Session = {
   docs: [],
   active: "",
@@ -43,6 +50,7 @@ export const empty: Session = {
   wrap: true,
   lines: true,
   hide: [],
+  zoom: 0,
 };
 export const nameOf = (p: string) => p.split(/[\\/]/).pop() || "Untitled";
 export function count(text: string, q: string) {
