@@ -136,6 +136,8 @@ export async function mount(
 ): Promise<Controller> {
   let visual = previews(o);
   let scheme = getComputedStyle(document.documentElement).colorScheme;
+  let clean: string | undefined;
+  let last: string | undefined;
   const editor = await Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, parent);
@@ -175,12 +177,18 @@ export async function mount(
           tr,
         ) {
           this.updateState(this.state.apply(tr));
-          if (tr.docChanged) {
-            let s = ctx.get(serializerCtx)(this.state.doc);
-            if (o.text.startsWith("\uFEFF")) s = "\uFEFF" + s;
-            if (o.text.includes("\r\n")) s = s.replace(/\r?\n/g, "\r\n");
-            o.change(s);
+          if (!tr.docChanged || clean === undefined) return;
+          const raw = ctx.get(serializerCtx)(this.state.doc);
+          if (raw === last) return;
+          last = raw;
+          if (raw === clean) {
+            o.change(o.text);
+            return;
           }
+          let s = raw;
+          if (o.text.startsWith("\uFEFF")) s = "\uFEFF" + s;
+          if (o.text.includes("\r\n")) s = s.replace(/\r?\n/g, "\r\n");
+          o.change(s);
         },
       });
     })
@@ -196,6 +204,7 @@ export async function mount(
     .use(inline)
     .create();
   const view = editor.ctx.get(editorViewCtx);
+  clean = last = editor.ctx.get(serializerCtx)(view.state.doc);
   view.focus();
   let index = 0;
   return {
