@@ -292,8 +292,10 @@ try {
     await p.click('[title="Close settings"]');
     await p.waitForSelector(".ProseMirror");
     await p.waitForSelector(".filename b");
+    assert.equal(await p.locator('header [title="Save"]').count(), 1);
     await p.click('header [title="Save"]');
     await p.waitForSelector(".filename b", { state: "detached" });
+    assert.equal(await p.locator('header [title="Save"]').count(), 0);
     const last = () => p.evaluate(() => window.saved.at(-1));
     let sv = await last();
     assert.equal(sv.path, "/Trips/Trail planner.md");
@@ -325,6 +327,7 @@ try {
     await p.keyboard.press("End");
     await p.keyboard.type(" zzedit");
     await p.waitForSelector(".filename b");
+    await p.waitForSelector('header [title="Save"]');
     await p.waitForSelector('header [title="Discard Changes"]');
     await p.click('header [title="Discard Changes"]');
     await p.waitForSelector("dialog.confirm[open]");
@@ -373,6 +376,7 @@ try {
       ),
     );
     assert.equal(await p.locator('header [title="Discard Changes"]').count(), 0);
+    assert.equal(await p.locator('header [title="Save"]').count(), 0);
     // Discard a draft from the sidebar
     await p.evaluate(() => window.command("New"));
     await p.click(".ProseMirror");
