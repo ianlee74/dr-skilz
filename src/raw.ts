@@ -5,6 +5,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { Decoration } from "@codemirror/view";
 import { Compartment, StateEffect, StateField, Text } from "@codemirror/state";
 import { SearchCursor } from "@codemirror/search";
+import { markdownHighlight } from "./highlight";
 import type { Controller, Options } from "./editor";
 export function mount(parent: HTMLElement, o: Options): Controller {
   const set = StateEffect.define<string>();
@@ -43,6 +44,7 @@ export function mount(parent: HTMLElement, o: Options): Controller {
       minimalSetup,
       keymap.of([indentWithTab]),
       markdown(),
+      markdownHighlight,
       marks,
       highlightActiveLine(),
       numbers.of(o.lines ? lineNumbers() : []),
