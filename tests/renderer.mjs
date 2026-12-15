@@ -41,10 +41,6 @@ try {
             })),
           };
         if (a === "export") window.exported = payload;
-        if (a === "discard") {
-          (window.discards ||= []).push([b, q]);
-          return window.discardChoice ?? 1;
-        }
         if (a === "start")
           return {
             s: window.session || {
@@ -79,7 +75,6 @@ try {
         }
         if (a === "read") return { text: files[b] ?? text, time };
         if (a === "base") return "markasset://test/";
-        if (a === "closeDoc") return window.closeChoice ?? 0;
       },
     };
   });
@@ -301,13 +296,46 @@ try {
     await p.keyboard.type(" zzedit");
     await p.waitForSelector(".filename b");
     await p.waitForSelector('header [title="Discard Changes"]');
-    await p.evaluate(() => (window.discardChoice = 0));
     await p.click('header [title="Discard Changes"]');
-    await p.waitForFunction(() => window.discards?.length === 1);
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.equal(
+      await p.evaluate(() => document.activeElement?.textContent),
+      "Cancel",
+    );
+    // Themed with the active theme's panel colour
+    assert.match(
+      await p.evaluate(
+        () => getComputedStyle(document.querySelector("dialog.confirm")).backgroundColor,
+      ),
+      /^rgb\(/,
+    );
+    // Escape cancels without touching other state
+    await p.keyboard.press("Escape");
+    await p.waitForSelector("dialog.confirm", { state: "detached" });
     assert.match(await p.locator(".ProseMirror").innerText(), /zzedit/);
-    await p.evaluate(() => (window.discardChoice = 1));
+    assert.equal(await p.locator(".shell.full").count(), 0);
+    // Cancel button
     await p.click('header [title="Discard Changes"]');
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.click("dialog.confirm button >> nth=0");
+    await p.waitForSelector("dialog.confirm", { state: "detached" });
+    assert.match(await p.locator(".ProseMirror").innerText(), /zzedit/);
+    // Backdrop click cancels
+    await p.click('header [title="Discard Changes"]');
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.mouse.click(5, 5);
+    await p.waitForSelector("dialog.confirm", { state: "detached" });
+    assert.match(await p.locator(".ProseMirror").innerText(), /zzedit/);
+    // Discard
+    await p.click('header [title="Discard Changes"]');
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.click("dialog.confirm button.danger");
     await p.waitForSelector(".filename b", { state: "detached" });
+    assert.ok(
+      await p.evaluate(
+        () => !window.log.includes("discard") && !window.log.includes("closeDoc"),
+      ),
+    );
     assert.doesNotMatch(await p.locator(".ProseMirror").innerText(), /zzedit/);
     assert.ok(
       await p.evaluate(() =>
@@ -322,6 +350,12 @@ try {
     await p.waitForSelector(".item .discard");
     const rows = await p.locator(".item").count();
     await p.click(".item.unsaved .discard");
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.match(
+      await p.locator("dialog.confirm h2").innerText(),
+      /^Discard Untitled( \d+)?\?$/,
+    );
+    await p.click("dialog.confirm button.danger");
     await p.waitForFunction((n) => document.querySelectorAll(".item").length < n, rows);
     assert.ok(
       await p.evaluate(() =>
@@ -331,9 +365,8 @@ try {
     // Settings mode ignores the command
     await p.click('header [title="Settings…"]');
     await p.keyboard.type("");
-    const before = await p.evaluate(() => window.discards.length);
     await p.evaluate(() => window.command("Discard Changes"));
-    assert.equal(await p.evaluate(() => window.discards.length), before);
+    assert.equal(await p.locator("dialog.confirm").count(), 0);
     await p.click('[title="Close settings"]');
     await p.click(".ProseMirror");
     await p.keyboard.type("x");
@@ -342,10 +375,16 @@ try {
     await p.keyboard.type(" dirty");
     await p.evaluate(() => (window.log = []));
     await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
-    await p.waitForFunction(() => window.log.includes("closeDoc"));
+    await p.waitForSelector("dialog.confirm[open]");
+    // No stacking while open
+    await p.keyboard.press("Control+w");
+    assert.equal(await p.locator("dialog[open]").count(), 1);
+    await p.click("dialog.confirm button >> nth=0");
+    await p.waitForSelector("dialog.confirm", { state: "detached" });
     assert.equal(await p.locator(".file").count(), 2);
-    await p.evaluate(() => (window.closeChoice = 2));
     await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.click("dialog.confirm button.danger");
     await p.waitForFunction(() => window.session.docs.length === 1);
     await p.locator("aside").waitFor({ state: "detached" });
     assert.equal(await p.locator("header .update").count(), 0);

@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useLayoutEffect, useRef } from "react";
+import { confirm, ConfirmDialog, isAsking } from "./confirm";
 import {
   Menu,
   ArrowLeft,
@@ -245,7 +246,15 @@ function saveDoc(doc: Doc) {
 }
 async function closeDoc(d: Doc): Promise<boolean> {
   if (dirty(d)) {
-    const choice = await call("closeDoc");
+    const choice = await confirm({
+      title: `Save changes to ${title(d).slice(0, 200)}?`,
+      detail: "Closing the window instead keeps your recovery copy.",
+      buttons: [
+        { label: "Cancel", value: 0 },
+        { label: "Discard", kind: "danger", value: 2 },
+        { label: "Save", kind: "primary", value: 1 },
+      ],
+    });
     if (!choice || (choice === 1 && !(await save(false, d)))) return false;
   }
   return removeDoc(d);
@@ -270,7 +279,15 @@ async function remove(path: string, doc?: Doc) {
 }
 async function discard(d = current()) {
   if (saving || !(dirty(d) || d.conflict)) return;
-  if ((await call("discard", title(d), !d.path)) !== 1) return;
+  const name = title(d).slice(0, 200);
+  const choice = await confirm({
+    title: !d.path ? `Discard ${name}?` : `Discard unsaved changes to ${name}?`,
+    detail: !d.path
+      ? "This draft has never been saved and will be removed."
+      : "This can't be undone.",
+    buttons: [{ label: "Cancel" }, { label: "Discard", kind: "danger" }],
+  });
+  if (choice !== 1) return;
   if (saving || !s.docs.includes(d)) return;
   clearTimeout(scanTimer);
   if (!d.path) return removeDoc(d);
@@ -393,6 +410,7 @@ function backToEditor() {
   });
 }
 async function command(cmd: string, args: string[] = []) {
+  if (isAsking() && !["files", "folder", "update-ready"].includes(cmd)) return;
   const d = current();
   if (settings) {
     if (cmd === "Close Document") return backToEditor();
@@ -500,7 +518,7 @@ async function command(cmd: string, args: string[] = []) {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (!ready) return;
+    if (!ready || isAsking()) return;
     if (e.key === "Escape") {
       if (settings) {
         backToEditor();
@@ -933,6 +951,7 @@ function App() {
           }}
         />
       )}
+      <ConfirmDialog restore={() => ctl?.focus()} />
     </div>
   );
 }
