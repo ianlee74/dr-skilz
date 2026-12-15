@@ -90,7 +90,7 @@ export async function scan(
           else {
             const h = await fs.promises.open(p, "r");
             try {
-              const b = Buffer.alloc(768);
+              const b = Buffer.alloc(2048);
               const { bytesRead } = await h.read(b);
               content = b.toString("utf8", 0, bytesRead);
             } finally {

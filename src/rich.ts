@@ -10,12 +10,99 @@ import { commonmark, inlineCodeAttr } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
 import { history } from "@milkdown/kit/plugin/history";
 import { clipboard } from "@milkdown/kit/plugin/clipboard";
-import { $remark, $nodeSchema, insert } from "@milkdown/kit/utils";
+import { $remark, $nodeSchema, $prose, insert } from "@milkdown/kit/utils";
+import { Plugin } from "@milkdown/kit/prose/state";
+import { splitFrontmatter } from "./model";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import remarkMath from "remark-math";
 import type { Controller, Options } from "./editor";
 import { previews } from "./visuals";
 const math = $remark("mathPlugin", () => remarkMath);
+// Splits a leading YAML block off before parsing and emits a `yaml` mdast node.
+const frontmatterRemark = $remark(
+  "frontmatterPlugin",
+  () =>
+    function (this: any) {
+      const data = this.data();
+      (data.toMarkdownExtensions ||= []).push({
+        handlers: {
+          yaml: (n: { value: string }) =>
+            n.value ? `---\n${n.value}\n---` : "---\n---",
+        },
+      });
+      const parse = this.parser;
+      this.parser = (doc: string, file: unknown) => {
+        const { yaml, body } = splitFrontmatter(doc);
+        if (yaml === null) return parse(doc, file);
+        const tree = parse(body, file);
+        tree.children.unshift({ type: "yaml", value: yaml });
+        return tree;
+      };
+    },
+);
+const frontmatter = $nodeSchema("frontmatter", () => ({
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  defining: true,
+  isolating: true,
+  attrs: { value: { default: "" } },
+  parseDOM: [
+    {
+      tag: "div[data-frontmatter]",
+      preserveWhitespace: "full" as const,
+      getAttrs: (d: HTMLElement | string) => ({
+        value: (d as HTMLElement).textContent ?? "",
+      }),
+    },
+  ],
+  toDOM: (n) => ["div", { "data-frontmatter": "" }, n.attrs.value],
+  parseMarkdown: {
+    match: (n) => n.type === "yaml",
+    runner: (s, n, t) => {
+      s.addNode(t, { value: n.value as string });
+    },
+  },
+  toMarkdown: {
+    match: (n) => n.type.name === "frontmatter",
+    runner: (s, n) => {
+      s.addNode("yaml", undefined, n.attrs.value);
+    },
+  },
+}));
+const guard = $prose(
+  () =>
+    new Plugin({
+      appendTransaction(trs, _old, state) {
+        if (!trs.some((t) => t.docChanged)) return null;
+        const { schema, doc } = state;
+        const tr = state.tr;
+        let changed = false;
+        doc.forEach((node, offset, i) => {
+          if (node.type.name !== "frontmatter" || i === 0) return;
+          const v = node.attrs.value as string;
+          tr.replaceWith(
+            tr.mapping.map(offset),
+            tr.mapping.map(offset + node.nodeSize),
+            schema.nodes.code_block.create(
+              { language: "yaml" },
+              v ? schema.text(v) : null,
+            ),
+          );
+          changed = true;
+        });
+        if (
+          doc.childCount === 1 &&
+          doc.firstChild!.type.name === "frontmatter"
+        ) {
+          tr.insert(tr.doc.content.size, schema.nodes.paragraph.create());
+          changed = true;
+        }
+        return changed ? tr : null;
+      },
+    }),
+);
 function formula(type: string, inline: boolean) {
   return $nodeSchema(type, () => ({
     inline,
@@ -102,6 +189,9 @@ export async function mount(
     .use(history)
     .use(clipboard)
     .use(math)
+    .use(frontmatterRemark)
+    .use(frontmatter)
+    .use(guard)
     .use(block)
     .use(inline)
     .create();

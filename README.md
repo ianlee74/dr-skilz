@@ -22,7 +22,7 @@ Move the pointer to the top edge to reveal controls in full screen. Type a query
 
 To remove an entry from the sidebar, hover it and click ×, or focus it and press Delete. An open document closes as with Close Document, so unsaved changes still prompt you to save or discard. A file listed because a folder is open is hidden instead, and stays hidden (across restarts) until you reopen the folder or choose File → Show Hidden Files. Opening a hidden file directly shows it again.
 
-The rendered editor uses Milkdown and ProseMirror for common Markdown and GitHub-style extensions. Mermaid, KaTeX and Shiki load as needed. Double-click a formula, diagram or code block to edit its Markdown in CodeMirror. Editing in rendered view can normalize whitespace and Markdown delimiters. For exact source formatting or MDX, use source view. Markus does not execute JSX. Pasted images are saved in an adjacent assets directory after the document has a file location.
+The rendered editor uses Milkdown and ProseMirror for common Markdown and GitHub-style extensions. Mermaid, KaTeX and Shiki load as needed. Double-click a formula, diagram or code block to edit its Markdown in CodeMirror. YAML frontmatter at the top of a file appears as a Frontmatter card and is kept as written; double-click it to edit in source view. Editing in rendered view can normalize whitespace and Markdown delimiters. For exact source formatting or MDX, use source view. Markus does not execute JSX. Pasted images are saved in an adjacent assets directory after the document has a file location.
 
 ## Recovery and saving
 

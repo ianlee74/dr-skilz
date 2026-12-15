@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { atomic, restore, snapshot, read, scan } from "../desktop/files.ts";
-import { fresh, empty, reconcile, dirty } from "../src/model.ts";
+import { fresh, empty, reconcile, dirty, row } from "../src/model.ts";
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "markus-unit-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -64,6 +64,31 @@ test("nested search counts title, contents and open edits, newest first", async 
     ],
   );
   assert.equal(found[0].folder, "Trips");
+});
+test("sidebar preview skips frontmatter", async (t) => {
+  const fmText = "---\nname: x\ndescription: Plans hikes\n---\n\n# Title\nBody";
+  const r = (text, q = "") => row("/a.md", "", 0, text, q);
+  assert.equal(r(fmText).preview, "Plans hikes");
+  assert.equal(r("﻿" + fmText.replace(/\n/g, "\r\n")).preview, "Plans hikes");
+  const none = "---\nname: x\n---\n\n# Title\nBody";
+  assert.ok(r(none).preview.startsWith("Title Body"));
+  assert.ok(
+    r("---\nname: x\ndescription: >\n  long\n---\n\n# Title\nBody").preview.startsWith(
+      "Title Body",
+    ),
+  );
+  const cut = r("---\nname: x\ndescription: >\n  lo").preview;
+  assert.ok(!cut.includes("---") && !cut.includes("name:"));
+  const hit = r(fmText, "name: x");
+  assert.ok(hit.hits >= 1);
+  assert.ok(hit.preview.includes("name: x"));
+  const root = fixture(t);
+  fs.writeFileSync(
+    path.join(root, "skill.md"),
+    "---\nname: x\nnotes: " + "z".repeat(1000) + "\ndescription: Far away\n---\n\n# T\n",
+  );
+  const found = await scan(root, "", new Map(), new Set(), () => false);
+  assert.equal(found[0].preview, "Far away");
 });
 test("non UTF-8 input cannot be silently rewritten", (t) => {
   const p = path.join(fixture(t), "binary.md");

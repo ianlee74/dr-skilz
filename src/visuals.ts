@@ -42,6 +42,33 @@ export function previews(o: Options) {
       } catch {}
       return { dom };
     },
+    frontmatter(node) {
+      const value = String(node.attrs.value),
+        dom = document.createElement("div"),
+        head = document.createElement("div"),
+        body = document.createElement("div"),
+        pre = document.createElement("pre");
+      dom.className = "fence frontmatter";
+      dom.spellcheck = false;
+      head.textContent = "Frontmatter";
+      pre.textContent = value;
+      body.append(pre);
+      dom.append(head, body);
+      return run(dom, async () => {
+        if (!value.trim()) {
+          pre.textContent = "(empty)";
+          pre.className = "empty";
+          return;
+        }
+        const light =
+          getComputedStyle(document.documentElement).colorScheme === "light";
+        const { codeToHtml } = await import("shiki/bundle/web");
+        body.innerHTML = await codeToHtml(value, {
+          lang: "yaml",
+          theme: light ? "github-light" : "github-dark",
+        });
+      });
+    },
     code_block(node) {
       const dom = document.createElement("div"),
         body = document.createElement("div"),

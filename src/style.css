@@ -404,6 +404,13 @@ footer {
   font: 14px system-ui;
   color: var(--accent);
 }
+#write .fence.frontmatter {
+  font-size: 0.9em;
+}
+#write .fence.frontmatter pre.empty {
+  opacity: 0.55;
+  font-style: italic;
+}
 #write pre {
   padding: 14px;
   margin: 0;

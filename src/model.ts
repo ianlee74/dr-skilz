@@ -47,6 +47,24 @@ export const nameOf = (p: string) => p.split(/[\\/]/).pop() || "Untitled";
 export function count(text: string, q: string) {
   return q ? text.toLowerCase().split(q.toLowerCase()).length - 1 : 0;
 }
+const fm =
+  /^﻿?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+export function splitFrontmatter(text: string): {
+  yaml: string | null;
+  body: string;
+} {
+  const m = fm.exec(text);
+  if (m) return { yaml: m[1] ?? "", body: text.slice(m[0].length) };
+  const open = /^﻿?---[ \t]*\r?\n/.exec(text);
+  if (open) return { yaml: text.slice(open[0].length), body: "" };
+  return { yaml: null, body: text };
+}
+function summary(text: string) {
+  const { yaml, body } = splitFrontmatter(text);
+  if (yaml === null) return text;
+  const d = /^description:[ \t]*([^|>\s].*)$/m.exec(yaml)?.[1].trim();
+  return d?.replace(/^(["'])(.*)\1$/, "$2") || body.trimStart();
+}
 export function row(
   path: string,
   folder: string,
@@ -55,15 +73,18 @@ export function row(
   q: string,
 ): Row {
   const i = text.toLowerCase().indexOf(q.toLowerCase());
+  const hit = !!q && i >= 0;
   const start = Math.max(0, i - 30);
+  const source = hit ? text : summary(text);
+  const from = hit ? start : 0;
   return {
     path,
     folder,
     time,
     preview:
-      (start ? "…" : "") +
-      text
-        .slice(start, start + 170)
+      (from ? "…" : "") +
+      source
+        .slice(from, from + 170)
         .replace(/^#+\s*/, "")
         .replace(/\s+/g, " "),
     hits: count(text, q) + count(nameOf(path), q),
