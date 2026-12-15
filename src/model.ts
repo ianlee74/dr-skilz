@@ -27,6 +27,7 @@ export type Session = {
   autosave: boolean;
   wrap: boolean;
   lines: boolean;
+  hide: string[];
 };
 export const empty: Session = {
   docs: [],
@@ -40,6 +41,7 @@ export const empty: Session = {
   autosave: true,
   wrap: true,
   lines: true,
+  hide: [],
 };
 export const nameOf = (p: string) => p.split(/[\\/]/).pop() || "Untitled";
 export function count(text: string, q: string) {

@@ -23,10 +23,13 @@ try {
       mac: navigator.platform.startsWith("Mac"),
       listen: (f) => (window.command = f),
       persist: (s) => {
+        (window.log ||= []).push("persist");
         window.session = structuredClone(s);
-        return "";
+        return window.failPersist ? "disk full" : "";
       },
       call: async (a, b, q, payload) => {
+        (window.log ||= []).push(a);
+        if (a === "install") window.installed = true;
         if (a === "importTheme")
           return {
             packageId: "sample",
@@ -76,6 +79,7 @@ try {
         }
         if (a === "read") return { text: files[b] ?? text, time };
         if (a === "base") return "markasset://test/";
+        if (a === "closeDoc") return window.closeChoice ?? 0;
       },
     };
   });
@@ -95,6 +99,29 @@ try {
     if (process.env.MARKUS_SCREENSHOT)
       await p.screenshot({ path: process.env.MARKUS_SCREENSHOT });
     await p.keyboard.press("Escape");
+    const ridge = () => p.locator(".file", { hasText: "Ridge.md" });
+    await p.locator(".item", { hasText: "Ridge.md" }).hover();
+    await p
+      .locator(".item", { hasText: "Ridge.md" })
+      .locator(".remove")
+      .click();
+    await ridge().waitFor({ state: "detached" });
+    await p.waitForFunction(() =>
+      window.session?.hide?.includes("/Trips/Ridge.md"),
+    );
+    await p.keyboard.press("ControlOrMeta+f");
+    await p.fill("#find", "ridge");
+    await p.press("#find", "Enter");
+    await p.waitForSelector('.summary:has-text("2 matches across 1 files")');
+    await p.keyboard.press("Escape");
+    await p.evaluate(() => window.command("Show Hidden Files"));
+    await ridge().waitFor();
+    await p.waitForFunction(() => window.session.hide.length === 0);
+    await ridge().focus();
+    await p.keyboard.press("Delete");
+    await ridge().waitFor({ state: "detached" });
+    await p.evaluate(() => window.command("Show Hidden Files"));
+    await ridge().waitFor();
     await p.click(".ProseMirror h1");
     await p.keyboard.press(
       process.platform === "darwin" ? "Meta+ArrowRight" : "End",
@@ -206,7 +233,10 @@ try {
     await p.keyboard.press("Escape");
     await p.waitForSelector(".shell:not(.full)");
     await p.waitForFunction(
-      () => window.session?.theme === "Paper" && !window.session.docs[0].raw,
+      () =>
+        window.session?.theme === "Paper" &&
+        !window.session.docs[0].raw &&
+        window.session.root === "",
     );
     await p.addInitScript(
       (session) => {
@@ -305,6 +335,51 @@ try {
     await p.evaluate(() => window.command("Discard Changes"));
     assert.equal(await p.evaluate(() => window.discards.length), before);
     await p.click('[title="Close settings"]');
+    await p.click(".ProseMirror");
+    await p.keyboard.type("x");
+    await p.locator(".file", { hasText: "Untitled" }).click();
+    await p.click(".ProseMirror");
+    await p.keyboard.type(" dirty");
+    await p.evaluate(() => (window.log = []));
+    await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
+    await p.waitForFunction(() => window.log.includes("closeDoc"));
+    assert.equal(await p.locator(".file").count(), 2);
+    await p.evaluate(() => (window.closeChoice = 2));
+    await p.locator(".item", { hasText: "Untitled" }).locator(".remove").click();
+    await p.waitForFunction(() => window.session.docs.length === 1);
+    await p.locator("aside").waitFor({ state: "detached" });
+    assert.equal(await p.locator("header .update").count(), 0);
+    await p.evaluate(() => window.command("update-ready"));
+    await p.waitForSelector("header .update");
+    assert.equal(await p.locator("header .update").innerText(), "Update");
+    await p.evaluate(() => window.command("Settings…"));
+    await p.waitForSelector('[title="Close settings"]');
+    assert.equal(await p.locator("header .update").count(), 1);
+    await p.click('[title="Close settings"]');
+    await p.evaluate(() => window.command("Full Screen"));
+    await p.waitForSelector(".shell.full");
+    assert.equal(await p.locator("header .update").count(), 1);
+    await p.evaluate(() => window.command("Full Screen"));
+    await p.waitForSelector(".shell:not(.full)");
+    await p.evaluate(() => {
+      window.failPersist = true;
+      window.log = [];
+    });
+    await p.click("header .update");
+    await p.waitForSelector(".notice");
+    assert.ok(!(await p.evaluate(() => window.log.includes("install"))));
+    assert.equal(await p.locator("header .update").innerText(), "Update");
+    assert.equal(await p.locator("header .update").isDisabled(), false);
+    await p.click(".notice button");
+    await p.evaluate(() => {
+      window.failPersist = false;
+      window.log = [];
+    });
+    await p.click("header .update");
+    await p.waitForFunction(() => window.installed);
+    const log = await p.evaluate(() => window.log);
+    assert.ok(log.indexOf("persist") >= 0);
+    assert.ok(log.indexOf("persist") < log.indexOf("install"));
     console.log("Renderer passed");
   } catch (e) {
     console.log((await p.locator("body").innerText()).slice(0, 600));

@@ -26,17 +26,17 @@ jobs:
     steps:
       # With the repository secret RELEASE_DEPLOY_KEY (a write deploy key that main's ruleset lets
       # bypass), the version commit is pushed with it; otherwise with the Actions token.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Check the candidate and both platform builds
         id: candidate
         run: node scripts/release-check.mjs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.candidate.outputs.version != ''
         with:
           github-token: ${{ github.token }}
