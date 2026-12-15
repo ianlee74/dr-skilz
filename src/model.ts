@@ -7,6 +7,7 @@ export type Doc = {
   time: number;
   raw: boolean;
   conflict?: boolean;
+  notes?: string;
 };
 export type Row = {
   path: string;

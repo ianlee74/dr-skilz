@@ -592,6 +592,74 @@ try {
     const log = await p.evaluate(() => window.log);
     assert.ok(log.indexOf("persist") >= 0);
     assert.ok(log.indexOf("persist") < log.indexOf("install"));
+    {
+      const n = await browser.newPage({ viewport: { width: 1200, height: 780 } });
+      n.on("pageerror", console.error);
+      n.setDefaultTimeout(5000);
+      await n.addInitScript(() => {
+        const note =
+          "# What's New in Markus 9.9.9\n\n## Markus 9.9.9\n\n### What's Changed\n\n* Thing in [PR 30](https://github.com/ianlee74/markus/pull/30)\n\n[All releases on GitHub](https://github.com/ianlee74/markus/releases)\n";
+        window.markus = {
+          mac: false,
+          listen: (f) => (window.command = f),
+          persist: (s) => {
+            window.session = structuredClone(s);
+            return "";
+          },
+          call: async (a) => {
+            (window.log ||= []).push(a);
+            if (a === "start")
+              return {
+                s: {
+                  docs: [
+                    {
+                      id: "1",
+                      path: "/Trips/A.md",
+                      time: 1,
+                      text: "# A\n",
+                      base: "# A\n",
+                      raw: false,
+                    },
+                  ],
+                  active: "1",
+                  root: "",
+                },
+                files: [],
+              };
+            if (a === "notes") return { version: "9.9.9", text: note };
+            if (a === "scan") return [];
+            if (a === "read") return { text: "# A\n", time: 1 };
+            if (a === "base") return "markasset://test/";
+          },
+        };
+      });
+      await n.goto(server.resolvedUrls.local[0]);
+      await n.waitForSelector(".ProseMirror a");
+      assert.equal(
+        (await n.locator(".filename").innerText()).trim(),
+        "What's New in Markus 9.9.9",
+      );
+      for (const sel of [
+        ".filename b",
+        'header [title="Save"]',
+        'header [title="Discard Changes"]',
+      ])
+        assert.equal(await n.locator(sel).count(), 0, sel);
+      assert.equal(await n.locator(".file").count(), 2);
+      await n.waitForFunction(() => window.session);
+      assert.equal(
+        await n.evaluate(() => window.session.docs.some((d) => d.notes)),
+        false,
+      );
+      await n.locator(".ProseMirror a").first().click();
+      assert.ok(await n.evaluate(() => window.log.includes("link")));
+      await n.click(".ProseMirror h3");
+      await n.keyboard.press("End");
+      await n.keyboard.type(" edited");
+      await n.waitForSelector(".filename b");
+      await n.waitForFunction(() => window.session.docs.some((d) => d.notes));
+      await n.close();
+    }
     console.log("Renderer passed");
   } catch (e) {
     console.log((await p.locator("body").innerText()).slice(0, 600));

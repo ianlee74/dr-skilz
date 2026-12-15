@@ -94,4 +94,52 @@ await launch([file], async (p, app) => {
   assert.equal(await p.locator("aside").count(), 0);
   assert.equal(await p.locator(".shell.full").count(), 0);
 });
+{
+  const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+  const marker = "NOTESMARKER" + Date.now();
+  const fixture = path.join(home, "releases.json");
+  fs.writeFileSync(
+    fixture,
+    JSON.stringify([
+      {
+        tag_name: "v" + version,
+        draft: false,
+        prerelease: false,
+        body: "## What's Changed\n* " + marker,
+      },
+    ]),
+  );
+  fs.writeFileSync(
+    path.join(home, "version.json"),
+    JSON.stringify({ version: "0.0.1" }),
+  );
+  const saved = env.MARKUS_TEST_NOTES;
+  env.MARKUS_TEST_NOTES = fixture;
+  try {
+    await launch([], async (p) => {
+      await p.waitForSelector(".filename:has-text(\"What's New in Markus\")");
+      assert.match(
+        await p.locator(".filename").innerText(),
+        new RegExp("What's New in Markus " + version.replace(/\./g, "\\.")),
+      );
+      await p.waitForSelector("text=" + marker);
+      assert.equal(
+        JSON.parse(fs.readFileSync(path.join(home, "version.json"), "utf8"))
+          .version,
+        version,
+      );
+    });
+  } finally {
+    if (saved === undefined) delete env.MARKUS_TEST_NOTES;
+    else env.MARKUS_TEST_NOTES = saved;
+  }
+  await launch([], async (p) => {
+    await p.waitForTimeout(800);
+    assert.equal(await p.locator(".filename:has-text(\"What's New\")").count(), 0);
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(home, "recovery.json"), "utf8"),
+      new RegExp(marker),
+    );
+  });
+}
 console.log("Passed");

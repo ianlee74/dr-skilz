@@ -100,7 +100,9 @@ const current = () => s.docs.find((d) => d.id === s.active)!;
 const title = (d: Doc) =>
   d.path
     ? nameOf(d.path)
-    : "Untitled " + (s.docs.filter((x) => !x.path).indexOf(d) + 1);
+    : d.notes
+      ? "What's New in Markus " + d.notes
+      : "Untitled " + (s.docs.filter((x) => !x.path && !x.notes).indexOf(d) + 1);
 let reveal = false;
 const panel = () =>
   (s.full ? reveal : !s.hidden) && !!(s.root || s.docs.length > 1);
@@ -114,7 +116,10 @@ function fail(e: unknown) {
 window.onunhandledrejection = (e) => fail(e.reason);
 function persist() {
   if (!ready) return;
-  const problem = api.persist(s);
+  const problem = api.persist({
+    ...s,
+    docs: s.docs.filter((d) => !(d.notes && !d.path && !dirty(d))),
+  });
   if (problem) fail(problem);
   return problem;
 }
@@ -151,7 +156,13 @@ function select(d: Doc) {
   changed();
 }
 function add(d: Doc) {
-  if (s.docs.length === 1 && !s.docs[0].path && !dirty(s.docs[0])) s.docs = [];
+  if (
+    s.docs.length === 1 &&
+    !s.docs[0].path &&
+    !s.docs[0].notes &&
+    !dirty(s.docs[0])
+  )
+    s.docs = [];
   s.docs.push(d);
   select(d);
 }
@@ -233,6 +244,7 @@ async function save(as = false, d = current()) {
     );
     if (!result) return false;
     Object.assign(d, result, { base: text, conflict: false });
+    delete d.notes;
     unhide(result.path);
     persist();
     changed();
@@ -666,7 +678,11 @@ function App() {
     .map((doc) => ({
       ...row(
         doc.path || title(doc),
-        doc.path ? doc.path.split(/[\\/]/).at(-2) || "" : "Draft",
+        doc.path
+          ? doc.path.split(/[\\/]/).at(-2) || ""
+          : doc.notes
+            ? "Release notes"
+            : "Draft",
         doc.time,
         doc.text,
         q,
@@ -959,6 +975,17 @@ function App() {
     </div>
   );
 }
+async function showNotes(launched: boolean) {
+  const n = await call("notes").catch(() => null);
+  if (!n || !n.text) return;
+  const d: Doc = { ...fresh(), text: n.text, base: n.text, notes: n.version };
+  if (launched) {
+    s.docs.push(d);
+    changed();
+  } else {
+    add(d);
+  }
+}
 async function start() {
   const data = await call("start");
   s = { ...empty, ...data.s };
@@ -987,6 +1014,7 @@ async function start() {
     } else s.hidden = false;
     changed();
   }
+  void showNotes(launched);
   setInterval(checkDisk, 2500);
   window.onfocus = () => {
     void checkDisk();
