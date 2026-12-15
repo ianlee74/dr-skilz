@@ -8,6 +8,10 @@
   --ink: #f1f3ff;
   --muted: #acbad4;
   --accent: #a8afff;
+  --syntax-mark: var(--accent);
+  --syntax-rule: var(--accent);
+  --syntax-link: var(--accent);
+  --syntax-comment: var(--muted);
   --line: #31405b;
   --sel: #303e66;
   --serif: Georgia, "Times New Roman", serif;

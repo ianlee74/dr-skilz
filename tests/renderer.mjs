@@ -162,6 +162,16 @@ try {
     await p.click('[title="Toggle Markdown"]');
     await p.waitForSelector(".cm-content");
     assert.match(await p.locator(".cm-content").innerText(), /updated/);
+    const markColor = () =>
+      p.evaluate(() => {
+        const s = [...document.querySelectorAll(".cm-line span")].find(
+          (e) => e.textContent === "#",
+        );
+        return s && getComputedStyle(s).color;
+      });
+    const midnightMark = await markColor();
+    assert.notEqual(midnightMark, "rgb(64, 71, 64)");
+    assert.equal(midnightMark, "rgb(168, 175, 255)");
     await p.keyboard.press(
       process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
     );
@@ -191,6 +201,7 @@ try {
         .evaluate((el) => getComputedStyle(el).backgroundColor),
       "rgb(255, 246, 232)",
     );
+    assert.equal(await markColor(), "rgb(160, 45, 18)");
     await p.setViewportSize({ width: 680, height: 440 });
     await tab("Editor").click();
     await p.getByLabel("Show line numbers").click();
