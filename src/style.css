@@ -323,9 +323,10 @@ footer {
   padding-bottom: 20px;
 }
 #write {
-  max-width: 910px;
-  margin: auto;
-  padding: clamp(28px, 4vw, 66px) 6% 100px;
+  width: 100%;
+  max-width: max(75%, min(100%, 640px));
+  margin: 0 auto;
+  padding: clamp(28px, 4vw, 66px) clamp(16px, 2.5vw, 40px) 100px;
   font: 19px/1.65 var(--serif);
   overflow-wrap: anywhere;
 }

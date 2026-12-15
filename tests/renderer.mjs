@@ -212,6 +212,27 @@ try {
     await p.click('[title="Toggle Markdown"]');
     await p.waitForSelector(".ProseMirror");
     assert.match(await p.locator(".ProseMirror").innerText(), /Recovery/);
+    const ratio = () =>
+      p.evaluate(() => {
+        const a = document.querySelector("article");
+        const w = document.getElementById("write");
+        const cs = getComputedStyle(a);
+        const inner =
+          a.clientWidth -
+          parseFloat(cs.paddingLeft) -
+          parseFloat(cs.paddingRight);
+        return w.getBoundingClientRect().width / inner;
+      });
+    for (const width of [1600, 2000]) {
+      await p.setViewportSize({ width, height: 780 });
+      assert.ok(Math.abs((await ratio()) - 0.75) < 0.01);
+      assert.ok(
+        await p
+          .locator("article")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      );
+    }
+    await p.setViewportSize({ width: 1200, height: 780 });
     await p.evaluate(() => window.command("Close Folder"));
     await p.keyboard.press("ControlOrMeta+f");
     await p.waitForSelector("main #find");
