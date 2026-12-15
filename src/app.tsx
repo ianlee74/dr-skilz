@@ -766,7 +766,7 @@ function App() {
               {dirty(d) && <b title="Unsaved changes">● </b>}
               {title(d)}
             </span>
-            {icon("Save", <Save />)}
+            {dirty(d) && icon("Save", <Save />)}
             {(dirty(d) || d.conflict) && icon("Discard Changes", <Undo2 />)}
             {icon("Toggle Markdown",d.raw ? <BookOpen /> : <CodeXml />)}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
