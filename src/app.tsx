@@ -183,8 +183,10 @@ async function open(paths: string[], fromList = false) {
     for (const p of paths) unhide(p);
     resetSearch();
     void refresh();
-    s.hidden = false;
-    full(!s.root && s.docs.length === 1);
+    if (s.root || s.docs.length > 1) {
+      if (s.full) reveal = true;
+      else s.hidden = false;
+    }
   }
   changed();
 }
@@ -968,14 +970,20 @@ async function start() {
   ready = true;
   api.listen(command);
   draw();
+  const launched = data.files.length > 0;
+  if (launched) s.full = false; // never resume full screen on a file launch
   if (data.folder) await folder(data.folder);
   else {
     if (s.full) full(true);
     if (s.root) void refresh();
   }
-  if (data.files.length) {
+  if (launched) {
     await open(data.files);
-    if (data.files.length === 1 && !data.folder) full(true);
+    if (data.files.length === 1 && !data.folder) {
+      s.hidden = true;
+      reveal = false;
+    } else s.hidden = false;
+    changed();
   }
   setInterval(checkDisk, 2500);
   window.onfocus = () => {
