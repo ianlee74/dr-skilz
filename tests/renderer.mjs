@@ -15,7 +15,7 @@ try {
   p.setDefaultTimeout(5000);
   await p.addInitScript(() => {
     const text =
-      "# Trail planner\n\nFollow the ridge to the lake.\n\n## Route overview\n\n```mermaid\nflowchart LR\n A[Trailhead] --> B[Ridge] --> C[Lake]\n```\n\n$$\nx^2\n$$\n\n```js\nconst hours = 1\n```\n";
+      "---\nname: trail-planner\ndescription: Plan a day hike\n---\n\n# Trail planner\n\nFollow the ridge to the lake.\n\n## Route overview\n\n```mermaid\nflowchart LR\n A[Trailhead] --> B[Ridge] --> C[Lake]\n```\n\n$$\nx^2\n$$\n\n```js\nconst hours = 1\n```\n";
     const path = "/Trips/Trail planner.md",
       time = Date.now();
     const files = {};
@@ -86,6 +86,9 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    assert.match(await p.locator(".frontmatter").innerText(), /description/);
+    assert.equal(await p.locator(".ProseMirror hr").count(), 0);
+    assert.equal(await p.locator(".ProseMirror h2", { hasText: "name:" }).count(), 0);
     await p.keyboard.press("ControlOrMeta+f");
     await p.fill("#find", "ridge");
     await p.press("#find", "Enter");
@@ -168,6 +171,11 @@ try {
       await p.evaluate(() => window.session.docs[0].text),
       /Recovery/,
     );
+    assert.ok(
+      (await p.evaluate(() => window.session.docs[0].text)).startsWith(
+        "---\nname: trail-planner\ndescription: Plan a day hike\n---\n",
+      ),
+    );
     await p.keyboard.press("ControlOrMeta+f");
     await p.fill("#find", "ridge");
     await p.press("#find", "Enter");
@@ -243,6 +251,7 @@ try {
     await p.evaluate(() => window.command("Export HTML"));
     const html = await p.evaluate(() => window.exported);
     assert.match(html, /Recovery/);
+    assert.match(html, /Plan a day hike/);
     assert.doesNotMatch(html.split("<body>")[1], /contenteditable="true"/);
     await p.keyboard.press("F11");
     await p.waitForSelector(".shell.full");
