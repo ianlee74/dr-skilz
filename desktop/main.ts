@@ -16,12 +16,16 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, scan } from "./files";
 import { scheduleChecks } from "./schedule";
+import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
 import { empty, extensions, type Session } from "../src/model";
 const mac = process.platform === "darwin";
 if (!app.isPackaged && process.env.MARKUS_TEST_HOME)
   app.setPath("userData", process.env.MARKUS_TEST_HOME);
 const recovery = path.join(app.getPath("userData"), "recovery.json");
+const versionFile = path.join(app.getPath("userData"), "version.json");
+const hadSession = fs.existsSync(recovery);
+let notesAsked = false;
 const themes = path.join(app.getPath("userData"), "themes");
 const allowed = new Set<string>(),
   roots = new Set<string>();
@@ -240,6 +244,51 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
         update: updateReady,
       };
     }
+    case "notes": {
+      if (notesAsked) return null;
+      notesAsked = true;
+      const fixture = process.env.MARKUS_TEST_NOTES;
+      if (!app.isPackaged && !fixture) return null;
+      const current = app.getVersion();
+      const record = () => {
+        try {
+          atomic(versionFile, JSON.stringify({ version: current }));
+        } catch (e) {
+          console.error(e);
+        }
+      };
+      let last: string | null = null;
+      try {
+        const v = JSON.parse(fs.readFileSync(versionFile, "utf8")).version;
+        if (typeof v === "string") last = v;
+      } catch {}
+      const d = decide(last, current, hadSession);
+      if (!d.show) {
+        record();
+        return null;
+      }
+      let releases: Release[];
+      try {
+        if (app.isPackaged) {
+          const r = await net.fetch(RELEASES_URL, {
+            headers: {
+              Accept: "application/vnd.github+json",
+              "User-Agent": "Markus",
+            },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!r.ok) throw Error("HTTP " + r.status);
+          releases = await r.json();
+        } else releases = JSON.parse(fs.readFileSync(fixture!, "utf8"));
+      } catch (e) {
+        console.error(e);
+        return null;
+      }
+      const { list, more } = pick(releases, d.after, current);
+      record();
+      if (!list.length) return null;
+      return { version: current, text: compose(current, list, more) };
+    }
     case "importTheme": {
       const result = await dialog.showOpenDialog(win, {
         properties: ["openFile"],
@@ -311,7 +360,11 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       if (p) check(p);
       if (!p || b) {
         const r = await dialog.showSaveDialog(win, {
-          defaultPath: p || "Untitled.md",
+          defaultPath:
+            p ||
+            (a.notes
+              ? "Markus " + a.notes + " release notes.md"
+              : "Untitled.md"),
           filters,
         });
         if (!r.filePath) return;
@@ -347,7 +400,7 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       const pdf = a === "Export PDF",
         ext = pdf ? "pdf" : "html";
       const r = await dialog.showSaveDialog(win, {
-        defaultPath: path.parse(b).name + "." + ext,
+        defaultPath: b.replace(/\.(md|markdown|mdown|mkd|mdx|txt)$/i, "") + "." + ext,
         filters: [{ name: ext, extensions: [ext] }],
       });
       if (r.filePath) {
