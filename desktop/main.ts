@@ -330,32 +330,6 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       allowed.add(p);
       return { path: p, time: fs.statSync(p).mtimeMs };
     }
-    case "closeDoc":
-      return (
-        await dialog.showMessageBox(win, {
-          message: "Save changes before closing this document?",
-          detail: "Closing the window instead keeps your recovery copy.",
-          buttons: ["Cancel", "Save", "Discard"],
-          cancelId: 0,
-        })
-      ).response;
-    case "discard": {
-      const name = String(a).slice(0, 200);
-      return (
-        await dialog.showMessageBox(win, {
-          type: "warning",
-          message: b
-            ? `Discard ${name}?`
-            : `Discard unsaved changes to ${name}?`,
-          detail: b
-            ? "This draft has never been saved and will be removed."
-            : "This can't be undone.",
-          buttons: ["Cancel", "Discard"],
-          cancelId: 0,
-          defaultId: 0,
-        })
-      ).response;
-    }
     case "image": {
       check(a);
       const dir = path.join(path.dirname(a), "assets");

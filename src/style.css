@@ -622,7 +622,8 @@ section[hidden] {
   button,
   footer,
   .notice,
-  .settings {
+  .settings,
+  dialog {
     display: none !important;
   }
   .shell,
@@ -710,4 +711,60 @@ section[hidden] {
 }
 .settings [role="status"] {
   overflow-wrap: anywhere;
+}
+.confirm {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  width: min(440px, 90vw);
+  padding: 22px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.3);
+}
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.confirm h2 {
+  margin: 0 0 8px;
+  font: bold 20px var(--serif);
+}
+.confirm p {
+  margin: 0 0 18px;
+  color: var(--muted);
+}
+.confirm .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.confirm button {
+  background: var(--bar);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 13px;
+  font: inherit;
+  cursor: pointer;
+}
+.confirm button:hover {
+  background: var(--sel);
+  border-color: var(--accent);
+}
+.confirm button.primary {
+  background: var(--accent);
+  color: var(--paper);
+}
+.confirm button.danger {
+  color: #b72536;
+  border-color: #b72536;
+}
+.confirm button.danger:hover {
+  background: #b72536;
+  color: white;
+}
+@media (forced-colors: active) {
+  .confirm,
+  .confirm button {
+    border: 1px solid CanvasText;
+  }
 }
