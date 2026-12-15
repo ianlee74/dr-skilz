@@ -73,7 +73,8 @@ try {
           (window.saved ||= []).push({ path: b.path, as: q, others: payload });
           return { path: p, time: Date.now() };
         }
-        if (a === "read") return { text: files[b] ?? text, time };
+        if (a === "read")
+          return { text: window.fixtures?.[b] ?? files[b] ?? text, time };
         if (a === "base") return "markasset://test/";
       },
     };
@@ -86,6 +87,106 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    {
+      const body =
+        "Setext title\n============\n\n* one\n* two\n\nSome __bold__ text\n\n## Second\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+      const messy = {
+        "/Trips/Messy.md": body,
+        "/Trips/MessyCrlf.md": "﻿" + body.replace(/\n/g, "\r\n"),
+        "/Trips/Tasks.md": "# Tasks\n\n- [ ] task\n",
+      };
+      await p.evaluate((f) => (window.fixtures = f), messy);
+      const clean = async (path, why) => {
+        for (const sel of [
+          ".filename b",
+          'header [title="Save"]',
+          'header [title="Discard Changes"]',
+        ])
+          assert.equal(await p.locator(sel).count(), 0, why + " " + sel);
+        assert.equal(
+          await p.evaluate(
+            (x) => {
+              const d = window.session.docs.find((d) => d.path === x);
+              return d.text === d.base;
+            },
+            path,
+          ),
+          true,
+          why + " text",
+        );
+      };
+      const dirty = async (path) =>
+        p.evaluate(
+          (x) => {
+            const d = window.session.docs.find((d) => d.path === x);
+            return d.text !== d.base;
+          },
+          path,
+        );
+      const discard = async () => {
+        await p.click('header [title="Discard Changes"]');
+        await p.waitForSelector("dialog.confirm[open]");
+        await p.click("dialog.confirm button.danger");
+        await p.waitForSelector("dialog.confirm", { state: "detached" });
+        await p.locator(".filename b").waitFor({ state: "detached" });
+      };
+      for (const path of ["/Trips/Messy.md", "/Trips/MessyCrlf.md"]) {
+        await p.evaluate((x) => window.command("files", [x]), path);
+        await p.waitForSelector(".ProseMirror");
+        await p.waitForTimeout(1250);
+        await clean(path, "open");
+        await p.click('[title="Toggle Markdown"]');
+        await p.waitForSelector(".cm-content");
+        await p.waitForTimeout(1250);
+        await clean(path, "to source");
+        await p.keyboard.press("ControlOrMeta+/");
+        await p.waitForSelector(".ProseMirror");
+        await p.waitForTimeout(1250);
+        await clean(path, "to rendered");
+        await p.click('[title="Toggle Markdown"]');
+        await p.waitForSelector(".cm-content");
+        await p.keyboard.press("ControlOrMeta+/");
+        await p.waitForSelector(".ProseMirror");
+        await p.waitForTimeout(1250);
+        await clean(path, "repeat");
+        await p.click(".ProseMirror p");
+        await p.keyboard.type("x");
+        await p.locator(".filename b").waitFor();
+        await p.keyboard.press("ControlOrMeta+z");
+        await p.locator(".filename b").waitFor({ state: "detached" });
+        await p.waitForTimeout(1250);
+        await clean(path, "undo");
+        // source edit survives toggles
+        await p.keyboard.press("ControlOrMeta+/");
+        await p.waitForSelector(".cm-content");
+        await p.click(".cm-content");
+        await p.keyboard.press("ControlOrMeta+End");
+        await p.keyboard.type("zz");
+        await p.locator(".filename b").waitFor();
+        await p.keyboard.press("ControlOrMeta+/");
+        await p.waitForSelector(".ProseMirror");
+        await p.keyboard.press("ControlOrMeta+/");
+        await p.waitForSelector(".cm-content");
+        assert.match(await p.locator(".cm-content").innerText(), /zz$/);
+        await p.waitForTimeout(1250);
+        assert.equal(await dirty(path), true);
+        await discard();
+        await p.evaluate(() => window.command("Close Document"));
+        await p.waitForTimeout(100);
+      }
+      await p.evaluate(() => window.command("files", ["/Trips/Tasks.md"]));
+      await p.waitForSelector(".ProseMirror");
+      await p.waitForSelector("li[data-item-type=task]");
+      await p.waitForTimeout(1250);
+      await clean("/Trips/Tasks.md", "tasks open");
+      const box = await p.locator("li[data-item-type=task]").boundingBox();
+      await p.mouse.click(box.x + 5, box.y + box.height / 2);
+      await p.locator(".filename b").waitFor();
+      await discard();
+      await p.evaluate(() => window.command("Close Document"));
+      await p.waitForTimeout(100);
+      await p.evaluate(() => (window.fixtures = undefined));
+    }
     assert.match(await p.locator(".frontmatter").innerText(), /description/);
     assert.equal(await p.locator(".ProseMirror hr").count(), 0);
     assert.equal(await p.locator(".ProseMirror h2", { hasText: "name:" }).count(), 0);

@@ -611,7 +611,7 @@ function Editor({ doc }: { doc: Doc }) {
         link: (url) => call("link", url),
         raw: () => command("Toggle Markdown"),
         change: (text) => {
-          if (!alive) return;
+          if (!alive || text === doc.text) return;
           doc.text = text;
           changed(true);
           if (s.root) {
