@@ -235,6 +235,8 @@ type ProviderStatus = {
   keyHint?: string;
   url?: string;
   gated?: string;
+  serves?: string;
+  preferred?: boolean;
   note?: string;
 };
 function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatus[]) => void }) {
@@ -254,6 +256,15 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
   };
   const test = () =>
     run(async () => {
+      if (p.kind === "subscription") {
+        const r = await window.drskilz.call("chat", {
+          provider: p.id,
+          model: p.id === "claude-code" ? "claude-haiku-5-5" : "",
+          messages: [{ role: "user", content: "Reply with only the word OK." }],
+        });
+        setResult({ ok: true, text: `Signed in and working (${r.model}, ${(r.ms / 1000).toFixed(1)}s).` });
+        return;
+      }
       const models: string[] = await window.drskilz.call("models", p.id);
       setResult({ ok: true, text: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} available.` });
     });
@@ -295,6 +306,19 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
             </button>
           )}
         </div>
+      )}
+      {p.kind === "subscription" && p.configured && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={!!p.preferred}
+            onChange={(e) => void run(async () => set(await window.drskilz.call("setPrefer", p.serves, e.target.checked)))}
+          />
+          <span>
+            Use it for {p.serves === "anthropic" ? "Claude" : "OpenAI"} models even when an API key is saved. Without a key, it's
+            used automatically. Costs shown are what the API would charge.
+          </span>
+        </label>
       )}
       {p.kind === "local" && (
         <div className="row">
@@ -388,7 +412,7 @@ function ProvidersPanel({ session, update }: Props) {
         <span>Assistant model</span>
         <select value={session.assistantModel} onChange={(e) => update({ assistantModel: e.target.value })}>
           {models.map((m) => (
-            <option key={m.id} value={m.id} disabled={!list.some((p) => p.id === m.provider && p.configured && !p.gated)}>
+            <option key={m.id} value={m.id} disabled={!list.some((p) => (p.id === m.provider || p.serves === m.provider) && p.configured && !p.gated)}>
               {m.name}
             </option>
           ))}

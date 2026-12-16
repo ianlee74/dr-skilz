@@ -1,6 +1,6 @@
 # Dr Skilz design
 
-Status: **built** (milestones 1–10). Subscriptions wait on the vendor-terms review.
+Status: **built** (milestones 1–10), subscriptions included.
 
 Dr Skilz (repo: `dr-skilz`) is a desktop editor for writing AI skills and prompts with an expert assistant. Its goal is to help anyone, technical or not, write a skill or prompt that gets the desired output **consistently**, at the **lowest cost and time**, and to teach them why as it goes.
 

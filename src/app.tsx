@@ -1355,7 +1355,10 @@ function HistoryView({ w }: { w: Workspace }) {
 // Assistant ----------------------------------------------------------------
 async function loadProviders() {
   const list = await call("providers").catch(() => []);
-  ready_providers = list.filter((p: { configured: boolean; gated?: string }) => p.configured && !p.gated).map((p: { id: string }) => p.id);
+  // A subscription that's set up runs its API provider's models too.
+  ready_providers = list
+    .filter((p: { configured: boolean; gated?: string }) => p.configured && !p.gated)
+    .flatMap((p: { id: string; serves?: string }) => (p.serves ? [p.id, p.serves] : [p.id]));
   draw();
 }
 function contextFor(w: Workspace, d: Doc) {

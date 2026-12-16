@@ -392,6 +392,9 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
     case "setKey":
       providers.setKey(a as ProviderId, b);
       return providers.status();
+    case "setPrefer":
+      providers.setPrefer(a, !!b);
+      return providers.status();
     case "setOllama":
       providers.setOllama(a);
       return providers.status();

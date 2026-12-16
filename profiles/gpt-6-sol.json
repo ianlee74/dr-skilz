@@ -1,0 +1,20 @@
+{
+  "id": "gpt-6-sol",
+  "name": "GPT-6 Sol",
+  "family": "GPT",
+  "provider": "openai",
+  "defaultEffort": null,
+  "effort": [],
+  "contextWindow": null,
+  "maxOutput": null,
+  "tokenizer": "OpenAI (o200k)",
+  "pricing": {
+    "input": null,
+    "output": null,
+    "verified": null,
+    "note": "Offered through a ChatGPT subscription in Codex. API price not yet verified. Run the knowledge refresh to fill it in."
+  },
+  "thinking": "Unverified.",
+  "source": "Listed in Codex's model list; details not yet verified",
+  "updated": "2026-12-16"
+}

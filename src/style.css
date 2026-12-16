@@ -2037,3 +2037,13 @@ kbd {
 .dots i.err {
   background: var(--muted);
 }
+.provider label.check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  margin: 6px 0;
+}
+.provider label.check input {
+  margin-top: 3px;
+}
