@@ -100,7 +100,17 @@ try {
         if (a === "chat") {
           window.lastChat = b;
           const q = b.messages.at(-1).content;
-          const text = q.includes("JSON array")
+          const text = q.includes('"scores"')
+            ? JSON.stringify({
+                summary: "Clear goal, but the output format is loose.",
+                scores: [
+                  { area: "Clarity", score: 4, note: "Easy to follow." },
+                  { area: "Consistency", score: 2, note: "Field names vary." },
+                ],
+                comments: [{ quote: "Return vendor, date and total as JSON.", severity: "high", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }],
+                rewrite: "# Invoice extractor\n\nReturn JSON.\n",
+              })
+            : q.includes("JSON array")
             ? JSON.stringify([
                 { quote: "Read the file, then return the fields as JSON.", kind: "reword", why: "Name the fields so every run returns the same keys.", rewrite: "Return vendor, date and total as JSON." },
                 { quote: "Not in the file.", kind: "remove", why: "Gone." },
@@ -335,6 +345,23 @@ try {
     );
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
     assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+replaced by the assistant/);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    // Review: scorecard, comments that apply, and a full rewrite as a diff.
+    await p.locator(".node", { hasText: "SKILL.md" }).click();
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.getByRole("button", { name: "Review SKILL.md" }).click();
+    await p.locator(".scorecard").waitFor();
+    assert.equal(await p.locator(".scorecard .overall b").innerText(), "3");
+    assert.match(await p.locator(".scorecard").innerText(), /out of 5 for Claude Haiku 5\.5[\s\S]*Consistency/);
+    assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*Description \(when to use it\)/);
+    assert.match(await p.locator(".review .diff").innerText(), /\+ Return JSON\./);
+    await p.locator(".comments .card").getByRole("button", { name: "Apply" }).click();
+    await p.getByText("The file changed since this review.").waitFor();
+    await p.locator(".comments .card").getByText("Already changed").waitFor();
+    await p.getByRole("button", { name: "Use this rewrite" }).click();
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text === "# Invoice extractor\n\nReturn JSON.\n",
+    );
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Release notes appear once, in a dialog.
     await p.evaluate(() => (sessionStorage.notes = JSON.stringify({ version: "9.9.9", text: "# What's New in Dr Skilz 9.9.9\n\n* Thing" })));
