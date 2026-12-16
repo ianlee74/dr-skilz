@@ -453,7 +453,7 @@ export function SettingsPage(props: Props) {
   const [index, select] = useState(0);
   const { id, label, panel: Panel } = sections[index];
   return (
-    <main className="settings" aria-labelledby="settings-heading">
+    <main className="settings" aria-labelledby="settings-heading" data-screen>
       <div className="settings-sidebar">
         <h1 id="settings-heading">Settings</h1>
         <div
