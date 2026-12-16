@@ -1703,8 +1703,8 @@ body.resizing * {
 .field.inline {
   margin: 0;
 }
-.review .warn,
-.review .bad {
+.review p.warn,
+.review p.bad {
   margin: 10px 0 0;
 }
 .scorecard {
