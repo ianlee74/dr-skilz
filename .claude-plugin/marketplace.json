@@ -1,0 +1,16 @@
+{
+  "name": "dr-skilz",
+  "owner": {
+    "name": "Ian Lee"
+  },
+  "metadata": {
+    "description": "Plugins for maintaining Dr Skilz"
+  },
+  "plugins": [
+    {
+      "name": "dr-skilz",
+      "source": "./plugins/dr-skilz",
+      "description": "Keeps Dr Skilz's model profiles current from the vendors' documentation"
+    }
+  ]
+}
