@@ -53,6 +53,8 @@ import {
   type Tree,
 } from "./model";
 import { tasks, type Controller } from "./editor";
+import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
+import { diffLines, counts, hunks } from "./diff";
 import { SettingsPage } from "./settings";
 import "./style.css";
 declare global {
@@ -114,6 +116,11 @@ let settings = false,
   filter = "",
   naming: string | null = null,
   notes: { version: string; text: string } | null = null;
+const histories = new Map<string, History>();
+const histTimers = new Map<string, number>();
+let picked: string[] = [],
+  currentFiles: Record<string, string> | null = null,
+  cpLabel = "";
 let update = false,
   installing = false;
 let timer: number,
@@ -127,6 +134,27 @@ const relOf = (w: Workspace, d: Doc) =>
 function draw() {
   root.render(<App />);
 }
+const historyOf = (w: Workspace) => histories.get(w.id) ?? blank();
+function storeHistory(w: Workspace, h: History) {
+  histories.set(w.id, h);
+  clearTimeout(histTimers.get(w.id));
+  histTimers.set(
+    w.id,
+    window.setTimeout(() => {
+      const empty = !h.steps.length && !h.checkpoints.length;
+      call("history", w.root, empty ? null : h).catch(fail);
+    }, 800),
+  );
+}
+async function loadHistory(w: Workspace) {
+  if (histories.has(w.id)) return;
+  const h = await call("history", w.root).catch(() => null);
+  if (!histories.has(w.id)) histories.set(w.id, h ?? blank());
+}
+function track(w: Workspace, d: Doc, before: string | null, after: string | null, label: string, author: "you" | "assistant" = "you") {
+  storeHistory(w, record(historyOf(w), { rel: relOf(w, d), before, after, label, author }));
+}
+const workspaceOf = (d: Doc) => s.workspaces.find((w) => w.docs.includes(d));
 function fail(e: unknown) {
   error = String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, "");
   draw();
@@ -200,7 +228,7 @@ export async function openWorkspace(rootPath: string, kind: Kind) {
     s.workspaces.push(w);
   } else w.kind = kind;
   switchTo(w);
-  await refreshTree(w);
+  await Promise.all([refreshTree(w), loadHistory(w)]);
   if (!w.docs.length) {
     const first = firstFile(w);
     if (first) await openFile(first);
@@ -281,15 +309,15 @@ async function createFile(rel: string) {
   w.docs.push(d);
   w.active = d.id;
   w.view = "edit";
+  track(w, d, null, "", "created");
   changed();
-  await save(d);
 }
-async function save(d = current()) {
+async function save(d = current(), force = false) {
   if (!d || saving) return false;
   saving = true;
   try {
     const text = d.text;
-    const result = await call("save", d);
+    const result = await call("save", d, force);
     if (!result) return false;
     Object.assign(d, result, { base: text, conflict: false, created: false });
     persist();
@@ -303,10 +331,38 @@ async function save(d = current()) {
     saving = false;
   }
 }
-async function saveAll() {
+const plural = (n: number, word: string) => n + " " + word + (n === 1 ? "" : "s");
+async function commit() {
   const w = ws();
-  if (!w) return;
-  for (const d of w.docs) if (dirty(d) || d.created) if (!(await save(d))) return;
+  if (!w || isAsking()) return;
+  const list = w.docs.filter((d) => dirty(d) || d.created);
+  if (!list.length) return;
+  const h = historyOf(w);
+  const kept = [h.steps.length && plural(h.steps.length, "change"), h.checkpoints.length && plural(h.checkpoints.length, "checkpoint")]
+    .filter(Boolean)
+    .join(" and ");
+  const rows = list.map((d) => {
+    const c = counts(diffLines(d.created ? "" : d.base, d.text));
+    return {
+      label: relOf(w, d),
+      note: d.conflict ? "changed on disk — committing replaces it" : d.created ? "new file" : `+${c.add} −${c.del}`,
+      kind: d.conflict ? ("warn" as const) : undefined,
+    };
+  });
+  const choice = await confirm({
+    title: `Commit ${plural(list.length, "file")} to ${w.name}?`,
+    detail:
+      "Writes your changes to the files on disk." +
+      (kept ? ` Local history (${kept}) is cleared.` : ""),
+    list: rows,
+    focus: 1,
+    buttons: [{ label: "Cancel" }, { label: "Commit", kind: "primary" }],
+  });
+  if (choice !== 1) return;
+  for (const d of list) if (!(await save(d, !!d.conflict))) return;
+  storeHistory(w, blank());
+  picked = [];
+  draw();
 }
 async function discard(d = current()) {
   const w = ws();
@@ -314,10 +370,11 @@ async function discard(d = current()) {
   const name = relOf(w, d).slice(0, 200);
   const choice = await confirm({
     title: d.created ? `Remove the new file ${name}?` : `Discard unsaved changes to ${name}?`,
-    detail: "This can't be undone.",
+    detail: "You can get it back from History.",
     buttons: [{ label: "Cancel" }, { label: "Discard", kind: "danger" }],
   });
   if (choice !== 1 || !w.docs.includes(d)) return;
+  track(w, d, d.text, d.created ? null : d.base, "discarded");
   if (d.created) return closeDoc(w, d);
   if (d.conflict) {
     const disk = await call("read", d.path).catch(() => null);
@@ -335,11 +392,12 @@ async function discardAll() {
   if (!list.length) return;
   const choice = await confirm({
     title: `Discard unsaved changes to ${list.length} file${list.length > 1 ? "s" : ""}?`,
-    detail: "Files go back to what's on disk. This can't be undone.",
+    detail: "Files go back to what's on disk. You can get your changes back from History.",
     buttons: [{ label: "Cancel" }, { label: "Discard", kind: "danger" }],
   });
   if (choice !== 1) return;
   for (const d of list) {
+    track(w, d, d.text, d.created ? null : d.base, "discarded");
     if (d.created) w.docs = w.docs.filter((x) => x !== d);
     else Object.assign(d, { text: d.base, conflict: false });
   }
@@ -445,6 +503,7 @@ function setView(v: View) {
   w.view = v;
   resetSearch();
   changed();
+  if (v === "history") void refreshCurrent();
 }
 function openSwitcher() {
   switcher = !switcher;
@@ -494,8 +553,8 @@ export async function command(cmd: string, args: string[] = []) {
       return;
     case "Discard Changes":
       return discard(d);
-    case "Save":
-      return save(d);
+    case "Commit…":
+      return commit();
     case "Find":
       return find();
     case "Toggle Markdown":
@@ -582,7 +641,7 @@ window.addEventListener(
       o: "Open Prompt File…",
       O: "Open Skill Folder…",
       p: "Switch Skill…",
-      s: "Save",
+      s: "Commit…",
       f: "Find",
       "/": "Toggle Markdown",
       ",": "Settings…",
@@ -668,7 +727,10 @@ function Editor({ doc }: { doc: Doc }) {
         raw: () => command("Toggle Markdown"),
         change: (text) => {
           if (!alive || text === doc.text) return;
+          const before = doc.text;
           doc.text = text;
+          const w = workspaceOf(doc);
+          if (w) track(w, doc, before, text, "edited");
           changed(true);
         },
       });
@@ -951,14 +1013,248 @@ function Sidebar({ w }: { w: Workspace }) {
       </nav>
       <Files w={w} />
       <div className="side-actions">
-        <button className="primary" disabled={!n} onClick={() => void saveAll()}>
-          Save {n ? n + " file" + (n > 1 ? "s" : "") : "all"}
+        <button className="primary" disabled={!n} onClick={() => void commit()}>
+          {n ? "Commit " + plural(n, "file") : "Committed"}
         </button>
         <button disabled={!w.docs.some((d) => dirty(d) || d.created || d.conflict)} onClick={() => void discardAll()}>
           Discard
         </button>
       </div>
     </aside>
+  );
+}
+// History ------------------------------------------------------------------
+async function snapshotFiles(w: Workspace): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const open = new Map(w.docs.map((d) => [relOf(w, d), d]));
+  const rels =
+    w.kind === "prompt"
+      ? [nameOf(w.root)]
+      : (trees.get(w.root) ?? []).filter((e) => !e.dir && e.size < 1_000_000).map((e) => e.rel).slice(0, 300);
+  for (const rel of rels) {
+    const d = open.get(rel);
+    if (d) out[rel] = d.text;
+    else
+      await call("read", w.kind === "prompt" ? w.root : join(w.root, rel))
+        .then((r: { text: string }) => (out[rel] = r.text))
+        .catch(() => {});
+  }
+  for (const [rel, d] of open) if (d.created) out[rel] = d.text;
+  return out;
+}
+async function refreshCurrent() {
+  const w = ws();
+  if (!w) return;
+  currentFiles = await snapshotFiles(w);
+  draw();
+}
+async function setFileText(w: Workspace, rel: string, text: string | null, label: string) {
+  const path = w.kind === "prompt" ? w.root : join(w.root, rel);
+  let d = w.docs.find((x) => x.path === path);
+  if (text === null) {
+    if (!d?.created) return;
+    track(w, d, d.text, null, label);
+    w.docs = w.docs.filter((x) => x !== d);
+    if (w.active === d.id) w.active = w.docs[0]?.id ?? "";
+    return;
+  }
+  if (!d) {
+    const disk = await call("read", path).catch(() => null);
+    d = disk
+      ? { ...fresh(), path, text: disk.text, base: disk.text, time: disk.time, raw: !markdownFile(path) }
+      : { ...fresh(), path, raw: !markdownFile(path), created: true };
+    w.docs.push(d);
+  }
+  if (d.text === text) return;
+  track(w, d, d.created && !d.text ? null : d.text, text, label);
+  d.text = text;
+}
+async function makeCheckpoint() {
+  const w = ws();
+  if (!w) return;
+  const files = await snapshotFiles(w);
+  storeHistory(w, checkpoint(historyOf(w), cpLabel, files, w.metrics));
+  cpLabel = "";
+  currentFiles = files;
+  draw();
+}
+async function restoreFiles(w: Workspace, files: Record<string, string | null>, label: string, dropCreated = false) {
+  for (const [rel, text] of Object.entries(files)) await setFileText(w, rel, text, label);
+  if (dropCreated)
+    for (const d of [...w.docs]) if (d.created && !(relOf(w, d) in files)) await setFileText(w, relOf(w, d), null, label);
+  version++;
+  persist();
+  changed();
+  void refreshCurrent();
+}
+async function restoreCheckpoint(cp: Checkpoint) {
+  const w = ws();
+  if (!w) return;
+  const choice = await confirm({
+    title: `Restore “${cp.label}”?`,
+    detail: "Your files go back to this checkpoint. Nothing is written to disk until you commit, and you can undo this from History.",
+    focus: 1,
+    buttons: [{ label: "Cancel" }, { label: "Restore", kind: "primary" }],
+  });
+  if (choice === 1) await restoreFiles(w, cp.files, "restored " + cp.label, true);
+}
+async function restoreStep(id: string, when: number) {
+  const w = ws();
+  if (!w) return;
+  let files: Record<string, string | null>;
+  try {
+    files = stateAfter(historyOf(w), id);
+  } catch (e) {
+    return fail(e);
+  }
+  await restoreFiles(w, files, "went back to " + timeOf(when));
+}
+const timeOf = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const whenOf = (t: number) =>
+  new Date(t).toDateString() === new Date().toDateString() ? timeOf(t) : dateOf(t) + ", " + timeOf(t);
+function Delta({ a, b, label, fmt, lower }: { a?: number; b?: number; label: string; fmt: (n: number) => string; lower?: boolean }) {
+  if (a === undefined || b === undefined) return null;
+  const better = lower ? b < a : b > a;
+  return (
+    <div className="delta">
+      <small>{label}</small>
+      <span>
+        {fmt(a)} → <b className={a === b ? "" : better ? "good" : "bad"}>{fmt(b)}</b>
+      </span>
+    </div>
+  );
+}
+function Compare({ a, b, aName, bName }: { a: Checkpoint | null; b: Checkpoint | null; aName: string; bName: string }) {
+  const fa = a?.files ?? currentFiles ?? {},
+    fb = b?.files ?? currentFiles ?? {};
+  const files = changedFiles(fa, fb);
+  const ma = a?.metrics ?? ws()?.metrics,
+    mb = b?.metrics ?? ws()?.metrics;
+  return (
+    <div className="compare">
+      <h3>
+        {aName} → {bName}
+      </h3>
+      <div className="deltas">
+        <Delta a={ma?.pass} b={mb?.pass} label="Pass rate" fmt={(n) => Math.round(n * 100) + "%"} />
+        <Delta a={ma?.cost} b={mb?.cost} label="Cost per run" fmt={fmtMoney} lower />
+        <Delta a={ma?.tokens} b={mb?.tokens} label="Tokens" fmt={fmtTokens} lower />
+        <Delta a={ma?.time} b={mb?.time} label="Time" fmt={(n) => n.toFixed(1) + "s"} lower />
+      </div>
+      {!files.length && <p className="empty">No differences.</p>}
+      {files.map((rel) => {
+        const ops = diffLines(fa[rel] ?? "", fb[rel] ?? "");
+        const c = counts(ops);
+        return (
+          <details key={rel} open={files.length <= 3}>
+            <summary>
+              <span>{rel}</span>
+              <small>
+                {!(rel in fa) ? "added" : !(rel in fb) ? "removed" : ""} <span className="good">+{c.add}</span>{" "}
+                <span className="bad">−{c.del}</span>
+              </small>
+            </summary>
+            <pre className="diff">
+              {hunks(ops).map((o, i) => (
+                <div key={i} className={o.type}>
+                  {o.type === "add" ? "+ " : o.type === "del" ? "− " : o.type === "gap" ? "  ⋯ " : "  "}
+                  {o.text}
+                </div>
+              ))}
+            </pre>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+function HistoryView({ w }: { w: Workspace }) {
+  const h = historyOf(w);
+  const cps = [...h.checkpoints].reverse();
+  const toggle = (id: string) => {
+    picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id].slice(-2);
+    if (!currentFiles) void refreshCurrent();
+    draw();
+  };
+  const find = (id: string) => (id === "current" ? null : h.checkpoints.find((c) => c.id === id) ?? null);
+  const nameOfPick = (id: string) => (id === "current" ? "Now" : find(id)?.label ?? "");
+  // Older first, so the comparison reads as before → after.
+  const order = (id: string) => (id === "current" ? Infinity : find(id)?.time ?? 0);
+  const pair = picked.length === 1 ? [picked[0], "current"] : [...picked];
+  pair.sort((x, y) => order(x) - order(y));
+  const steps = [...h.steps].reverse();
+  return (
+    <div className="view history">
+      <h2>History</h2>
+      <p className="lede">
+        Kept on this computer until you commit. {plural(h.steps.length, "change")} and {plural(h.checkpoints.length, "checkpoint")}.
+      </p>
+      <div className="row">
+        <input
+          className="cp-label"
+          aria-label="Checkpoint name"
+          placeholder="Name this checkpoint, e.g. tighter field list"
+          value={cpLabel}
+          onChange={(e) => ((cpLabel = e.target.value), draw())}
+          onKeyDown={(e) => e.key === "Enter" && void makeCheckpoint()}
+        />
+        <button className="primary" onClick={() => void makeCheckpoint()}>
+          Save checkpoint
+        </button>
+      </div>
+      <h3>Checkpoints</h3>
+      <p className="hint">Tick one to compare it with now, or two to compare them.</p>
+      <ul className="checkpoints">
+        <li>
+          <label>
+            <input type="checkbox" checked={picked.includes("current")} onChange={() => toggle("current")} />
+            <strong>Now</strong>
+            <span className="sub">{pending(w) ? plural(pending(w), "uncommitted file") : "Matches disk"}</span>
+          </label>
+        </li>
+        {cps.map((c) => (
+          <li key={c.id}>
+            <label>
+              <input type="checkbox" checked={picked.includes(c.id)} onChange={() => toggle(c.id)} />
+              <strong>{c.label}</strong>
+              <span className="sub">
+                {whenOf(c.time)} · {plural(Object.keys(c.files).length, "file")}
+                {c.metrics?.pass !== undefined && " · " + Math.round(c.metrics.pass * 100) + "% pass"}
+              </span>
+            </label>
+            <button onClick={() => void restoreCheckpoint(c)}>Restore</button>
+          </li>
+        ))}
+        {!cps.length && <li className="empty">No checkpoints yet.</li>}
+      </ul>
+      {pair.length === 2 && pair[0] !== pair[1] && (
+        <Compare a={find(pair[0])} b={find(pair[1])} aName={nameOfPick(pair[0])} bName={nameOfPick(pair[1])} />
+      )}
+      <h3>Changes</h3>
+      <ul className="steps">
+        {steps.map((st, i) => {
+          const c = counts(diffLines(st.before ?? "", st.after ?? ""));
+          return (
+            <li key={st.id}>
+              <time>{whenOf(st.time)}</time>
+              <span className={"who " + st.author}>{st.author === "you" ? "You" : "Assistant"}</span>
+              <span className="what">
+                {st.label} <b>{st.rel}</b>
+              </span>
+              <small>
+                <span className="good">+{c.add}</span> <span className="bad">−{c.del}</span>
+              </small>
+              {i > 0 && (
+                <button title="Put every file back the way it was right after this change" onClick={() => void restoreStep(st.id, st.time)}>
+                  Go back here
+                </button>
+              )}
+            </li>
+          );
+        })}
+        {!steps.length && <li className="empty">No changes since the last commit.</li>}
+      </ul>
+    </div>
   );
 }
 function Placeholder({ title, text }: { title: string; text: string }) {
@@ -1028,8 +1324,8 @@ function EditView({ w }: { w: Workspace }) {
       {bar}
       {d.conflict && (
         <div className="notice">
-          {relOf(w, d)} changed or was removed on disk. Your copy is kept.
-          <button onClick={() => void save(d)}>Keep mine</button>
+          {relOf(w, d)} changed or was removed on disk. Your uncommitted work is kept.
+          <button onClick={() => void commit()}>Commit mine…</button>
           <button onClick={() => void discard(d)}>Use the disk version</button>
         </div>
       )}
@@ -1052,7 +1348,7 @@ function MainView({ w }: { w: Workspace }) {
     case "cost":
       return <Placeholder title="Tokens & cost" text="Token and cost estimates are on their way." />;
     case "history":
-      return <Placeholder title="History" text="Local history and checkpoints are on their way." />;
+      return <HistoryView w={w} />;
     default:
       return <EditView w={w} />;
   }
@@ -1193,7 +1489,7 @@ function App() {
               </button>
             )}
             {updateButton}
-            {editing && (dirty(d!) || d!.created) && icon("Save", <Save />)}
+            {w && pending(w) > 0 && icon("Commit…", <Save />, "Commit")}
             {editing && (dirty(d!) || d!.conflict) && icon("Discard Changes", <Undo2 />)}
             {editing && icon("Toggle Markdown", d!.raw ? <BookOpen /> : <CodeXml />)}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}

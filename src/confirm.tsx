@@ -9,6 +9,10 @@ export type ConfirmButton = {
 export type ConfirmOptions = {
   title: string;
   detail?: string;
+  /** Rows shown under the detail, such as the files a commit writes. */
+  list?: { label: string; note?: string; kind?: "add" | "del" | "warn" }[];
+  /** Index of the button focused first; defaults to Cancel. */
+  focus?: number;
   /** Index 0 is always Cancel. */
   buttons: ConfirmButton[];
 };
@@ -47,6 +51,7 @@ export function ConfirmDialog({ restore }: { restore: () => void }) {
     if (el && !el.open) {
       before.current = document.activeElement;
       el.showModal();
+      el.querySelector<HTMLButtonElement>("[data-focus]")?.focus();
     }
   });
   useLayoutEffect(() => {
@@ -59,7 +64,7 @@ export function ConfirmDialog({ restore }: { restore: () => void }) {
     }
   }, [c]);
   if (!c) return null;
-  const { title, detail, buttons } = c.opts;
+  const { title, detail, buttons, list, focus = 0 } = c.opts;
   return (
     <dialog
       ref={ref}
@@ -76,12 +81,23 @@ export function ConfirmDialog({ restore }: { restore: () => void }) {
     >
       <h2 id="confirm-title">{title}</h2>
       {detail && <p id="confirm-detail">{detail}</p>}
+      {list && list.length > 0 && (
+        <ul className="confirm-list">
+          {list.map((r, i) => (
+            <li key={i} className={r.kind}>
+              <span>{r.label}</span>
+              {r.note && <small>{r.note}</small>}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="actions">
         {buttons.map((b, i) => (
           <button
             key={b.label}
             className={b.kind && b.kind !== "default" ? b.kind : undefined}
-            autoFocus={i === 0}
+            autoFocus={i === focus}
+            data-focus={i === focus ? "" : undefined}
             onClick={() => finish(b.value ?? i)}
           >
             {b.label}
