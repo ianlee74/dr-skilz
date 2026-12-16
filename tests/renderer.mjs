@@ -99,11 +99,15 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    let savedZoom;
     {
       const lastZoom = () => p.evaluate(() => window.zooms.at(-1));
+      // Persisting is debounced; wait for the saved session instead of sleeping.
+      savedZoom = (z) =>
+        p.waitForFunction((z) => window.session?.zoom === z, z);
       await p.keyboard.press("ControlOrMeta+=");
       assert.equal(await lastZoom(), 1);
-      await p.waitForTimeout(150);
+      await savedZoom(1);
       assert.equal(await p.evaluate(() => window.session.zoom), 1);
       await p.keyboard.press("ControlOrMeta+0");
       assert.equal(await lastZoom(), 0);
@@ -122,7 +126,7 @@ try {
       await p.waitForTimeout(100);
       assert.equal(await lastZoom(), -1, "wheel down zooms out");
       assert.equal(await scroller(), top, "ctrl+wheel must not scroll");
-      await p.waitForTimeout(150);
+      await savedZoom(-1);
     }
     {
       const lastZoom = () => p.evaluate(() => window.zooms.at(-1));
@@ -136,7 +140,7 @@ try {
       await p.keyboard.press("ControlOrMeta+0");
       assert.equal(await lastZoom(), 0);
       for (let i = 0; i < 3; i++) await p.keyboard.press("ControlOrMeta+=");
-      await p.waitForTimeout(150);
+      await savedZoom(3);
       await p.reload();
       await p.waitForSelector(".ProseMirror");
       assert.equal(await p.evaluate(() => window.zooms[0]), 3);
@@ -147,7 +151,7 @@ try {
       await p.waitForSelector(".ProseMirror");
       await p.keyboard.press("ControlOrMeta+0");
       assert.equal(await lastZoom(), 0);
-      await p.waitForTimeout(150);
+      await savedZoom(0);
     }
     {
       const body =
