@@ -73,14 +73,14 @@ export async function runScript(dir: string, rel: string, args: string[] = [], s
     child.stdin.end(stdin);
   });
 }
-export function skillSystem(files: Record<string, string>, tools: boolean) {
+export function skillSystem(files: Record<string, string>, tools: boolean | "cli") {
   const others = Object.keys(files).filter((r) => r !== "SKILL.md" && !r.startsWith("evals/"));
   return `You have decided to use this skill to handle the user's request. Follow it.
 
 <skill>
 ${files["SKILL.md"] ?? ""}
 </skill>
-${others.length ? `\nOther files in the skill folder: ${others.join(", ")}.${tools ? " Use read_file to open one and run_script to run a script." : ""}` : ""}`;
+${others.length ? `\nOther files in the skill folder: ${others.join(", ")}.${tools === "cli" ? " They're in the current folder; open them with your file tools when needed." : tools ? " Use read_file to open one and run_script to run a script." : ""}` : ""}`;
 }
 const TOOLS = [
   {
@@ -108,9 +108,20 @@ export async function runCase(providers: Providers, r: CaseRequest): Promise<Cha
     const system = Object.values(r.files)[0] ?? "";
     return providers.chat({ provider: r.provider, model: r.model, effort, system, messages: [{ role: "user", content: r.input }] });
   }
-  const useTools = r.provider === "anthropic";
-  const system = skillSystem(r.files, useTools);
+  const via = providers.route(r.provider);
   const messages = [{ role: "user" as const, content: r.input }];
+  if (via === "claude-code" || via === "codex") {
+    // The subscription tools read the skill's files themselves, in a temporary copy.
+    const dir = workspaceCopy(r.root, r.files);
+    try {
+      const system = skillSystem(r.files, "cli");
+      return await providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages }, { cwd: dir, files: true, scripts: r.scripts });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const useTools = via === "anthropic";
+  const system = skillSystem(r.files, useTools);
   if (!useTools) return providers.chat({ provider: r.provider, model: r.model, effort, system, messages });
   const dir = workspaceCopy(r.root, r.files);
   try {

@@ -83,13 +83,14 @@ try {
           return { path: b.path, time: Date.now() };
         }
         if (a === "base") return "markasset://test/";
-        if (a === "providers" || a === "setKey" || a === "setOllama") {
+        if (a === "providers" || a === "setKey" || a === "setOllama" || a === "setPrefer") {
+          if (a === "setPrefer") sessionStorage.prefer = c ? "1" : "";
           if (a === "setKey") sessionStorage.apikey = c ? "…" + c.slice(-4) : "";
           const hint = sessionStorage.apikey || undefined;
           return [
             { id: "anthropic", name: "Anthropic API", kind: "api", configured: !!hint, keyHint: hint },
             { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, url: "http://localhost:11434" },
-            { id: "codex", name: "ChatGPT subscription (Codex)", kind: "subscription", configured: false, gated: "Waiting on a review of the vendor's terms." },
+            { id: "codex", name: "ChatGPT subscription (Codex)", kind: "subscription", configured: true, serves: "openai", preferred: !!sessionStorage.prefer, note: "Runs Codex at C:\\codex.exe with the account it's signed in to." },
           ];
         }
         if (a === "models") {
@@ -104,6 +105,7 @@ try {
             ],
             problems: [],
           };
+        if (a === "chat" && b.provider === "codex") return { text: "OK", model: "Codex default", usage: { input: 1, output: 1 }, ms: 2100, stop: "end_turn" };
         if (a === "chat") {
           window.lastChat = b;
           const q = b.messages.at(-1).content;
@@ -344,8 +346,12 @@ try {
     await ollama.getByRole("button", { name: "Test connection" }).click();
     await ollama.getByText(/Is it running\?/).waitFor();
     const codex = p.getByRole("region", { name: "ChatGPT subscription (Codex)" });
-    await codex.getByText("Not yet available").waitFor();
-    assert.equal(await codex.getByRole("button").count(), 0);
+    await codex.getByText("Ready").waitFor();
+    await codex.getByRole("button", { name: "Test connection" }).click();
+    await codex.getByText("Signed in and working (Codex default, 2.1s).").waitFor();
+    await codex.getByRole("checkbox").check();
+    await p.waitForFunction(() => sessionStorage.prefer === "1");
+    assert.ok(await codex.getByRole("checkbox").isChecked());
     const prof = p.getByRole("region", { name: "Model profiles" });
     assert.match(await prof.innerText(), /Claude Opus 5\.5\s+updated 2026-11-03 · price checked 2026-11-03[\s\S]*price not verified/);
     await prof.getByRole("button", { name: "Check for updated profiles" }).click();

@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import fs from "node:fs";
 import { atomic } from "./files.ts";
+import { findCli, spawnCli, claudeCode, codex, codexModels, type Cli, type CliRun, type Spawner } from "./cli.ts";
 
 export type ProviderId = "anthropic" | "openai" | "ollama" | "claude-code" | "codex";
 export type Message = { role: "user" | "assistant"; content: string };
@@ -24,6 +25,9 @@ export type ProviderStatus = {
   url?: string;
   gated?: string;
   note?: string;
+  /** For a subscription: the API provider whose models it runs, and whether it's used even when that provider has a key. */
+  serves?: ProviderId;
+  preferred?: boolean;
 };
 /** Encrypts secrets at rest. Electron's safeStorage in the app, a fake in tests. */
 export type Vault = {
@@ -31,14 +35,15 @@ export type Vault = {
   encrypt: (s: string) => Buffer;
   decrypt: (b: Buffer) => string;
 };
-type Stored = { keys: Partial<Record<ProviderId, string>>; ollamaUrl?: string };
+type Stored = { keys: Partial<Record<ProviderId, string>>; ollamaUrl?: string; prefer?: Partial<Record<"anthropic" | "openai", boolean>> };
+export type CliTools = { find: (name: Cli) => string | null; spawn: Spawner };
 export const DEFAULT_OLLAMA = "http://localhost:11434";
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
   anthropic: "claude-opus-5-5",
   openai: "gpt-5",
   ollama: "llama3.2",
 };
-const GATED = "Waiting on a review of the vendor's terms before Dr Skilz can use your subscription.";
+const SUBSCRIPTION = { anthropic: "claude-code", openai: "codex" } as const;
 // Models that accept server-side refusal fallbacks.
 const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"]);
 
@@ -46,15 +51,40 @@ export class Providers {
   private file: string;
   private vault: Vault;
   private fetcher: typeof fetch;
-  constructor(file: string, vault: Vault, fetcher: typeof fetch = fetch) {
+  private cli: CliTools;
+  constructor(file: string, vault: Vault, fetcher: typeof fetch = fetch, cli: CliTools = { find: (n) => findCli(n), spawn: spawnCli }) {
     this.file = file;
     this.vault = vault;
     this.fetcher = fetcher;
+    this.cli = cli;
+  }
+  /** Use the subscription for this provider's models even when it has an API key. */
+  setPrefer(provider: "anthropic" | "openai", on: boolean) {
+    const s = this.load();
+    s.prefer = { ...s.prefer, [provider]: on };
+    this.store(s);
+  }
+  private hasKey(p: "anthropic" | "openai") {
+    return !!this.key(p) || !!process.env[p === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"];
+  }
+  /** Which provider actually runs a request: a subscription when it's preferred, or when there's no API key. */
+  route(p: ProviderId): ProviderId {
+    if (p !== "anthropic" && p !== "openai") return p;
+    const sub = SUBSCRIPTION[p];
+    if (!this.cli.find(sub === "claude-code" ? "claude" : "codex")) return p;
+    return this.load().prefer?.[p] || !this.hasKey(p) ? sub : p;
+  }
+  /** Runs a request through Claude Code or Codex, optionally letting it read files in `run.cwd`. */
+  async viaCli(provider: ProviderId, req: ChatRequest, run: CliRun = {}) {
+    const name = provider === "claude-code" ? "claude" : "codex";
+    const exe = this.cli.find(name);
+    if (!exe) throw Error(name === "claude" ? "Install Claude Code and sign in to use your Claude subscription." : "Install Codex and sign in to use your ChatGPT subscription.");
+    return name === "claude" ? claudeCode(exe, req, run, this.cli.spawn) : codex(exe, req, run, this.cli.spawn);
   }
   private load(): Stored {
     try {
       const s = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      return { keys: s.keys ?? {}, ollamaUrl: s.ollamaUrl };
+      return { keys: s.keys ?? {}, ollamaUrl: s.ollamaUrl, prefer: s.prefer };
     } catch {
       return { keys: {} };
     }
@@ -115,9 +145,24 @@ export class Providers {
         note: !o && env.OPENAI_API_KEY ? "Using OPENAI_API_KEY from the environment." : undefined,
       },
       { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, url: this.ollamaUrl() },
-      { id: "claude-code", name: "Claude subscription (Claude Code)", kind: "subscription", configured: false, gated: GATED },
-      { id: "codex", name: "ChatGPT subscription (Codex)", kind: "subscription", configured: false, gated: GATED },
+      this.subscription("claude-code", "anthropic"),
+      this.subscription("codex", "openai"),
     ];
+  }
+  private subscription(id: "claude-code" | "codex", serves: "anthropic" | "openai"): ProviderStatus {
+    const exe = this.cli.find(id === "claude-code" ? "claude" : "codex");
+    const tool = id === "claude-code" ? "Claude Code" : "Codex";
+    return {
+      id,
+      name: id === "claude-code" ? "Claude subscription (Claude Code)" : "ChatGPT subscription (Codex)",
+      kind: "subscription",
+      configured: !!exe,
+      serves,
+      preferred: !!this.load().prefer?.[serves],
+      note: exe
+        ? `Runs ${tool} at ${exe} with the account it's signed in to.`
+        : `Install ${tool} and sign in to it, then reopen this page.`,
+    };
   }
   private anthropic() {
     const key = this.key("anthropic");
@@ -144,7 +189,8 @@ export class Providers {
       const r = await this.json(this.ollamaUrl() + "/api/tags");
       return (r.models ?? []).map((m: { name: string }) => m.name);
     }
-    throw Error(GATED);
+    if (id === "claude-code") return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+    return codexModels();
   }
   /** Exact input-token count from Anthropic's free counting endpoint. */
   async countTokens(model: string, text: string): Promise<number> {
@@ -204,6 +250,8 @@ export class Providers {
     }
   }
   async chat(req: ChatRequest): Promise<ChatResult> {
+    const via = this.route(req.provider);
+    if (via === "claude-code" || via === "codex") return this.viaCli(via, req);
     const start = Date.now();
     const done = (r: Omit<ChatResult, "ms">): ChatResult => ({ ...r, ms: Date.now() - start });
     if (req.provider === "anthropic") {
@@ -245,7 +293,7 @@ export class Providers {
       });
       return done(parseOllama(r));
     }
-    throw Error(GATED);
+    throw Error("Unknown provider " + req.provider);
   }
   private async json(url: string, init?: RequestInit) {
     let res: Response;

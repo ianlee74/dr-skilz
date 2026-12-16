@@ -13,7 +13,7 @@ Dr Skilz is a fork of [Markus](https://github.com/ianlee74/markus), a frameless 
 - **Tokens and cost:** what the model reads and when, and the cost per run on every model.
 - **Tests** in the skill's `evals/` folder. Each case runs several times on each model and effort level you pick, with must-include and must-avoid checks, rubrics scored by a judge model, and trigger tests. Claude runs can run the skill's scripts in a temporary copy of the folder.
 - **Local history** with checkpoints, compare and undo, kept out of your source folder until you commit.
-- **Your choice of AI:** your own Anthropic or OpenAI API key, or a local model through Ollama. Keys stay in your system's secure storage. Claude and ChatGPT subscriptions are planned once the vendors' terms are reviewed.
+- **Your choice of AI:** your own Anthropic or OpenAI API key, your Claude or ChatGPT subscription (through Claude Code or Codex, signed in on this computer), or a local model through Ollama. Keys stay in your system's secure storage. Without an API key, Claude and OpenAI models run on the subscription automatically; Settings can prefer the subscription even when a key is saved.
 
 ## Model profiles
 

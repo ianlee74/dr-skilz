@@ -34,11 +34,16 @@ test("without secure storage a key is refused, and the environment still works",
   assert.equal(o.configured, true);
   assert.match(o.note, /OPENAI_API_KEY/);
 });
-test("subscriptions stay gated", async (t) => {
-  const { p } = setup(t);
+test("subscriptions say how to set them up when the tool isn't installed", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-sub-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const p = new Providers(path.join(dir, "p.json"), { available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() }, fetch, { find: () => null, spawn: async () => ({ code: 0, out: "", err: "" }) });
   for (const id of ["claude-code", "codex"]) {
-    assert.ok(p.status({}).find((s) => s.id === id).gated);
-    await assert.rejects(p.chat({ provider: id, model: "x", messages: [] }), /vendor/);
+    const s = p.status().find((x) => x.id === id);
+    assert.equal(s.configured, false);
+    assert.ok(!s.gated);
+    assert.match(s.note, /Install/);
+    await assert.rejects(p.chat({ provider: id, model: "x", messages: [{ role: "user", content: "hi" }] }), /Install/);
   }
 });
 test("Ollama address is validated and used", async (t) => {
