@@ -1,19 +1,19 @@
 [
   {
     "id": "claude-fable-5-2",
-    "updated": "2026-11-03"
+    "updated": "2026-12-16"
   },
   {
     "id": "claude-haiku-5-5",
-    "updated": "2026-11-03"
+    "updated": "2026-12-16"
   },
   {
     "id": "claude-opus-5-5",
-    "updated": "2026-11-03"
+    "updated": "2026-12-16"
   },
   {
     "id": "claude-sonnet-5-5",
-    "updated": "2026-11-03"
+    "updated": "2026-12-16"
   },
   {
     "id": "gpt-5",
@@ -21,6 +21,14 @@
   },
   {
     "id": "gpt-6-sol",
+    "updated": "2026-12-16"
+  },
+  {
+    "id": "gpt-6.2-sol",
+    "updated": "2026-12-16"
+  },
+  {
+    "id": "gpt-6.3-astra",
     "updated": "2026-12-16"
   },
   {
