@@ -4,12 +4,12 @@
   "family": "Sonnet",
   "defaultEffort": "high",
   "pricing": {
-    "input": 2.0,
-    "output": 10.0,
+    "input": 2,
+    "output": 10,
     "cacheRead": 0.1,
-    "verified": "2026-11-03"
+    "verified": "2026-12-16"
   },
-  "thinking": "On by default. Effort defaults to high.",
+  "thinking": "On by default (adaptive). The lowest setting, between_tools, skips up-front thinking and works at high effort or below. Effort defaults to high.",
   "provider": "anthropic",
   "contextWindow": 1000000,
   "maxOutput": 128000,
@@ -21,6 +21,6 @@
     "max"
   ],
   "tokenizer": "Claude (Opus 4.7 and later)",
-  "source": "Anthropic model and pricing documentation",
-  "updated": "2026-11-03"
+  "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
+  "updated": "2026-12-16T12:00Z"
 }

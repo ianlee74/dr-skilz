@@ -3,18 +3,24 @@
   "name": "GPT-5",
   "family": "GPT",
   "provider": "openai",
-  "defaultEffort": null,
-  "effort": [],
-  "contextWindow": null,
-  "maxOutput": null,
+  "defaultEffort": "medium",
+  "effort": [
+    "minimal",
+    "low",
+    "medium",
+    "high"
+  ],
+  "contextWindow": 400000,
+  "maxOutput": 128000,
   "tokenizer": "OpenAI (o200k)",
   "pricing": {
-    "input": null,
-    "output": null,
-    "verified": null,
-    "note": "Price not yet verified. Run the knowledge refresh to fill it in."
+    "input": 1.25,
+    "output": 10,
+    "cacheRead": 0.125,
+    "verified": "2026-12-16",
+    "note": "OpenAI shut GPT-5 down in its API on 11 December 2026; its listed replacement is GPT-6.2 Sol."
   },
-  "thinking": "Unverified.",
-  "source": "Not yet verified",
-  "updated": "2026-12-16"
+  "thinking": "Reasoning model. Effort defaults to medium.",
+  "source": "OpenAI model and pricing pages (developers.openai.com/api/docs)",
+  "updated": "2026-12-16T12:00Z"
 }

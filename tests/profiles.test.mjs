@@ -13,7 +13,7 @@ test("shipped profiles load with guidance and no problems", () => {
   assert.equal(opus.defaultEffort, "medium");
   assert.match(opus.guide, /Effort/);
   for (const p of profiles) assert.ok(p.guide.length > 50, p.id + " has guidance");
-  assert.equal(profiles.find((p) => p.id === "gpt-5").pricing.input, null);
+  assert.equal(profiles.find((p) => p.id === "gpt-5").pricing.input, 1.25);
 });
 test("a newer profile in app data replaces the shipped one", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-prof-"));
