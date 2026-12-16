@@ -122,6 +122,10 @@ await launch([prompt], async (p, app) => {
   // A file outside any opened workspace can't be read.
   const denied = await p.evaluate((f) => window.drskilz.call("read", f).then(() => "read", (e) => String(e)), path.join(home, "recovery.json"));
   assert.match(denied, /Open this file first/);
+  // Providers load in the real main process; subscriptions stay gated.
+  const list = await p.evaluate(() => window.drskilz.call("providers"));
+  assert.deepEqual(list.map((x) => x.id), ["anthropic", "openai", "ollama", "claude-code", "codex"]);
+  assert.ok(list.find((x) => x.id === "codex").gated);
 });
 {
   const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;

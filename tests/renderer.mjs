@@ -76,6 +76,19 @@ try {
           return { path: b.path, time: Date.now() };
         }
         if (a === "base") return "markasset://test/";
+        if (a === "providers" || a === "setKey" || a === "setOllama") {
+          if (a === "setKey") window.savedKey = b + ":" + (c ? "set" : "removed");
+          const hint = a === "setKey" && c ? "…" + c.slice(-4) : undefined;
+          return [
+            { id: "anthropic", name: "Anthropic API", kind: "api", configured: !!hint, keyHint: hint },
+            { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, url: "http://localhost:11434" },
+            { id: "codex", name: "ChatGPT subscription (Codex)", kind: "subscription", configured: false, gated: "Waiting on a review of the vendor's terms." },
+          ];
+        }
+        if (a === "models") {
+          if (b === "ollama") throw Error("Can't reach Ollama at http://localhost:11434. Is it running?");
+          return ["claude-opus-5-5", "claude-sonnet-5-5"];
+        }
         if (a === "history") {
           const h = JSON.parse(sessionStorage.histories || "{}");
           if (b === undefined || c === undefined) return h[b] ?? null;
@@ -248,6 +261,22 @@ try {
     await p.keyboard.press("ControlOrMeta+,");
     await p.getByRole("heading", { name: "Settings" }).waitFor();
     assert.equal(await p.locator("section").isVisible(), false);
+    await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+    const anthropic = p.getByRole("region", { name: "Anthropic API" });
+    await anthropic.getByText("Not set up").waitFor();
+    await anthropic.getByLabel("Anthropic API key").fill("sk-ant-test-9876");
+    await anthropic.getByRole("button", { name: "Save key" }).click();
+    await anthropic.getByText("Ready").waitFor();
+    assert.equal(await anthropic.getByLabel("Anthropic API key").getAttribute("placeholder"), "Saved key …9876");
+    assert.equal(await anthropic.getByLabel("Anthropic API key").inputValue(), "");
+    await anthropic.getByRole("button", { name: "Test connection" }).click();
+    await anthropic.getByText("Connected. 2 models available.").waitFor();
+    const ollama = p.getByRole("region", { name: "Ollama (on this computer)" });
+    await ollama.getByRole("button", { name: "Test connection" }).click();
+    await ollama.getByText(/Is it running\?/).waitFor();
+    const codex = p.getByRole("region", { name: "ChatGPT subscription (Codex)" });
+    await codex.getByText("Not yet available").waitFor();
+    assert.equal(await codex.getByRole("button").count(), 0);
     await p.getByRole("tab", { name: "About", exact: true }).click();
     await p.getByText("Version 1.2.3").waitFor();
     await p.getByRole("button", { name: "Check for updates" }).click();
