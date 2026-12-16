@@ -750,7 +750,7 @@ window.addEventListener(
       } else if (searching) {
         resetSearch();
         draw();
-      } else if (active) clearActive();
+      } else if (active || popover) clearActive();
       else if (s.full) full(false);
       return;
     }
@@ -877,6 +877,7 @@ function Editor({ doc }: { doc: Doc }) {
       instance.configure(s);
       applyMarks();
       const top = restoreScroll;
+      restoreScroll = undefined;
       if (top !== undefined) instance.scroll(top);
       if (searching) {
         document.getElementById("find")?.focus();
@@ -886,10 +887,7 @@ function Editor({ doc }: { doc: Doc }) {
       if (!alive) return;
       applyMarks();
       // Late content (diagrams, formulas) may have changed the height since.
-      if (top !== undefined) {
-        instance.scroll(top);
-        if (restoreScroll === top) restoreScroll = undefined;
-      }
+      if (top !== undefined) instance.scroll(top);
       if (q) highlight();
     }
     load().catch((e) => {
@@ -1988,7 +1986,7 @@ function restoreComment(d: Doc, i: number) {
   draw();
 }
 function discussComment(c: Comment) {
-  const quote = c.quote.length > 300 ? c.quote.slice(0, 300) + "…" : c.quote;
+  const quote = c.quote.length > 300 ? c.quote.slice(0, 299) + "…" : c.quote;
   question =
     `About this review comment on "${quote}": ${c.comment}` + (c.rewrite !== undefined ? ` Suggested rewrite: "${c.rewrite}".` : "") + "\n\n";
   popover = "";

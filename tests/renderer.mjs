@@ -145,7 +145,9 @@ try {
                 comments:
                   (window.reviewCalls = (window.reviewCalls || 0) + 1) === 1
                     ? [{ quote: "Return vendor, date and total as JSON.", severity: "high", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }]
-                    : [{ quote: "# Invoice extractor", severity: "medium", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }],
+                    : window.reviewCalls === 2
+                      ? [{ quote: "# Invoice extractor", severity: "medium", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }]
+                      : [{ quote: "description: Extracts vendor, date and totals from invoices.", severity: "low", comment: "Say when not to use it." }],
                 rewrite: "---\nname: invoice-extractor\ndescription: Extracts invoice fields.\n---\n# Invoice extractor\n\nReturn JSON.\n",
               })
             : q.includes("JSON array")
@@ -568,9 +570,12 @@ try {
     assert.ok(markBox.x + markBox.width <= marginBox.x, "the margin is beside the text");
     assert.ok(marginBox.x + marginBox.width <= panelBox.x + 1, "the margin stays clear of the assistant");
     if (process.env.REVIEW_SCREENSHOT) await p.screenshot({ path: process.env.REVIEW_SCREENSHOT });
-    // Discuss fills in the question without sending it.
+    // Discuss opens the assistant and fills in the question without sending it.
     const chatBefore = await p.evaluate(() => JSON.stringify(window.lastChat));
+    await toggle.click();
+    await panel.waitFor({ state: "detached" });
     await bubble.getByRole("button", { name: "Discuss" }).click();
+    await panel.waitFor();
     await p.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Ask the assistant");
     assert.ok(await panel.isVisible());
     assert.match(
@@ -642,6 +647,17 @@ try {
     await sourceMark.first().waitFor();
     await p.keyboard.press("ControlOrMeta+/");
     await p.waitForSelector(".ProseMirror");
+    // Back in Rendered mode the heading is marked without its "#".
+    await p.locator("#write .review-mark.medium").waitFor();
+    assert.equal(await p.locator("#write .review-mark.medium").innerText(), "Invoice extractor");
+    // A comment on the frontmatter marks the whole block.
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.getByRole("button", { name: "Review again" }).click();
+    await reviewRow.filter({ hasText: "Say when not to use it." }).waitFor();
+    await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
+    await p.locator("#write .frontmatter.review-block.low").waitFor();
+    await bubble.waitFor();
+    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Reject", "Discuss"], "no rewrite, no Accept");
     await p.setViewportSize({ width: 1280, height: 800 });
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await p.getByRole("button", { name: "Use this rewrite" }).click();
