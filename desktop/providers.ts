@@ -144,6 +144,11 @@ export class Providers {
     }
     throw Error(GATED);
   }
+  /** Exact input-token count from Anthropic's free counting endpoint. */
+  async countTokens(model: string, text: string): Promise<number> {
+    const r = await this.anthropic().messages.countTokens({ model, messages: [{ role: "user", content: text || " " }] });
+    return r.input_tokens;
+  }
   async chat(req: ChatRequest): Promise<ChatResult> {
     const start = Date.now();
     const done = (r: Omit<ChatResult, "ms">): ChatResult => ({ ...r, ms: Date.now() - start });

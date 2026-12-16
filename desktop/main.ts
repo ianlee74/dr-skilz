@@ -376,6 +376,8 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return providers.models(a as ProviderId);
     case "chat":
       return providers.chat(a);
+    case "countTokens":
+      return providers.countTokens(a, b);
     case "history": {
       checkRoot(a);
       const f = historyFile(a);

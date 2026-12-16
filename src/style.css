@@ -1736,3 +1736,73 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+/* Tokens & cost ------------------------------------------------------------ */
+.cost table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 900px;
+  font-size: 13.5px;
+  margin-bottom: 10px;
+}
+.cost th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.cost td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.cost .n {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cost th:nth-child(n + 2) {
+  text-align: right;
+}
+.cost .parts th:nth-child(2) {
+  text-align: left;
+}
+.cost tr.best td {
+  background: color-mix(in srgb, var(--good) 8%, transparent);
+}
+.cost input[type="number"] {
+  width: 90px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bar);
+  font: inherit;
+}
+.cost .row {
+  margin-bottom: 10px;
+}
+.sections {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: 900px;
+  display: grid;
+  grid-template-columns: minmax(140px, max-content) 1fr max-content;
+  gap: 6px 12px;
+  align-items: center;
+  font-size: 13.5px;
+}
+.sections li {
+  display: contents;
+}
+.bar-track {
+  height: 8px;
+  background: var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.bar-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
