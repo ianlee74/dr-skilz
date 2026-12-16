@@ -39,6 +39,14 @@ export function priceLabel(p: Pick<Profile, "pricing" | "priceFrom">) {
   if (pr.input == null || pr.output == null) return "price not verified";
   return `${perM(pr.input)} in · ${perM(pr.output)} out per million tokens`;
 }
+/** A model's price split into the In / Out cells of the Settings models list, or one note spanning both. */
+export type PriceCells = { input: string; output: string } | { note: "Free" | "Not verified" };
+export function priceCells(p: Pick<Profile, "pricing">): PriceCells {
+  const pr = p.pricing;
+  if (pr.input === 0 && pr.output === 0) return { note: "Free" };
+  if (pr.input == null || pr.output == null) return { note: "Not verified" };
+  return { input: perM(pr.input), output: perM(pr.output) };
+}
 /** Where a model's price came from, for Settings; empty when there's nothing to say. */
 export function priceSourceLabel(p: Pick<Profile, "pricing" | "priceFrom">) {
   const pr = p.pricing;

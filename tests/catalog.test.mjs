@@ -7,7 +7,7 @@ import { loadProfiles } from "../desktop/profiles.ts";
 import { refreshCatalog, loadCatalog, findModel } from "../desktop/catalog.ts";
 import { parseAnthropicPrices, ANTHROPIC_PRICES_COPY_READ } from "../desktop/price-pages.ts";
 import { openaiChatModels } from "../desktop/providers.ts";
-import { priceLabel, priceSourceLabel } from "../src/profiles.ts";
+import { priceCells, priceLabel, priceSourceLabel } from "../src/profiles.ts";
 
 const { profiles } = loadProfiles(["profiles"]);
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -274,4 +274,14 @@ test("one row per id across sources, and lookups prefer the profiled row", async
   assert.equal(findModel(cat.models, "gpt-7").provider, "openai");
   assert.equal(findModel([{ id: "x", provider: "ollama", profiled: false }, { id: "x", provider: "openai" }], "x").provider, "openai");
   assert.equal(findModel(cat.models, "nope"), undefined);
+});
+
+test("priceCells splits a price into the In and Out cells of the models list", () => {
+  const p = (input, output) => ({ pricing: { input, output, verified: TODAY } });
+  assert.deepEqual(priceCells(p(3, 15)), { input: "$3", output: "$15" });
+  assert.deepEqual(priceCells(p(0.25, 1.25)), { input: "$0.25", output: "$1.25" });
+  assert.deepEqual(priceCells(p(0.004, 2)), { input: "$0.0040", output: "$2" });
+  assert.deepEqual(priceCells(p(null, null)), { note: "Not verified" });
+  assert.deepEqual(priceCells(p(3, null)), { note: "Not verified" });
+  assert.deepEqual(priceCells(p(0, 0)), { note: "Free" });
 });

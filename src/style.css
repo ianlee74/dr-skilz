@@ -2078,17 +2078,106 @@ body.resizing * {
   gap: 10px;
   padding: 3px 0;
 }
-.profile-list.models li {
+/* Models list: one grid per row, the same columns in every row and group so prices line up. */
+.model-row,
+.profile-list.models li.model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) 4.5rem 4.5rem minmax(0, 1.6fr);
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: baseline;
+  padding: 5px 8px;
+}
+.model-head {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding-top: 2px;
+  padding-bottom: 4px;
+}
+.model-head > span:nth-child(2),
+.model-head > span:nth-child(3) {
+  text-align: right;
+}
+.model-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.model-name .badge {
+  margin-left: 6px;
+}
+.model-price {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.model-price.note {
+  grid-column: span 2;
+  font-size: 12px;
+  color: var(--muted);
+}
+.model-details {
+  font-size: 12px;
+  display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.profile-list.models li > span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.profile-list.models li + li {
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
-.profile-list.models small {
-  font-size: 12px;
+.profile-list.models li:not(.unprofiled) + li.unprofiled {
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+}
+.profile-list.models li.unprofiled .model-name {
+  color: var(--muted);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* Narrow lists (a small window, or the assistant panel open): the list's own width decides, not the window's. */
+.model-group-block {
+  container-type: inline-size;
+}
+@container (max-width: 500px) {
+  .model-row,
+  .profile-list.models li.model-row {
+    grid-template-columns: minmax(0, 1fr) 4.5rem 4.5rem;
+  }
+  .model-details {
+    grid-column: 1 / -1;
+  }
+  .model-head > span:nth-child(4) {
+    display: none;
+  }
+}
+@container (max-width: 300px) {
+  .model-name {
+    grid-column: 1 / -1;
+  }
+  .model-name + .model-price {
+    grid-column-start: 2;
+  }
+  .model-name + .model-price.note {
+    grid-column: 2 / span 2;
+  }
+  .model-head > span:first-child {
+    visibility: hidden;
+  }
 }
 .model-group {
   margin: 10px 0 2px;
