@@ -44,6 +44,9 @@ Three ways to change text, all available:
 ### Review
 - Review the open file, optionally targeted at a selected model.
 - Output scales with the issue: inline comments, a scorecard, or a full rewrite as a diff.
+- **Comments appear in the editor**, in Rendered and Source modes. Each one underlines its quoted text in its severity colour and has a bubble lined up beside it in a right-hand margin, with **Accept** (apply the rewrite, recorded in History as the assistant's), **Reject** (dismiss it, text unchanged) and **Discuss** (fill in the assistant's question box with the comment and its quote; nothing is sent until you press Enter). When the editor is narrow, for example with a wide assistant, the margin shrinks to a gutter of dots that open the bubble as a popover. Comments whose text changed, appears more than once, or can't be found in Rendered mode are listed under "Not shown here". A **Comments (N)** button in the crumbs shows or hides them.
+- The **Review page** keeps the scorecard, the summary, each comment's status (Open, Accepted, Rejected, Already changed, Appears more than once) with **Show in editor** and **Restore**, and the full rewrite as a diff.
+- Comment states live with the review in memory: "Review again" resets them and they aren't kept across restarts.
 
 ### Cost, tokens and performance
 - Show token counts and **cost** (cost matters most).
@@ -85,7 +88,7 @@ Canvas: https://claude.ai/artifact/MNJX35rGDhV69faMQqArVZ (private)
 | — | Sidebar options A, B, C, C2 | C2 chosen direction |
 | 1 | Welcome | Describe-it box, open actions, recent skills and prompts |
 | 2 | New skill | Assistant-led interview with steps beside a live draft |
-| 3 | Review | Inline numbered comments, model-specific scorecard, suggestions with fixes |
+| 3 | Review | Comments inline in the editor's right-hand margin with Accept / Reject / Discuss; the Review page keeps the model-specific scorecard, summary, comment status and rewrite diff |
 | 4 | Tokens & cost | Token cost per loading stage, cost per model setup, monthly projection, savings |
 | 5 | Tests | Tests × model-setup matrix, per-test runs, judge reasoning |
 | 6 | History | Checkpoints, compare two with metric changes and a diff, undo history |
