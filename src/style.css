@@ -2034,3 +2034,6 @@ kbd {
   gap: 10px;
   padding: 3px 0;
 }
+.dots i.err {
+  background: var(--muted);
+}

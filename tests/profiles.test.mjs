@@ -28,7 +28,7 @@ test("a newer profile in app data replaces the shipped one", (t) => {
 test("cost uses cache-read prices and reports unknown prices", () => {
   const p = validProfile({ id: "m", name: "M", provider: "anthropic", pricing: { input: 4, output: 20, cacheRead: 0.2 } });
   assert.equal(cost(p, { input: 1_000_000, output: 0 }), 4);
-  assert.equal(cost(p, { input: 1_000_000, output: 100_000, cacheRead: 500_000 }), 2 + 0.1 + 2);
+  assert.equal(cost(p, { input: 1_000_000, output: 100_000, cacheRead: 500_000 }), 4 + 0.1 + 2);
   assert.equal(cost(validProfile({ id: "x", name: "X", provider: "openai" }), { input: 5, output: 5 }), null);
   assert.equal(money(0.0039), "$0.0039");
   assert.equal(money(null), "price unknown");

@@ -50,3 +50,18 @@ test("an assistant draft replaces cases and keeps configs", () => {
   assert.equal(s.triggers[0].should, "skip");
   assert.throws(() => mergeDraft("", "cases: []"));
 });
+test("runs that couldn't complete are counted apart from failures", async () => {
+  const { summarize } = await import("../src/evals.ts");
+  const ok = { ok: true, checks: [], text: "", ms: 1000, usage: { input: 10, output: 10 }, cost: 0.01 };
+  const bad = { ...ok, ok: false };
+  const err = { ...ok, ok: false, ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: "Rate limited" };
+  const sm = summarize({
+    config: { model: "m" },
+    cases: [{ name: "a", runs: [ok, bad, err] }],
+    triggers: [{ prompt: "p", should: "use", picks: [true], errors: ["Rate limited"] }],
+  });
+  assert.equal(sm.pass, 0.5);
+  assert.equal(sm.errors, 2);
+  assert.equal(sm.triggerPass, 1);
+  assert.equal(sm.time, 1);
+});

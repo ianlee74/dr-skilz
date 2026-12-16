@@ -216,13 +216,26 @@ function storeHistory(w: Workspace, h: History) {
     }, 800),
   );
 }
-async function loadHistory(w: Workspace) {
-  if (histories.has(w.id)) return;
-  const h = await call("history", w.root).catch(() => null);
-  if (!histories.has(w.id)) histories.set(w.id, h ?? blank());
+// One load per workspace; edits made while it loads are recorded after it, in order.
+const historyLoads = new Map<string, Promise<void>>();
+function loadHistory(w: Workspace) {
+  if (histories.has(w.id)) return Promise.resolve();
+  let p = historyLoads.get(w.id);
+  if (!p) {
+    p = call("history", w.root)
+      .catch(() => null)
+      .then((h: History | null) => {
+        if (!histories.has(w.id)) histories.set(w.id, h ?? blank());
+        historyLoads.delete(w.id);
+      });
+    historyLoads.set(w.id, p);
+  }
+  return p;
 }
 function track(w: Workspace, d: Doc, before: string | null, after: string | null, label: string, author: "you" | "assistant" = "you") {
-  storeHistory(w, record(historyOf(w), { rel: relOf(w, d), before, after, label, author }));
+  const step = { rel: relOf(w, d), before, after, label, author };
+  if (histories.has(w.id)) storeHistory(w, record(historyOf(w), step));
+  else void loadHistory(w).then(() => storeHistory(w, record(historyOf(w), step)));
 }
 const workspaceOf = (d: Doc) => s.workspaces.find((w) => w.docs.includes(d));
 function fail(e: unknown) {
@@ -290,6 +303,12 @@ function switchTo(w: Workspace) {
   naming = null;
   resetSearch();
   changed();
+  void activate(w);
+}
+// Loads what a workspace needs when it becomes current: its files and its local history.
+async function activate(w: Workspace) {
+  await Promise.all([refreshTree(w), loadHistory(w)]);
+  draw();
 }
 export async function openWorkspace(rootPath: string, kind: Kind) {
   let w = s.workspaces.find((x) => x.root === rootPath);
@@ -2002,7 +2021,7 @@ async function runTests(w: Workspace) {
   const results: ConfigResult[] = configs.map((config) => ({
     config,
     cases: suite.cases.map((c) => ({ name: c.name, runs: [] as RunResult[] })),
-    triggers: triggers.map((t) => ({ prompt: t.prompt, should: t.should, picks: [] as boolean[] })),
+    triggers: triggers.map((t) => ({ prompt: t.prompt, should: t.should, picks: [] as boolean[], errors: [] as string[] })),
   }));
   const jobs: (() => Promise<void>)[] = [];
   results.forEach((res, ci) => {
@@ -2021,15 +2040,17 @@ async function runTests(w: Workspace) {
               files,
               scripts,
             });
+            if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
             const checks = grade(r.text, c.expect);
             if (c.expect.rubric && judge) {
               const j = await call("chat", {
                 provider: judge.provider,
                 model: judge.id,
-                maxTokens: 2000,
                 messages: [{ role: "user", content: judgePrompt(c.expect.rubric, c.input, r.text) }],
-              }).catch((e: unknown) => ({ text: "", error: errorText(e) }));
-              checks.push(j.error ? { ok: false, label: "Rubric: couldn't be judged (" + j.error + ")" } : parseJudge(j.text));
+                maxTokens: 8000,
+              });
+              if (j.stop === "max_tokens") throw Error("The judge's answer was cut off.");
+              checks.push(parseJudge(j.text));
             }
             res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools));
           } catch (e) {
@@ -2040,14 +2061,19 @@ async function runTests(w: Workspace) {
     triggers.forEach((t, k) => {
       for (let i = 0; i < suite.runs; i++)
         jobs.push(async () => {
-          const r = await call("chat", {
-            provider: prof.provider,
-            model: prof.id,
-            effort: res.config.effort,
-            maxTokens: 2000,
-            messages: [{ role: "user", content: triggerPrompt(fm, t.prompt, ci * 31 + k * 7 + i) }],
-          }).catch(() => ({ text: "" }));
-          res.triggers[k].picks.push(pickedSkill(r.text, fm.name));
+          try {
+            const r = await call("chat", {
+              provider: prof.provider,
+              model: prof.id,
+              effort: res.config.effort,
+              maxTokens: 8000,
+              messages: [{ role: "user", content: triggerPrompt(fm, t.prompt, ci * 31 + k * 7 + i) }],
+            });
+            if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
+            res.triggers[k].picks.push(pickedSkill(r.text, fm.name));
+          } catch (e) {
+            res.triggers[k].errors!.push(errorText(e));
+          }
         });
     });
   });
@@ -2266,6 +2292,12 @@ function TestsView({ w }: { w: Workspace }) {
               ))}
             </tbody>
           </table>
+          {summaries.some((x) => x.sm.errors) && (
+            <p className="warn">
+              {summaries.reduce((a, x) => a + x.sm.errors, 0)} runs couldn't complete (see below) and aren't counted in these
+              numbers.
+            </p>
+          )}
           <p className="hint">Judging rubrics uses the assistant's model; that cost isn't counted in the cost per run.</p>
           {t.results.map((r, i) => (
             <details key={i} open={t.results.length === 1}>
@@ -2280,7 +2312,7 @@ function TestsView({ w }: { w: Workspace }) {
                     <li key={c.name}>
                       <span className="dots" aria-label={`${c.runs.filter((x) => x.ok).length} of ${c.runs.length} passed`}>
                         {c.runs.map((x, j) => (
-                          <i key={j} className={x.ok ? "good" : "bad"} />
+                          <i key={j} className={x.ok ? "good" : x.error ? "err" : "bad"} title={x.error} />
                         ))}
                       </span>
                       <strong>{c.name}</strong>
@@ -2312,6 +2344,7 @@ function TestsView({ w }: { w: Workspace }) {
                       ))}
                     </span>
                     <strong>{tr.should === "use" ? "Should use" : "Should skip"}:</strong> <span className="muted">{tr.prompt}</span>
+                    {tr.errors?.length ? <p className="bad">{tr.errors[0]}</p> : null}
                   </li>
                 ))}
               </ul>
@@ -2796,7 +2829,7 @@ async function start() {
   if (launched.length) s.full = false; // never resume full screen on a launch with a file
   else if (s.full) full(true);
   for (const o of launched) await openWorkspace(o.root, o.kind);
-  if (!launched.length && ws()) void refreshTree();
+  if (!launched.length && ws()) void activate(ws()!);
   void showNotes();
   setInterval(checkDisk, 2500);
   window.onfocus = () => {

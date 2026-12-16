@@ -30,7 +30,8 @@ export function cost(p: Profile | undefined, u: Usage): number | null {
   if (!pr || pr.input == null || pr.output == null) return null;
   const cached = u.cacheRead ?? 0;
   const read = pr.cacheRead ?? pr.input;
-  return ((u.input - Math.min(cached, u.input)) * pr.input + cached * read + u.output * pr.output) / 1e6;
+  // `input` excludes cache reads, as Anthropic reports it (OpenAI's is converted to match).
+  return (u.input * pr.input + cached * read + u.output * pr.output) / 1e6;
 }
 export function money(n: number | null | undefined) {
   if (n == null) return "price unknown";
