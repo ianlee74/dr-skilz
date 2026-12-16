@@ -217,22 +217,31 @@ test("8. A corrupt or old cache file is ignored", async (t) => {
 test("9. GPT prices come only from profiles, and a newer profile price beats an older page read", async (t) => {
   const { cacheFile, refresh } = setup(t, { lists: { openai: [{ id: "gpt-7" }, { id: "gpt-5" }], codex: [{ id: "gpt-6-sol" }] }, configured: { openai: true, codex: true }, page: PAGE });
   const cat = await refresh();
-  for (const id of ["gpt-5", "gpt-6-sol", "gpt-7"]) {
+  // Profiled GPT models carry exactly their profile's price, note included; nothing else prices them.
+  for (const id of ["gpt-5", "gpt-6-sol"]) {
     const r = row(cat, id);
-    assert.equal(r.pricing.input, null, id);
-    assert.equal(r.pricing.output, null, id);
+    const p = profiles.find((x) => x.id === id);
+    assert.ok(p, id);
+    assert.equal(r.pricing.input, p.pricing.input, id);
+    assert.equal(r.pricing.output, p.pricing.output, id);
+    assert.equal(r.pricing.note, p.pricing.note, id + ": the profile's note is kept");
+    assert.equal(r.priceFrom, "profile", id);
   }
-  assert.match(row(cat, "gpt-5").pricing.note, /not yet verified/, "the profile's note is kept");
+  // A GPT model with no profile has no price, even though the page lists prices.
+  assert.equal(row(cat, "gpt-7").pricing.input, null);
+  assert.equal(row(cat, "gpt-7").pricing.output, null);
   assert.deepEqual(row(cat, "gpt-6-sol").offeredBy, ["codex"]);
   assert.deepEqual(row(cat, "gpt-5").offeredBy, ["openai"]);
-  // An old page read (before the profile's 2026-11-03 check) loses to the profile.
+  // An old page read (before the profile's 2026-11-03 check) loses to the profile; a newer one wins.
+  // Pin the profiles' check date so refreshing the shipped profiles doesn't change what this tests.
+  const pinned = profiles.map((p) => (p.provider === "anthropic" ? { ...p, pricing: { ...p.pricing, verified: "2026-11-03" } } : p));
   const cache = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
   cache.prices["anthropic/claude-opus-5-5"] = { pricing: { input: 9, output: 99, verified: "2026-10-01" }, priceFrom: "vendor" };
   cache.prices["anthropic/claude-sonnet-5-5"] = { pricing: { input: 1, output: 9, verified: "2026-12-01" }, priceFrom: "vendor" };
   fs.writeFileSync(cacheFile, JSON.stringify(cache));
-  const offline = await refreshCatalog({ profiles, providers: { status: () => [], modelList: async () => [] }, cacheFile, fetcher: async () => { throw Error("offline"); }, env: {}, now: NOW, force: true });
+  const offline = await refreshCatalog({ profiles: pinned, providers: { status: () => [], modelList: async () => [] }, cacheFile, fetcher: async () => { throw Error("offline"); }, env: {}, now: NOW, force: true });
   assert.equal(row(offline, "claude-opus-5-5").priceFrom, "profile");
-  assert.equal(row(offline, "claude-opus-5-5").pricing.input, 4);
+  assert.equal(row(offline, "claude-opus-5-5").pricing.input, profiles.find((p) => p.id === "claude-opus-5-5").pricing.input);
   assert.equal(row(offline, "claude-sonnet-5-5").priceFrom, "earlier");
   assert.equal(row(offline, "claude-sonnet-5-5").pricing.input, 1);
 });
