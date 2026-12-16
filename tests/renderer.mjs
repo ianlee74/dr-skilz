@@ -48,6 +48,11 @@ try {
       },
       call: async (a, b, c, d) => {
         (window.log ||= []).push(a);
+        if (a === "copy") {
+          if (window.failCopy) throw new Error("NotAllowedError: Write permission denied.");
+          window.copied = b;
+          return true;
+        }
         if (a === "about")
           return { name: "Dr Skilz", version: "1.2.3", electron: "30.0.0", chrome: "124.0", node: "20.0.0" };
         if (a === "update") return window.updateStatus || "current";
@@ -187,6 +192,15 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    // The code block's Copy button copies its code through main, without leaving Rendered mode (#26).
+    const fenceCopy = p.locator(".ProseMirror .fence button", { hasText: "Copy" });
+    assert.equal(await fenceCopy.count(), 1, "only the js fence has a Copy button; mermaid has none");
+    await fenceCopy.click();
+    await p.waitForFunction(() => window.copied === "const total = 1");
+    assert.equal(await p.locator(".ProseMirror .fence button").innerText(), "Copied");
+    assert.equal(await p.locator(".cm-content").count(), 0, "still in Rendered mode");
+    assert.equal(await p.locator(".notice").count(), 0);
+    await p.locator(".ProseMirror .fence button", { hasText: /^Copy$/ }).waitFor({ timeout: 2500 });
     assert.match(await p.locator(".frontmatter").innerText(), /description/);
     assert.match(await p.locator("header .crumb").innerText(), /invoice-extractor \/ SKILL\.md/);
     assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
@@ -661,6 +675,25 @@ try {
     await panel.getByLabel("Ask the assistant").fill("Should it answer in English?");
     await p.keyboard.press("Enter");
     await panel.locator(".snippet").waitFor();
+    // Copy puts the snippet on the clipboard through main and flips to "Copied" for 1.5s (#26).
+    const snippet = panel.locator(".snippet").last();
+    await snippet.getByRole("button", { name: "Copy", exact: true }).click();
+    await p.waitForFunction(() => window.copied === "Always answer in English.");
+    await snippet.getByRole("button", { name: "Copied", exact: true }).waitFor();
+    assert.equal(await p.locator(".notice").count(), 0);
+    await snippet.getByRole("button", { name: "Copy", exact: true }).waitFor({ timeout: 2500 });
+    // A failed copy shows a plain message, not the raw error.
+    await p.evaluate(() => (window.failCopy = true));
+    await snippet.getByRole("button", { name: "Copy", exact: true }).click();
+    const copyNotice = p.locator(".notice");
+    await copyNotice.waitFor();
+    const onMac = await p.evaluate(() => window.drskilz.mac);
+    assert.equal(await copyNotice.evaluate((n) => n.firstChild.textContent), `Couldn't copy to the clipboard. Select the text and press ${onMac ? "⌘C" : "Ctrl+C"}.`);
+    assert.doesNotMatch(await copyNotice.innerText(), /NotAllowedError/);
+    assert.equal(await snippet.getByRole("button", { name: "Copy", exact: true }).count(), 1, "button stays in its normal state");
+    await copyNotice.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await p.locator(".notice").count(), 0);
+    await p.evaluate(() => (window.failCopy = false));
     assert.match(await p.evaluate(() => window.lastChat.system), /run on Claude Haiku 5\.5[\s\S]*Be explicit/);
     assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /Open file: SKILL\.md[\s\S]*Should it answer in English\?$/);
     await panel.getByRole("button", { name: "Make it shorter" }).click();
