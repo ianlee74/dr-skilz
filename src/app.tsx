@@ -110,6 +110,7 @@ import {
 } from "./assistant";
 import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
+import { copyText, onCopyFail, COPIED_MS } from "./copy";
 declare global {
   interface Window {
     drskilz: {
@@ -282,6 +283,7 @@ function fail(e: unknown) {
   draw();
 }
 window.onunhandledrejection = (e) => fail(e.reason);
+onCopyFail(fail);
 function persist() {
   if (!ready) return;
   const problem = api.persist(s);
@@ -1623,7 +1625,20 @@ function insertSnippet(body: string) {
   assistantEdit = Date.now() + 1500;
   ctl.insert(body, true);
 }
-function Reply({ text, w }: { text: string; w?: Workspace }) {
+// The snippet that shows "Copied", keyed by message index and snippet index.
+let copied = "",
+  copiedTimer = 0;
+async function copySnippet(key: string, body: string) {
+  if (!(await copyText(body))) return;
+  copied = key;
+  clearTimeout(copiedTimer);
+  copiedTimer = window.setTimeout(() => {
+    copied = "";
+    draw();
+  }, COPIED_MS);
+  draw();
+}
+function Reply({ text, w, at }: { text: string; w?: Workspace; at: string }) {
   return (
     <>
       {segments(text).map((sg, i) =>
@@ -1642,9 +1657,15 @@ function Reply({ text, w }: { text: string; w?: Workspace }) {
                   Insert
                 </button>
               )}
-              <button title="Copy" aria-label="Copy" onClick={() => void navigator.clipboard.writeText(sg.body)}>
-                <Copy size={14} />
-              </button>
+              {(() => {
+                const key = at + ":" + i,
+                  label = copied === key ? "Copied" : "Copy";
+                return (
+                  <button title={label} aria-label={label} onClick={() => void copySnippet(key, sg.body)}>
+                    {copied === key ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                );
+              })()}
             </div>
             <pre>{sg.body}</pre>
           </div>
@@ -1805,7 +1826,7 @@ function Assistant({ w }: { w?: Workspace }) {
         ))}
         {log.map((m, i) => (
           <div key={i} className={"msg " + m.role + (m.error ? " error" : "")}>
-            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} /> : <p>{m.content}</p>}
+            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} at={(w?.id ?? "") + ":" + i} /> : <p>{m.content}</p>}
             {m.meta && <small>{m.meta}</small>}
           </div>
         ))}
