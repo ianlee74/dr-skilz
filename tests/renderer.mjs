@@ -30,6 +30,12 @@ try {
       },
       call: async (a, b, q, payload) => {
         (window.log ||= []).push(a);
+        if (a === "about")
+          return { name: "Markus", version: "1.2.3", electron: "30.0.0", chrome: "124.0", node: "20.0.0" };
+        if (a === "update") {
+          if (window.updateFail) throw Error("offline");
+          return window.updateStatus || "current";
+        }
         if (a === "install") window.installed = true;
         if (a === "importTheme")
           return {
@@ -93,11 +99,15 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    let savedZoom;
     {
       const lastZoom = () => p.evaluate(() => window.zooms.at(-1));
+      // Persisting is debounced; wait for the saved session instead of sleeping.
+      savedZoom = (z) =>
+        p.waitForFunction((z) => window.session?.zoom === z, z);
       await p.keyboard.press("ControlOrMeta+=");
       assert.equal(await lastZoom(), 1);
-      await p.waitForTimeout(150);
+      await savedZoom(1);
       assert.equal(await p.evaluate(() => window.session.zoom), 1);
       await p.keyboard.press("ControlOrMeta+0");
       assert.equal(await lastZoom(), 0);
@@ -116,7 +126,7 @@ try {
       await p.waitForTimeout(100);
       assert.equal(await lastZoom(), -1, "wheel down zooms out");
       assert.equal(await scroller(), top, "ctrl+wheel must not scroll");
-      await p.waitForTimeout(150);
+      await savedZoom(-1);
     }
     {
       const lastZoom = () => p.evaluate(() => window.zooms.at(-1));
@@ -130,7 +140,7 @@ try {
       await p.keyboard.press("ControlOrMeta+0");
       assert.equal(await lastZoom(), 0);
       for (let i = 0; i < 3; i++) await p.keyboard.press("ControlOrMeta+=");
-      await p.waitForTimeout(150);
+      await savedZoom(3);
       await p.reload();
       await p.waitForSelector(".ProseMirror");
       assert.equal(await p.evaluate(() => window.zooms[0]), 3);
@@ -141,7 +151,7 @@ try {
       await p.waitForSelector(".ProseMirror");
       await p.keyboard.press("ControlOrMeta+0");
       assert.equal(await lastZoom(), 0);
-      await p.waitForTimeout(150);
+      await savedZoom(0);
     }
     {
       const body =
@@ -287,7 +297,7 @@ try {
     assert.equal(await p.locator('[role="dialog"]').count(), 0);
     assert.equal(await p.locator("section").isVisible(), false);
     const tab = (name) => p.getByRole("tab", { name, exact: true });
-    assert.equal(await p.getByRole("tab").count(), 4);
+    assert.equal(await p.getByRole("tab").count(), 5);
     assert.equal(await tab("Appearance").getAttribute("aria-selected"), "true");
     assert.equal(await p.getByRole("checkbox").count(), 0);
     if (process.env.SETTINGS_SCREENSHOT)
@@ -306,7 +316,25 @@ try {
         .waitFor();
     }
     await p.keyboard.press("End");
-    await p.getByRole("tabpanel", { name: "Feedback" }).waitFor();
+    await p.getByRole("tabpanel", { name: "About" }).waitFor();
+    await p.getByText("Version 1.2.3").waitFor();
+    const status = p.locator('[role="status"]');
+    await p.getByRole("button", { name: "Check for updates" }).click();
+    await status.filter({ hasText: "Markus is up to date." }).waitFor();
+    assert.ok((await p.evaluate(() => window.log)).includes("update"));
+    await p.evaluate(() => (window.updateStatus = "downloading"));
+    await p.getByRole("button", { name: "Check for updates" }).click();
+    await status.filter({ hasText: "Downloading an update" }).waitFor();
+    await p.evaluate(() => (window.updateFail = true));
+    await p.getByRole("button", { name: "Check for updates" }).click();
+    await status.filter({ hasText: "Could not check for updates" }).waitFor();
+    assert.equal(await p.locator(".notice").count(), 0);
+    await p.evaluate(() => {
+      window.updateFail = false;
+      window.updateStatus = "";
+    });
+    await p.getByRole("button", { name: "Release notes on GitHub" }).click();
+    assert.ok((await p.evaluate(() => window.log)).includes("link"));
     await tab("Editor").click();
     assert.equal(await p.getByLabel("Spell check prose").isChecked(), false);
     await p.keyboard.press("Escape");
@@ -362,6 +390,14 @@ try {
     await p.setViewportSize({ width: 680, height: 440 });
     await tab("Editor").click();
     await p.getByLabel("Show line numbers").click();
+    await tab("About").click();
+    await p.getByText("Version 1.2.3").waitFor();
+    assert.equal(
+      await p
+        .locator(".settings")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      true,
+    );
     await tab("Feedback").click();
     await p
       .getByRole("button", { name: "Report a bug" })

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Palette,
   SlidersHorizontal,
@@ -7,6 +7,8 @@ import {
   FileArchive,
   FileCode2,
   ExternalLink,
+  Info,
+  RefreshCw,
 } from "lucide-react";
 import type { Session, ThemeChoice } from "./model";
 
@@ -137,6 +139,93 @@ function Feedback() {
   );
 }
 
+type AboutInfo = {
+  name: string;
+  version: string;
+  electron: string;
+  chrome: string;
+  node: string;
+};
+
+const updateMessages: Record<string, string> = {
+  dev: "Updates are available in installed builds.",
+  ready: "An update is ready. Click Update in the title bar to restart and install it.",
+  downloading:
+    "Downloading an update… An Update button will appear in the title bar when it's ready.",
+  current: "Markus is up to date.",
+};
+
+function About(_props: Props) {
+  const [info, setInfo] = useState<AboutInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [status, setStatus] = useState("");
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    (async () => {
+      try {
+        const i = await window.markus.call("about");
+        if (alive.current && i) setInfo(i as AboutInfo);
+      } catch {
+        /* show just the name */
+      }
+    })();
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  async function check() {
+    setChecking(true);
+    setStatus("");
+    let text: string;
+    try {
+      const r = (await window.markus.call("update")) as string;
+      text = updateMessages[r] ?? updateMessages.current;
+    } catch (e) {
+      text =
+        "Could not check for updates: " +
+        (e instanceof Error ? e.message : String(e));
+    }
+    if (!alive.current) return;
+    setStatus(text);
+    setChecking(false);
+  }
+  return (
+    <>
+      <div className="about-header">
+        <img src="./mark.svg" alt="" />
+        <div>
+          <strong>Markus</strong>
+          {info?.version && <div>Version {info.version}</div>}
+        </div>
+      </div>
+      <p>A focused Markdown editor.</p>
+      {info && (
+        <p className="about-runtime">
+          Electron {info.electron} · Chromium {info.chrome} · Node {info.node}
+        </p>
+      )}
+      <div className="preference-actions">
+        <button disabled={checking} onClick={check}>
+          <RefreshCw />
+          {checking ? "Checking…" : "Check for updates"}
+        </button>
+        <button
+          onClick={() =>
+            window.markus.call(
+              "link",
+              "https://github.com/ianlee74/markus/releases",
+            )
+          }
+        >
+          Release notes on GitHub <ExternalLink />
+        </button>
+      </div>
+      {status && <p role="status">{status}</p>}
+    </>
+  );
+}
+
 const sections = [
   { id: "appearance", label: "Appearance", icon: Palette, panel: Appearance },
   {
@@ -152,6 +241,7 @@ const sections = [
     panel: DefaultEditor,
   },
   { id: "feedback", label: "Feedback", icon: MessagesSquare, panel: Feedback },
+  { id: "about", label: "About", icon: Info, panel: About },
 ];
 
 export function SettingsPage(props: Props) {

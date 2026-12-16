@@ -515,10 +515,6 @@ async function command(cmd: string, args: string[] = []) {
     case "update-ready":
       update = true;
       break;
-    case "Check for Updates":
-      return call("update");
-    case "About Markus":
-      return call("about");
     case "Export PDF":
     case "Export HTML":
     case "Print":
