@@ -120,6 +120,7 @@ try {
               : "You can add this:\n```md\nAlways answer in English.\n```";
           return { text, model: b.model, usage: { input: 1000, output: 200 }, ms: 1500, stop: "end_turn" };
         }
+        if (a === "countTokens") return 321;
         if (a === "history") {
           const h = JSON.parse(sessionStorage.histories || "{}");
           if (b === undefined || c === undefined) return h[b] ?? null;
@@ -362,6 +363,15 @@ try {
     await p.waitForFunction(() =>
       window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text === "# Invoice extractor\n\nReturn JSON.\n",
     );
+    // Tokens & cost: what loads when, cost across models, exact count.
+    await p.locator(".skill-side nav button", { hasText: "Tokens & cost" }).click();
+    await p.locator(".parts").getByText("Only if the model opens it").first().waitFor();
+    assert.match(await p.locator(".parts").innerText(), /Name and description[\s\S]*SKILL\.md instructions[\s\S]*references\/fields\.md/);
+    assert.match(await p.locator(".models tr.best").innerText(), /Claude Haiku 5\.5/);
+    await p.getByLabel("Typical answer tokens").fill("1000000");
+    assert.match(await p.locator(".models tr", { hasText: "Claude Opus 5.5" }).innerText(), /\$20\.\d\d/);
+    await p.getByRole("button", { name: "Count SKILL.md exactly" }).click();
+    await p.getByText(/321\s+tokens on Claude Haiku 5\.5/).waitFor();
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Release notes appear once, in a dialog.
     await p.evaluate(() => (sessionStorage.notes = JSON.stringify({ version: "9.9.9", text: "# What's New in Dr Skilz 9.9.9\n\n* Thing" })));

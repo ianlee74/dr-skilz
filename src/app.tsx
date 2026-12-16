@@ -61,6 +61,7 @@ import { blank, record, stateAfter, checkpoint, changedFiles, type History, type
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
 import { reviewPrompt, parseReview, overall, type Review } from "./review";
+import { estimate, sections, skillParts, perRun } from "./tokens";
 import {
   systemPrompt,
   messagesFor,
@@ -146,6 +147,10 @@ let asking = false,
   question = "",
   assistantEdit = 0;
 const reviews = new Map<string, { review: Review; meta: string; text: string; target: string }>();
+const exact = new Map<string, { tokens: number; model: string; text: string }>();
+let typicalIn = 500,
+  typicalOut = 400,
+  counting = false;
 let reviewing = false,
   reviewError = "";
 const profileOf = (id?: string) => profiles.find((p) => p.id === id);
@@ -532,7 +537,7 @@ function setView(v: View) {
   w.view = v;
   resetSearch();
   changed();
-  if (v === "history") void refreshCurrent();
+  if (v === "history" || v === "cost") void refreshCurrent();
 }
 function openSwitcher() {
   switcher = !switcher;
@@ -1680,6 +1685,157 @@ function ReviewView({ w }: { w: Workspace }) {
     </div>
   );
 }
+// Tokens & cost ------------------------------------------------------------
+async function countExact(w: Workspace, rel: string, text: string) {
+  const target = profileOf(w.target);
+  const model = target?.provider === "anthropic" ? target.id : "claude-opus-5-5";
+  counting = true;
+  draw();
+  try {
+    exact.set(w.id + "|" + rel, { tokens: await call("countTokens", model, text), model: profileOf(model)?.name ?? model, text });
+  } catch (e) {
+    fail(e);
+  } finally {
+    counting = false;
+    draw();
+  }
+}
+function CostView({ w }: { w: Workspace }) {
+  const files = currentFiles ?? {};
+  const isSkill = w.kind !== "prompt";
+  const mainRel = isSkill ? "SKILL.md" : nameOf(w.root);
+  const main = files[mainRel] ?? docOf(w)?.text ?? "";
+  const parts = isSkill
+    ? skillParts(files)
+    : [{ label: mainRel, when: "Every run", tokens: estimate(main), exact: false }];
+  const ex = exact.get(w.id + "|" + mainRel);
+  const exactNow = ex && ex.text === main;
+  const perUse = isSkill ? parts[0].tokens + parts[1].tokens : parts[0].tokens;
+  const promptTokens = exactNow ? ex!.tokens : perUse;
+  const rows = perRun(profiles, promptTokens, typicalIn, typicalOut).sort(
+    (a, b) => (a.cost ?? Infinity) - (b.cost ?? Infinity),
+  );
+  const cheapest = rows.find((r) => r.cost != null && r.cost > 0);
+  const big = sections(main).slice(0, 6);
+  const max = Math.max(1, ...big.map((b) => b.tokens));
+  const num = (v: number) => v.toLocaleString();
+  return (
+    <div className="view cost">
+      <h2>Tokens &amp; cost</h2>
+      <p className="lede">
+        Every token the model reads or writes costs money and time. Estimates use about 3.6 characters per token;
+        count exactly for a precise number.
+      </p>
+      {w.metrics?.cost !== undefined && (
+        <p>
+          Measured in your last test run: <b>{fmtMoney(w.metrics.cost)}</b> per run, {fmtTokens(w.metrics.tokens)} tokens.
+        </p>
+      )}
+      <h3>What the model reads</h3>
+      <table className="parts">
+        <thead>
+          <tr>
+            <th>Part</th>
+            <th>When it's loaded</th>
+            <th>Tokens</th>
+          </tr>
+        </thead>
+        <tbody>
+          {parts.map((pt) => (
+            <tr key={pt.label}>
+              <td>{pt.label}</td>
+              <td className="muted">{pt.when}</td>
+              <td className="n">≈ {num(pt.tokens)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="row">
+        <button disabled={counting || !ready_providers.includes("anthropic")} onClick={() => void countExact(w, mainRel, main)}>
+          {counting ? "Counting…" : "Count " + mainRel + " exactly"}
+        </button>
+        {exactNow && (
+          <span>
+            {mainRel}: <b>{num(ex!.tokens)}</b> tokens on {ex!.model}
+          </span>
+        )}
+        {!ready_providers.includes("anthropic") && <small className="muted">Needs an Anthropic key (counting is free).</small>}
+      </div>
+      <h3>Cost per run</h3>
+      <div className="row">
+        <label className="field inline">
+          <span>Typical input</span>
+          <input
+            type="number"
+            min={0}
+            aria-label="Typical input tokens"
+            value={typicalIn}
+            onChange={(e) => ((typicalIn = Math.max(0, Number(e.target.value) || 0)), draw())}
+          />
+          <small className="muted">tokens</small>
+        </label>
+        <label className="field inline">
+          <span>Typical answer</span>
+          <input
+            type="number"
+            min={0}
+            aria-label="Typical answer tokens"
+            value={typicalOut}
+            onChange={(e) => ((typicalOut = Math.max(0, Number(e.target.value) || 0)), draw())}
+          />
+          <small className="muted">tokens</small>
+        </label>
+      </div>
+      <table className="models">
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Per run</th>
+            <th>Per 1,000 runs</th>
+            <th>Context used</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.profile.id} className={r === cheapest ? "best" : ""}>
+              <td>
+                {r.profile.name}
+                {r.profile.id === (w.target ?? s.assistantModel) && <small className="muted"> · written for</small>}
+                {r === cheapest && <small className="good"> · cheapest paid</small>}
+              </td>
+              <td className="n">{money(r.cost)}</td>
+              <td className="n">{r.cost == null ? "—" : money(r.cost * 1000)}</td>
+              <td className="n">{r.contextShare == null ? "—" : (r.contextShare * 100).toFixed(2) + "%"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="hint">Prices come from each model's profile. Whether a cheaper model still passes is what Tests are for.</p>
+      {big.length > 1 && (
+        <>
+          <h3>Biggest sections of {mainRel}</h3>
+          <ul className="sections">
+            {big.map((b) => (
+              <li key={b.heading}>
+                <span>{b.heading}</span>
+                <span className="bar-track">
+                  <i style={{ width: (b.tokens / max) * 100 + "%" }} />
+                </span>
+                <small className="n">≈ {num(b.tokens)}</small>
+              </li>
+            ))}
+          </ul>
+          {isSkill && (
+            <p className="hint">
+              Everything in SKILL.md is read each time the skill is used. Detail that's only sometimes needed can move to a
+              file in references/, which the model reads only when it needs it.
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 function Placeholder({ title, text }: { title: string; text: string }) {
   return (
     <div className="placeholder">
@@ -1769,7 +1925,7 @@ function MainView({ w }: { w: Workspace }) {
     case "tests":
       return <Placeholder title="Tests" text="Tests live in this skill's evals folder. The test runner is on its way." />;
     case "cost":
-      return <Placeholder title="Tokens & cost" text="Token and cost estimates are on their way." />;
+      return <CostView w={w} />;
     case "history":
       return <HistoryView w={w} />;
     default:
