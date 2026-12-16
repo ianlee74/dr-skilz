@@ -40,15 +40,28 @@ export function findCli(name: Cli, env = process.env): string | null {
   if (name === "codex" && !win && isFile("/Applications/Codex.app/Contents/Resources/codex")) return "/Applications/Codex.app/Contents/Resources/codex";
   return null;
 }
-/** Model ids the signed-in Codex account offers, from Codex's own cache. */
-export function codexModels(home = os.homedir()): string[] {
+/**
+ * The models the signed-in Codex account offers, from Codex's own cache: hidden ones are
+ * skipped and the rest sorted by Codex's `priority` (as `codex debug models` shows them).
+ */
+export function codexModelList(home = os.homedir()): { id: string; name?: string }[] {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(home, ".codex", "models_cache.json"), "utf8"));
-    const list = Array.isArray(j) ? j : j.models ?? j.data ?? [];
-    return list.map((m: any) => m.slug ?? m.id).filter((x: unknown) => typeof x === "string");
+    const list: any[] = Array.isArray(j) ? j : j.models ?? j.data ?? [];
+    const prio = (m: any) => (typeof m?.priority === "number" ? m.priority : 999);
+    return list
+      .filter((m) => m && m.visibility !== "hide")
+      .map((m, i) => ({ m, i }))
+      .sort((a, b) => prio(a.m) - prio(b.m) || a.i - b.i)
+      .map(({ m }) => ({ id: m.slug ?? m.id, name: typeof m.display_name === "string" ? m.display_name : undefined }))
+      .filter((x): x is { id: string; name?: string } => typeof x.id === "string");
   } catch {
     return [];
   }
+}
+/** Model ids the signed-in Codex account offers, from Codex's own cache. */
+export function codexModels(home = os.homedir()): string[] {
+  return codexModelList(home).map((m) => m.id);
 }
 
 /** The environment for the tools: API keys are removed so the subscription is used. */

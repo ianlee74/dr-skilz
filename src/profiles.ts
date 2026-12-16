@@ -22,7 +22,39 @@ export type Profile = {
   updated: string;
   /** Prompting guidance in Markdown. */
   guide: string;
+  /** false for a model a provider lists that has no profile file. Missing means true. */
+  profiled?: boolean;
+  /** Where `pricing` came from. */
+  priceFrom?: "profile" | "vendor" | "earlier" | "built-in" | "local";
+  /** Live sources that offer this model now, e.g. ["openai", "codex"]. Empty or missing: profile only. */
+  offeredBy?: Profile["provider"][];
 };
+/** A per-million-token price as text: whole dollars without decimals, smaller ones as needed. */
+const perM = (n: number) => "$" + (Number.isInteger(n) ? String(n) : n >= 0.01 ? n.toFixed(2) : n.toFixed(4));
+/** The price line for a model in Settings. */
+export function priceLabel(p: Pick<Profile, "pricing" | "priceFrom">) {
+  const pr = p.pricing;
+  if (p.priceFrom === "local" && pr.input === 0 && pr.output === 0) return "free · runs on this computer";
+  if (pr.input == null || pr.output == null) return "price not verified";
+  return `${perM(pr.input)} in · ${perM(pr.output)} out per million tokens`;
+}
+/** Where a model's price came from, for Settings; empty when there's nothing to say. */
+export function priceSourceLabel(p: Pick<Profile, "pricing" | "priceFrom">) {
+  const pr = p.pricing;
+  if (pr.input == null || pr.output == null) return "";
+  switch (p.priceFrom) {
+    case "vendor":
+      return `from Anthropic's pricing page, ${pr.verified}`;
+    case "earlier":
+      return `from Anthropic's pricing page, ${pr.verified} (last read)`;
+    case "built-in":
+      return `from Dr Skilz's copy of Anthropic's prices, ${pr.verified}`;
+    case "local":
+      return "";
+    default:
+      return pr.verified ? `price checked ${pr.verified}` : "from the profile";
+  }
+}
 export type Usage = { input: number; output: number; cacheRead?: number };
 /** Cost in US dollars, or null when the profile's price isn't known. */
 export function cost(p: Profile | undefined, u: Usage): number | null {
