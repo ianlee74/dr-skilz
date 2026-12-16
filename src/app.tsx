@@ -59,11 +59,23 @@ import {
   type Entry,
   type Tree,
 } from "./model";
-import { tasks, typingElsewhere, type Controller } from "./editor";
+import { tasks, typingElsewhere, type Controller, type Mark } from "./editor";
 import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
-import { reviewPrompt, parseReview, overall, type Review } from "./review";
+import {
+  reviewPrompt,
+  parseReview,
+  overall,
+  commentStatus,
+  stack,
+  SEVERITY,
+  STATUS,
+  type Review,
+  type Comment,
+  type CommentState,
+  type CommentStatus,
+} from "./review";
 import { estimate, sections, skillParts, perRun } from "./tokens";
 import { questionsPrompt, parseQuestions, buildPrompt, parseBuilt, type Question } from "./interview";
 import {
@@ -179,7 +191,14 @@ const cards = new Map<string, Card[]>();
 let asking = false,
   question = "",
   assistantEdit = 0;
-const reviews = new Map<string, { review: Review; meta: string; text: string; target: string }>();
+const reviews = new Map<string, { review: Review; meta: string; text: string; target: string; states: CommentState[] }>();
+// Review comments in the editor: shown or hidden app-wide, the active one, and whether its popover is open.
+let showComments = true,
+  active: { doc: string; i: number } | null = null,
+  popover: "" | "active" | "unshown" = "",
+  narrow = false,
+  anchored: Set<string> | null = null,
+  restoreScroll: number | undefined;
 const testResults = new Map<string, { at: number; results: ConfigResult[]; written?: number }>();
 const suiteCache = new Map<string, string>();
 // Text being written, so quick successive changes build on each other.
@@ -731,7 +750,8 @@ window.addEventListener(
       } else if (searching) {
         resetSearch();
         draw();
-      } else if (s.full) full(false);
+      } else if (active) clearActive();
+      else if (s.full) full(false);
       return;
     }
     const mod = api.mac ? e.metaKey : e.ctrlKey;
@@ -843,8 +863,11 @@ function Editor({ doc }: { doc: Doc }) {
           doc.text = text;
           const w = workspaceOf(doc);
           if (w) track(w, doc, before, text, "edited", Date.now() < assistantEdit ? "assistant" : "you");
+          scheduleMarks();
           changed(true);
         },
+        pick: (id) => alive && pickComment(doc, Number(id.slice(1))),
+        moved: () => alive && moved(),
       });
       if (!alive) {
         instance.destroy();
@@ -852,12 +875,22 @@ function Editor({ doc }: { doc: Doc }) {
       }
       ctl = instance;
       instance.configure(s);
+      applyMarks();
+      const top = restoreScroll;
+      if (top !== undefined) instance.scroll(top);
       if (searching) {
         document.getElementById("find")?.focus();
         highlight();
       }
       await instance.ready();
-      if (alive && q) highlight();
+      if (!alive) return;
+      applyMarks();
+      // Late content (diagrams, formulas) may have changed the height since.
+      if (top !== undefined) {
+        instance.scroll(top);
+        if (restoreScroll === top) restoreScroll = undefined;
+      }
+      if (q) highlight();
     }
     load().catch((e) => {
       if (alive) {
@@ -872,6 +905,7 @@ function Editor({ doc }: { doc: Doc }) {
       alive = false;
       ctl?.destroy();
       ctl = undefined;
+      anchored = null;
     };
   }, []);
   return <div id={doc.raw ? "source" : "write"} ref={ref} />;
@@ -1806,7 +1840,10 @@ async function runReview() {
   try {
     const text = d.text;
     const r = await askModel(w, d, reviewPrompt(w.kind, target?.name ?? "the target model"), []);
-    reviews.set(d.id, { review: parseReview(r.text), meta: r.meta, text, target: target?.name ?? "" });
+    const review = parseReview(r.text);
+    reviews.set(d.id, { review, meta: r.meta, text, target: target?.name ?? "", states: review.comments.map(() => "open") });
+    showComments = true;
+    if (active?.doc === d.id) active = null;
   } catch (e) {
     reviewError = errorText(e);
   } finally {
@@ -1814,15 +1851,326 @@ async function runReview() {
     draw();
   }
 }
-function showInFile(quote: string) {
+// Review comments in the editor ------------------------------------------------
+const statusOf = (d: Doc, r: { review: Review; states: CommentState[] }, i: number): CommentStatus =>
+  commentStatus(d.text, r.review.comments[i], r.states[i]);
+const isActive = (d: Doc, i: number) => active?.doc === d.id && active.i === i;
+/** Marks for the doc's open comments whose quote is in the file once. */
+function openMarks(d: Doc): Mark[] {
+  const r = reviews.get(d.id);
+  if (!r || !showComments) return [];
+  return r.review.comments.flatMap((c, i) =>
+    statusOf(d, r, i) === "open" ? [{ id: "c" + i, quote: c.quote, severity: c.severity, active: isActive(d, i) }] : [],
+  );
+}
+let markTimer = 0;
+function applyMarks() {
+  const d = current();
+  clearTimeout(markTimer);
+  if (ctl && d) ctl.marks(openMarks(d));
+}
+function scheduleMarks() {
+  clearTimeout(markTimer);
+  markTimer = window.setTimeout(applyMarks, 300);
+}
+/** The margin shows while the doc's review has comments left to act on and comments are shown. */
+function marginFor(d: Doc) {
+  const r = reviews.get(d.id);
+  const open = r ? r.states.filter((x) => x === "open").length : 0;
+  return { r, open, show: !!r && open > 0 && showComments };
+}
+function pickComment(d: Doc, i: number) {
+  active = { doc: d.id, i };
+  popover = "active";
+  applyMarks();
+  draw();
+  moved();
+}
+function clearActive() {
+  active = null;
+  popover = "";
+  applyMarks();
+  draw();
+}
+let frame = 0;
+/** Re-lays out the margin at most once per frame. */
+function moved() {
+  if (!frame) frame = requestAnimationFrame(layout);
+}
+function layout() {
+  frame = 0;
+  const d = current();
+  if (!ctl || !d) return;
+  const anchors = ctl.anchors().sort((a, b) => a.top - b.top);
+  const ids = new Set(anchors.map((a) => a.id));
+  if (!anchored || anchored.size !== ids.size || [...ids].some((id) => !anchored!.has(id))) {
+    // Which comments can be pointed to changed: redraw, and the margin lays out again.
+    anchored = ids;
+    draw();
+    return;
+  }
+  const margin = document.querySelector<HTMLElement>(".review-margin");
+  if (!margin) return;
+  const base = margin.getBoundingClientRect().top;
+  if (narrow) {
+    for (const a of anchors) {
+      const dot = margin.querySelector<HTMLElement>(`.review-dot[data-id="${a.id}"]`);
+      if (dot) dot.style.top = a.top - base + "px";
+    }
+    const pop = document.querySelector<HTMLElement>(".review-popover");
+    const pane = pop?.parentElement?.getBoundingClientRect();
+    if (pop && pane) {
+      const a = anchors.find((x) => x.id === pop.dataset.id);
+      const want = a ? a.top - pane.top : 8;
+      pop.style.top = Math.max(8, Math.min(want, pane.height - pop.offsetHeight - 8)) + "px";
+      pop.style.visibility = "visible";
+    }
+    return;
+  }
+  const items = anchors
+    .map((a) => ({ a, el: margin.querySelector<HTMLElement>(`.bubbles .bubble[data-id="${a.id}"]`) }))
+    .filter((x): x is { a: (typeof anchors)[number]; el: HTMLElement } => !!x.el);
+  const act = active?.doc === d.id ? items.findIndex((x) => x.a.id === "c" + active!.i) : -1;
+  const tops = stack(
+    items.map((x) => x.a.top - base),
+    items.map((x) => x.el.offsetHeight),
+    act,
+  );
+  items.forEach((x, i) => {
+    x.el.style.top = tops[i] + "px";
+    x.el.style.visibility = "visible";
+  });
+}
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!popover) return;
+    if ((e.target as Element).closest?.(".review-popover, .review-dot, .review-more, [data-mark-id]")) return;
+    popover = "";
+    draw();
+  },
+  true,
+);
+function acceptComment(w: Workspace, d: Doc, i: number) {
+  const r = reviews.get(d.id);
+  if (!r) return;
+  const c = r.review.comments[i];
+  // Quotes come back with LF; match the file's line ends so an open comment always applies.
+  const nl = d.text.includes("\r\n") ? "\r\n" : "\n";
+  const fit = (t: string) => t.replace(/\r?\n/g, nl);
+  const next = applySuggestion(d.text, { quote: fit(c.quote), kind: "reword", why: c.comment, rewrite: fit(c.rewrite ?? "") });
+  if (next == null) return draw();
+  track(w, d, d.text, next, "accepted review comment", "assistant");
+  d.text = next;
+  r.states[i] = "accepted";
+  if (isActive(d, i)) active = null;
+  popover = "";
+  if (current() === d) {
+    restoreScroll = ctl?.scroll();
+    version++;
+  }
+  persist();
+  changed();
+}
+function rejectComment(d: Doc, i: number) {
+  const r = reviews.get(d.id);
+  if (!r) return;
+  r.states[i] = "rejected";
+  if (isActive(d, i)) active = null;
+  popover = "";
+  applyMarks();
+  draw();
+}
+function restoreComment(d: Doc, i: number) {
+  const r = reviews.get(d.id);
+  if (!r) return;
+  r.states[i] = "open";
+  draw();
+}
+function discussComment(c: Comment) {
+  const quote = c.quote.length > 300 ? c.quote.slice(0, 300) + "…" : c.quote;
+  question =
+    `About this review comment on "${quote}": ${c.comment}` + (c.rewrite !== undefined ? ` Suggested rewrite: "${c.rewrite}".` : "") + "\n\n";
+  popover = "";
+  if (!s.assistant) {
+    s.assistant = true;
+    changed();
+  } else draw();
+  requestAnimationFrame(() => {
+    const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask the assistant"]');
+    if (!box) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  });
+}
+/** Switches to Edit and shows a comment there: the given one or the first open one. */
+function showComment(i?: number) {
+  const d = current(),
+    r = d && reviews.get(d.id);
+  if (!d || !r) return;
+  const at = i ?? r.review.comments.findIndex((_, j) => statusOf(d, r, j) === "open");
+  showComments = true;
+  active = at >= 0 ? { doc: d.id, i: at } : null;
+  popover = active ? "active" : "";
   setView("edit");
-  const plain = quote.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!active) return;
+  const id = "c" + at;
   let tries = 0;
   const go = () => {
-    if (ctl) match = ctl.search(plain, 0) || "";
-    else if (tries++ < 20) setTimeout(go, 100);
+    if (!ctl) {
+      if (tries++ < 20) setTimeout(go, 100);
+      return;
+    }
+    const c = ctl;
+    applyMarks();
+    c.reveal(id);
+    void c.ready().then(() => ctl === c && c.reveal(id));
   };
   setTimeout(go, 60);
+}
+function Bubble({ w, d, i, status, hint, place }: { w: Workspace; d: Doc; i: number; status: CommentStatus; hint?: string; place?: boolean }) {
+  const c = reviews.get(d.id)!.review.comments[i];
+  const stop = (f: () => void) => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    f();
+  };
+  return (
+    <div
+      className={"card bubble " + c.severity + (isActive(d, i) ? " active" : "") + (place ? "" : " static")}
+      data-id={"c" + i}
+      onClick={() => {
+        if (status === "open" && !isActive(d, i)) pickComment(d, i);
+      }}
+    >
+      <small>{SEVERITY[c.severity]}</small>
+      <p>{c.comment}</p>
+      {c.rewrite !== undefined && <pre>{c.rewrite}</pre>}
+      {hint && <p className="hint">{hint}</p>}
+      <div className="row">
+        {c.rewrite !== undefined && status === "open" && (
+          <button className="primary" onClick={stop(() => acceptComment(w, d, i))}>
+            Accept
+          </button>
+        )}
+        <button onClick={stop(() => rejectComment(d, i))}>Reject</button>
+        <button onClick={stop(() => discussComment(c))}>Discuss</button>
+      </div>
+    </div>
+  );
+}
+function ReviewMargin({ w, d }: { w: Workspace; d: Doc }) {
+  useLayoutEffect(() => moved());
+  const { r, open } = marginFor(d);
+  if (!r) return null;
+  const items = r.review.comments
+    .map((_, i) => ({ i, status: statusOf(d, r, i) }))
+    .filter((x) => x.status !== "accepted" && x.status !== "rejected");
+  const shown = items.filter((x) => x.status === "open" && (!anchored || anchored.has("c" + x.i)));
+  const unshown = items.filter((x) => !shown.includes(x));
+  const hint = (status: CommentStatus) =>
+    status === "missing" ? "Already changed" : status === "repeated" ? "Appears more than once: edit it by hand" : d.raw ? undefined : "Switch to Source to see this text.";
+  const pop = popover === "active" && active?.doc === d.id && shown.find((x) => x.i === active!.i);
+  if (narrow)
+    return (
+      <>
+        <div className="review-margin narrow" role="complementary" aria-label="Review comments">
+          {unshown.length > 0 && (
+            <button
+              className="review-more"
+              aria-label={`Not shown here (${unshown.length})`}
+              title={`Not shown here (${unshown.length})`}
+              onClick={() => {
+                popover = popover === "unshown" ? "" : "unshown";
+                draw();
+              }}
+            >
+              {unshown.length}
+            </button>
+          )}
+          {shown.map(({ i }) => {
+            const c = r.review.comments[i];
+            return (
+              <button
+                key={i}
+                className={"review-dot " + c.severity + (isActive(d, i) ? " active" : "")}
+                data-id={"c" + i}
+                aria-label={`${SEVERITY[c.severity]}: ${c.comment.slice(0, 60)}`}
+                title={`${SEVERITY[c.severity]}: ${c.comment.slice(0, 60)}`}
+                onClick={() => pickComment(d, i)}
+              />
+            );
+          })}
+        </div>
+        {pop && (
+          <div className="review-popover" data-id={"c" + pop.i}>
+            <Bubble w={w} d={d} i={pop.i} status={pop.status} />
+          </div>
+        )}
+        {popover === "unshown" && unshown.length > 0 && (
+          <div className="review-popover unshown">
+            <strong>Not shown here ({unshown.length})</strong>
+            {unshown.map((x) => (
+              <Bubble key={x.i} w={w} d={d} i={x.i} status={x.status} hint={hint(x.status)} />
+            ))}
+          </div>
+        )}
+      </>
+    );
+  return (
+    <div className="review-margin" role="complementary" aria-label="Review comments">
+      <div className="bubbles">
+        {shown.map((x) => (
+          <Bubble key={x.i} w={w} d={d} i={x.i} status={x.status} place />
+        ))}
+      </div>
+      <div className="review-head">
+        <div className="row">
+          <strong>Review · {open} open</strong>
+          <button
+            onClick={() => {
+              showComments = false;
+              clearActive();
+            }}
+          >
+            Hide
+          </button>
+        </div>
+        {unshown.length > 0 && (
+          <details>
+            <summary>Not shown here ({unshown.length})</summary>
+            {unshown.map((x) => (
+              <Bubble key={x.i} w={w} d={d} i={x.i} status={x.status} hint={hint(x.status)} />
+            ))}
+          </details>
+        )}
+      </div>
+    </div>
+  );
+}
+/** The editor and, beside it, the review margin; narrow panes get a gutter of dots instead. */
+function ReviewPane({ w, d, children }: { w: Workspace; d: Doc; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const check = () => {
+      const next = el.getBoundingClientRect().width < 760;
+      if (next !== narrow) {
+        narrow = next;
+        draw();
+      }
+      moved();
+    };
+    check();
+    const o = new ResizeObserver(check);
+    o.observe(el);
+    return () => o.disconnect();
+  }, []);
+  return (
+    <div className={"review-pane" + (narrow ? " narrow" : "")} ref={ref}>
+      {children}
+      {marginFor(d).show && <ReviewMargin w={w} d={d} />}
+    </div>
+  );
 }
 function ReviewView({ w }: { w: Workspace }) {
   const d = docOf(w);
@@ -1884,37 +2232,34 @@ function ReviewView({ w }: { w: Workspace }) {
           </div>
           {r.review.summary && <p>{r.review.summary}</p>}
           <small className="muted">{r.meta}</small>
-          {r.review.comments.length > 0 && <h3>Comments</h3>}
-          <ul className="comments">
-            {r.review.comments.map((c, i) => {
-              const found = applySuggestion(d.text, { quote: c.quote, kind: "reword", why: "", rewrite: c.rewrite ?? "" }) !== null;
-              return (
-                <li key={i} className={"card " + c.severity}>
-                  <small>{c.severity === "high" ? "Important" : c.severity === "medium" ? "Worth fixing" : "Minor"}</small>
-                  <blockquote>{c.quote}</blockquote>
-                  <p>{c.comment}</p>
-                  {c.rewrite !== undefined && <pre>{c.rewrite}</pre>}
-                  <div className="row">
-                    <button disabled={!found} onClick={() => showInFile(c.quote)}>
-                      Show in file
-                    </button>
-                    {c.rewrite !== undefined && (
-                      <button
-                        className="primary"
-                        disabled={!found}
-                        onClick={() =>
-                          acceptCard(w, { quote: c.quote, kind: "reword", why: c.comment, rewrite: c.rewrite, docId: d.id })
-                        }
-                      >
-                        Apply
-                      </button>
-                    )}
-                    {!found && <small className="muted">Already changed</small>}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          {r.review.comments.length > 0 && (
+            <>
+              <div className="row comments-head">
+                <h3>Comments</h3>
+                <button className="primary" onClick={() => showComment()}>
+                  Show in editor
+                </button>
+              </div>
+              <ul className="comments">
+                {r.review.comments.map((c, i) => {
+                  const status = statusOf(d, r, i);
+                  return (
+                    <li key={i} className={"card " + c.severity}>
+                      <div className="row">
+                        <small>{SEVERITY[c.severity]}</small>
+                        <span className="first">{c.comment.split("\n")[0]}</span>
+                        <small className={"status " + status}>{STATUS[status]}</small>
+                        <button disabled={status !== "open"} onClick={() => showComment(i)}>
+                          Show in editor
+                        </button>
+                        {status === "rejected" && <button onClick={() => restoreComment(d, i)}>Restore</button>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
           {r.review.rewrite && (
             <>
               <h3>Suggested rewrite</h3>
@@ -2623,10 +2968,28 @@ function EditView({ w }: { w: Workspace }) {
       <div className="crumbs">
         <span>{relOf(w, d)}</span>
         {d.raw ? <small>Source</small> : <small>Rendered</small>}
+        {marginFor(d).open > 0 && (
+          <button
+            className={"comments-toggle" + (showComments ? " on" : "")}
+            aria-pressed={showComments}
+            onClick={() => {
+              showComments = !showComments;
+              if (!showComments) clearActive();
+              else {
+                applyMarks();
+                draw();
+              }
+            }}
+          >
+            Comments ({marginFor(d).open})
+          </button>
+        )}
       </div>
-      <article>
-        <Editor key={[d.id, d.path, d.raw, version].join("|")} doc={d} />
-      </article>
+      <ReviewPane w={w} d={d}>
+        <article>
+          <Editor key={[d.id, d.path, d.raw, version].join("|")} doc={d} />
+        </article>
+      </ReviewPane>
     </main>
   );
 }
