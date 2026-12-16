@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>Dr Skilz</title>
+  <defs>
+    <linearGradient id="sunrise" gradientUnits="userSpaceOnUse" x1="2" y1="0" x2="25" y2="0">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="1" stop-color="#ff5d73"/>
+    </linearGradient>
+  </defs>
+  <path d="M9 5h19l9 9v29H9z" fill="#1a2439" stroke="#a8afff" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M28 5v9h9" fill="none" stroke="#a8afff" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M2 29h9l3-7 4.5 13 3.5-8h1.5" fill="none" stroke="url(#sunrise)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M28.5 23Q29.4 28.1 33.5 29Q29.4 29.9 28.5 35Q27.6 29.9 23.5 29Q27.6 28.1 28.5 23z" fill="#ff5d73"/>
+</svg>
