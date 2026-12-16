@@ -68,3 +68,30 @@ test("OpenAI responses are parsed", () => {
   assert.deepEqual(r, { text: "ok", model: "gpt-5", stop: "stop", usage: { input: 10, output: 3, cacheRead: 0 } });
   assert.equal(parseOllama({}).text, "");
 });
+test("the tool loop keeps its tools and stops with an error after the turn limit", async () => {
+  const { Providers } = await import("../desktop/providers.ts");
+  const bodies = [];
+  const fetcher = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response(
+      JSON.stringify({
+        id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "tool_use",
+        content: [{ type: "tool_use", id: "t" + bodies.length, name: "read_file", input: { path: "SKILL.md" } }],
+        usage: { input_tokens: 5, output_tokens: 5 },
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-agent-"));
+  const vault = { available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() };
+  const p = new Providers(path.join(dir, "p.json"), vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  const tools = [{ name: "read_file", description: "Read", input_schema: { type: "object", properties: {} } }];
+  await assert.rejects(
+    p.agent({ provider: "anthropic", model: "claude-haiku-5-5", messages: [{ role: "user", content: "hi" }] }, tools, async () => "text", 3),
+    /still using tools after 3 turns/,
+  );
+  assert.equal(bodies.length, 3);
+  assert.ok(bodies.every((b) => b.tools?.length === 1));
+  fs.rmSync(dir, { recursive: true, force: true });
+});

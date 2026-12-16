@@ -19,9 +19,9 @@ export type RunResult = {
   error?: string;
 };
 export type CaseResult = { name: string; runs: RunResult[] };
-export type TriggerResult = { prompt: string; should: "use" | "skip"; picks: boolean[] };
+export type TriggerResult = { prompt: string; should: "use" | "skip"; picks: boolean[]; errors?: string[] };
 export type ConfigResult = { config: Config; cases: CaseResult[]; triggers: TriggerResult[] };
-export type Summary = { pass: number; runs: number; time: number; tokens: number; cost: number | null; triggerPass: number | null };
+export type Summary = { pass: number; runs: number; time: number; tokens: number; cost: number | null; triggerPass: number | null; errors: number };
 
 export const TEMPLATE = `# Tests for this skill. Each case runs once per configuration, "runs" times.
 runs: 3
@@ -126,8 +126,10 @@ export function parseJudge(reply: string): Check {
 export function runResult(text: string, checks: Check[], ms: number, usage: Usage, profile?: Profile, tools?: string[]): RunResult {
   return { ok: checks.every((c) => c.ok), checks, text, ms, usage, cost: cost(profile, usage), tools };
 }
+/** Runs that couldn't complete (rate limits, refusals, cut-off answers) are counted apart, not as failures. */
 export function summarize(r: ConfigResult): Summary {
-  const runs = r.cases.flatMap((c) => c.runs);
+  const all = r.cases.flatMap((c) => c.runs);
+  const runs = all.filter((x) => !x.error);
   const n = runs.length || 1;
   const costs = runs.map((x) => x.cost);
   const known = costs.every((c) => c != null);
@@ -139,6 +141,7 @@ export function summarize(r: ConfigResult): Summary {
     tokens: Math.round(runs.reduce((a, x) => a + x.usage.input + x.usage.output, 0) / n),
     cost: runs.length && known ? (costs as number[]).reduce((a, x) => a + x, 0) / n : null,
     triggerPass: picks.length ? picks.filter(Boolean).length / picks.length : null,
+    errors: all.length - runs.length + r.triggers.reduce((a, t) => a + (t.errors?.length ?? 0), 0),
   };
 }
 /** Other skills a model might pick instead, so trigger tests mean something. */

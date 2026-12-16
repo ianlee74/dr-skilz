@@ -12,6 +12,7 @@ export type ChatRequest = {
   maxTokens?: number;
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
 };
+/** `input` is tokens not read from the cache; `cacheRead` is the rest. */
 export type Usage = { input: number; output: number; cacheRead?: number };
 export type ChatResult = { text: string; model: string; usage: Usage; ms: number; stop: string };
 export type ProviderStatus = {
@@ -121,7 +122,8 @@ export class Providers {
   private anthropic() {
     const key = this.key("anthropic");
     // Without a saved key the SDK finds ANTHROPIC_API_KEY or an `ant auth login` profile.
-    return new Anthropic(key ? { apiKey: key } : {});
+    const injected = this.fetcher === fetch ? {} : { fetch: this.fetcher, maxRetries: 0 };
+    return new Anthropic({ ...(key ? { apiKey: key } : {}), ...injected });
   }
   private openaiKey() {
     const k = this.key("openai") || process.env.OPENAI_API_KEY;
@@ -172,7 +174,7 @@ export class Providers {
         ...(req.system ? { system: req.system } : {}),
         ...(req.effort ? { output_config: { effort: req.effort } } : {}),
         ...(fallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
-        tools: turn < maxTurns ? tools : [],
+        tools,
         messages,
       });
       usage.input += r.usage.input_tokens;
@@ -181,6 +183,8 @@ export class Providers {
       if (r.stop_reason === "refusal")
         throw Error("The model declined this request" + (r.stop_details?.explanation ? ": " + r.stop_details.explanation : "."));
       const uses = r.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+      if ((r.stop_reason === "tool_use" || uses.length) && turn + 1 >= maxTurns)
+        throw Error(`The model was still using tools after ${maxTurns} turns.`);
       if (r.stop_reason !== "tool_use" || !uses.length) {
         const text = r.content.map((b) => (b.type === "text" ? b.text : "")).join("");
         return { text, model: r.model, usage, ms: Date.now() - start, stop: r.stop_reason ?? "", tools: calls };
@@ -261,7 +265,12 @@ export function parseOpenAI(r: any): Omit<ChatResult, "ms"> {
     text: c?.message?.content ?? "",
     model: r.model ?? "",
     stop: c?.finish_reason ?? "",
-    usage: { input: r.usage?.prompt_tokens ?? 0, output: r.usage?.completion_tokens ?? 0, cacheRead: r.usage?.prompt_tokens_details?.cached_tokens ?? 0 },
+    // Like Anthropic's, `input` counts only tokens not read from the cache.
+    usage: {
+      input: (r.usage?.prompt_tokens ?? 0) - (r.usage?.prompt_tokens_details?.cached_tokens ?? 0),
+      output: r.usage?.completion_tokens ?? 0,
+      cacheRead: r.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+    },
   };
 }
 export function parseOllama(r: any): Omit<ChatResult, "ms"> {

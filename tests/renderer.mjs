@@ -115,6 +115,7 @@ try {
           if (q.includes('{"name": a short kebab-case name'))
             return reply(JSON.stringify({ name: "Receipt Reader", files: { "SKILL.md": "---\nname: receipt-reader\ndescription: Reads receipts.\n---\n# Receipt reader\n", "evals/cases.yaml": "cases:\n  - name: one\n    input: a receipt\n    expect:\n      rubric: ok\n" } }));
           if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
+          if (q.includes("Which one skill") && q.includes("Write a poem") && b.model === "claude-opus-5-5") throw new Error("Rate limited");
           if (q.includes("Which one skill")) return reply(/invoice/i.test(q.split('"""')[1]) ? "invoice-extractor" : "none");
           const text = q.includes('"scores"')
             ? JSON.stringify({
@@ -262,6 +263,19 @@ try {
     // History is stored outside the skill folder and survives a reload.
     await p.waitForTimeout(900);
     assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].checkpoints.length === 1));
+    await p.reload();
+    await p.waitForSelector(".skill-switch");
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    await p.locator(".checkpoints li", { hasText: "first draft" }).waitFor();
+    assert.match(await p.locator(".tree").innerText(), /references\/[\s\S]*SKILL\.md/);
+    // An edit right after the reload adds to the restored history instead of replacing it.
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.locator(".node", { hasText: "fields.md" }).click();
+    await p.locator(".ProseMirror").click();
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.type(" again");
+    await p.waitForTimeout(900);
+    assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].checkpoints.length === 1));
     // Commit writes both files and clears local history.
     await p.click(".side-actions .primary");
     await p.waitForSelector("dialog.confirm[open]");
@@ -270,6 +284,7 @@ try {
     await p.keyboard.press("Enter");
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/notes.md"]?.includes("First note"));
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/fields.md"].includes("Fields list"));
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
     await p.locator(".steps", { hasText: "No changes since the last commit" }).waitFor();
     await p.waitForTimeout(900);
     assert.equal(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"]), undefined);
@@ -421,7 +436,8 @@ try {
     const row = p.locator(".results tbody tr").first();
     assert.match(await row.innerText(), /Claude Haiku 5\.5\s*· low[\s\S]*50%\s+100%\s+1\.2s\s+1\.1k\s+\$0\.000[12]/);
     assert.match(await p.locator(".results tr.best").innerText(), /Haiku[\s\S]*best value/);
-    assert.match(await p.locator(".results tbody tr").nth(1).innerText(), /Claude Opus 5\.5/);
+    assert.match(await p.locator(".results tbody tr").nth(1).innerText(), /Claude Opus 5\.5[\s\S]*50%\s+100%/);
+    assert.match(await p.locator(".tests .warn").innerText(), /2 runs couldn't complete/);
     await p.locator(".tests details summary").first().click();
     if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
     assert.match(await p.locator(".case-results").first().innerText(), /✗ Includes “vendor”[\s\S]*Tools used: read_file references\/fields\.md/);

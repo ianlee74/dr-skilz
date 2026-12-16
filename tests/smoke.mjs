@@ -129,6 +129,11 @@ await launch([prompt], async (p, app) => {
   const list = await p.evaluate(() => window.drskilz.call("providers"));
   assert.deepEqual(list.map((x) => x.id), ["anthropic", "openai", "ollama", "claude-code", "codex"]);
   assert.ok(list.find((x) => x.id === "codex").gated);
+  // Model profiles load from the app folder, without problems.
+  const loaded = await p.evaluate(() => window.drskilz.call("profiles"));
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.profiles.length >= 6, "profiles: " + loaded.profiles.length);
+  assert.ok(loaded.profiles.some((x) => x.id === "claude-opus-5-5"));
 });
 {
   const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
