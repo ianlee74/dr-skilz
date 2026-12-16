@@ -164,8 +164,6 @@ function menus() {
     group("Help", [
       "Report a Bug",
       "Request a Feature",
-      "Check for Updates",
-      "About Markus",
     ]),
   ];
   menu = Menu.buildFromTemplate(items);
@@ -191,30 +189,14 @@ function updater() {
   }
   return autoUpdater;
 }
-async function updates(manual: boolean) {
-  if (!app.isPackaged) {
-    if (manual)
-      dialog.showMessageBox(win, {
-        message: "Updates are available in installed builds.",
-      });
-    return;
-  }
+async function updates(
+  _manual = false,
+): Promise<"dev" | "ready" | "downloading" | "current"> {
+  if (!app.isPackaged) return "dev";
   const autoUpdater = updater();
-  if (updateReady) {
-    if (manual)
-      dialog.showMessageBox(win, {
-        message:
-          "An update is ready. Click Update in the title bar to restart and install it.",
-      });
-    return;
-  }
+  if (updateReady) return "ready";
   const r = await autoUpdater.checkForUpdates();
-  if (manual)
-    dialog.showMessageBox(win, {
-      message: r?.isUpdateAvailable
-        ? "Downloading an update… An Update button will appear in the title bar when it's ready."
-        : "Markus is up to date.",
-    });
+  return r?.isUpdateAvailable ? "downloading" : "current";
 }
 ipcMain.on("snapshot", (ev, s: Session) => {
   try {
@@ -458,8 +440,13 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       updater().quitAndInstall(true, true);
       return;
     case "about":
-      app.showAboutPanel();
-      return;
+      return {
+        name: app.getName(),
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+      };
     case "link":
       if (/^https?:\/\//i.test(a)) await shell.openExternal(a);
       return;
