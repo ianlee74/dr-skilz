@@ -677,6 +677,24 @@ try {
     await p.getByRole("button", { name: "Review SKILL.md" }).click();
     await p.locator(".scorecard").waitFor();
     assert.equal(await p.locator(".scorecard .overall b").innerText(), "3");
+    // Every block of a meter sits on the same line, whatever its colour (#27).
+    const meters = await p.locator(".scorecard .bar").evaluateAll((bars) =>
+      bars.map((bar) => [...bar.querySelectorAll("i")].map((i) => {
+        const r = i.getBoundingClientRect();
+        return { cls: i.className, top: Math.round(r.top), height: Math.round(r.height), marginTop: getComputedStyle(i).marginTop };
+      })),
+    );
+    assert.ok(meters.length >= 2, "the scorecard has meters");
+    assert.ok(meters.flat().some((b) => b.cls.includes("on bad")), "a red meter is shown");
+    assert.ok(meters.flat().some((b) => b.cls.includes("on good")), "a green meter is shown");
+    for (const blocks of meters) {
+      assert.ok(blocks.some((b) => !b.cls.includes("on")), "the meter has empty blocks");
+      assert.deepEqual(new Set(blocks.map((b) => b.top)).size, 1, `meter blocks share a top edge: ${JSON.stringify(blocks)}`);
+      assert.deepEqual(new Set(blocks.map((b) => b.height)).size, 1, `meter blocks share a height: ${JSON.stringify(blocks)}`);
+      for (const b of blocks.filter((b) => b.cls.includes("on"))) assert.equal(b.marginTop, "0px", `filled block ${b.cls} has no top margin`);
+    }
+    assert.equal(await p.locator(".scorecard .overall b").getAttribute("class"), "warn");
+    assert.equal(await p.locator(".scorecard .overall b").evaluate((b) => getComputedStyle(b).marginTop), "0px", "the overall score doesn't move with its colour");
     assert.match(await p.locator(".scorecard").innerText(), /out of 5 for Claude Haiku 5\.5[\s\S]*Consistency/);
     assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*Description \(when to use it\)/);
     assert.match(await p.locator(".review .diff").innerText(), /\+ Return JSON\./);
@@ -749,6 +767,7 @@ try {
     assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+accepted review comment/);
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await p.getByText("The file changed since this review.").waitFor();
+    assert.equal(await p.getByText("The file changed since this review.").evaluate((el) => getComputedStyle(el).marginTop), "10px", "the stale warning keeps its gap");
     assert.match(await reviewRow.innerText(), /Accepted/);
     // In Source mode too: review again, find the mark, see the dots in a narrow pane, reject and restore.
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
