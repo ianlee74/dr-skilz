@@ -2,12 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
-  extensions,
-  row,
   reconcile,
   dirty,
+  type Doc,
+  type Entry,
   type Session,
-  type Row,
 } from "../src/model.ts";
 export function atomic(file: string, data: string) {
   const temp = path.join(
@@ -30,88 +29,64 @@ export function read(file: string) {
   if (buf.includes(0)) throw Error("Please open a UTF-8 text file.");
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
 }
+const strip = (d: Doc) =>
+  d.path && !dirty(d) && !d.conflict ? { ...d, base: null, text: null } : d;
 export function snapshot(file: string, s: Session) {
   atomic(
     file,
     JSON.stringify({
       ...s,
-      docs: s.docs.map((d) =>
-        d.path && !dirty(d) && !d.conflict
-          ? { ...d, base: null, text: null }
-          : d,
-      ),
+      workspaces: s.workspaces.map((w) => ({ ...w, docs: w.docs.map(strip) })),
     }),
   );
 }
+function reload(d: Doc): Doc[] {
+  if (!d.path) return [d];
+  let disk: string | null = null;
+  try {
+    disk = read(d.path);
+  } catch {}
+  if (d.base === null)
+    return disk === null ? [] : [{ ...d, text: disk, base: disk }];
+  // A file created in Dr Skilz and not written yet has an empty base.
+  if (disk === null && d.base === "" && d.created) return [d];
+  return [reconcile(d, disk)];
+}
 export function restore(file: string): Session {
   const s: Session = JSON.parse(fs.readFileSync(file, "utf8"));
-  s.docs = s.docs.flatMap((d) => {
-    if (!d.path) return [d];
-    let disk = null;
-    try {
-      disk = read(d.path);
-    } catch {}
-    if (d.base === null)
-      return disk === null ? [] : [{ ...d, text: disk, base: disk }];
-    return [reconcile(d, disk)];
-  });
+  if (!Array.isArray(s.workspaces)) s.workspaces = [];
+  for (const w of s.workspaces) w.docs = (w.docs ?? []).flatMap(reload);
   return s;
 }
-export async function scan(
-  root: string,
-  q: string,
-  drafts: Map<string, string>,
-  allowed: Set<string>,
-  cancel: () => boolean,
-) {
-  const list: Row[] = [];
+const SKIP = new Set([".git", "node_modules", "__pycache__", ".venv", ".DS_Store"]);
+/** Lists every file and folder in a workspace, up to a limit. */
+export async function tree(root: string, limit = 2000): Promise<Entry[]> {
+  const list: Entry[] = [];
   async function walk(dir: string) {
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
     for (const e of entries) {
-      if (cancel()) return;
+      if (list.length >= limit) return;
+      if (SKIP.has(e.name) || e.name.startsWith(".drskilz-") || e.isSymbolicLink())
+        continue;
       const p = path.join(dir, e.name);
-      if (e.name === ".git" || e.isSymbolicLink()) continue;
-      try {
-        if (e.isDirectory()) {
-          await walk(p);
-          continue;
-        }
-        if (
-          !e.isFile() ||
-          !extensions
-            .slice(0, -1)
-            .includes(path.extname(p).slice(1).toLowerCase())
-        )
-          continue;
-        const stat = await fs.promises.stat(p);
-        let content = drafts.get(p);
-        if (content === undefined) {
-          if (q) content = await fs.promises.readFile(p, "utf8");
-          else {
-            const h = await fs.promises.open(p, "r");
-            try {
-              const b = Buffer.alloc(2048);
-              const { bytesRead } = await h.read(b);
-              content = b.toString("utf8", 0, bytesRead);
-            } finally {
-              await h.close();
-            }
-          }
-        }
-        allowed.add(p);
-        const r = row(
-          p,
-          path.relative(root, dir) || path.basename(root),
-          stat.mtimeMs,
-          content,
-          q,
-        );
-        if (!q || r.hits) list.push(r);
-      } catch {
-        /* An inaccessible child should not hide its siblings. */
+      const rel = path.relative(root, p).split(path.sep).join("/");
+      if (e.isDirectory()) {
+        list.push({ rel, dir: true, size: 0 });
+        await walk(p);
+      } else if (e.isFile()) {
+        let size = 0;
+        try {
+          size = (await fs.promises.stat(p)).size;
+        } catch {}
+        list.push({ rel, dir: false, size });
       }
     }
   }
   await walk(root);
-  return list.sort((a, b) => b.time - a.time);
+  return list;
 }

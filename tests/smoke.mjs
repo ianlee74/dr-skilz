@@ -4,13 +4,15 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import os from "node:os";
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-test-"));
-const dir = path.join(home, "Trips");
-fs.mkdirSync(dir);
-const file = path.join(dir, "Trail planner.md");
+const dir = path.join(home, "invoice-extractor");
+fs.mkdirSync(path.join(dir, "references"), { recursive: true });
+const file = path.join(dir, "SKILL.md");
 const original =
-  "# Trail planner\n\nFollow the ridge.\n\n## Route overview\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n$$\nx^2\n$$\n\n```js\nconst x = 1\n```\n";
+  "---\nname: invoice-extractor\ndescription: Extracts invoice fields.\n---\n\n# Invoice extractor\n\nRead the invoice.\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n$$\nx^2\n$$\n\n```js\nconst x = 1\n```\n";
 fs.writeFileSync(file, original);
-fs.writeFileSync(path.join(dir, "Ridge.md"), "ridge ridge");
+fs.writeFileSync(path.join(dir, "references", "fields.md"), "# Fields\n");
+const prompt = path.join(home, "support-reply.txt");
+fs.writeFileSync(prompt, "Be kind.\n");
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 const env = { ...process.env, DRSKILZ_TEST_HOME: home };
 async function launch(args, run) {
@@ -40,21 +42,17 @@ async function launch(args, run) {
   }
 }
 await launch([dir], async (p, app) => {
-  await p.locator(".file").filter({ hasText: "Trail planner" }).click();
   await p.waitForSelector(".katex");
   await p.waitForSelector(".fence svg");
   await p.waitForSelector(".shiki");
+  assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
+  await p.locator(".node", { hasText: "fields.md" }).waitFor();
   await p.keyboard.press(mod + "+,");
   await p.selectOption("select", "Paper");
   await p.click('[title="Close settings"]');
   await p.waitForSelector(".shiki.github-light");
-  await p.keyboard.press(mod + "+f");
-  await p.fill("#find", "ridge");
-  await p.press("#find", "Enter");
-  await p.waitForSelector('.summary:has-text("4 matches")');
   await p.screenshot({ path: path.join(home, "screen.png") });
   console.log(home);
-  await p.keyboard.press("Escape");
   await p.click(".ProseMirror h1");
   await p.keyboard.press(
     process.platform === "darwin" ? "Meta+ArrowRight" : "End",
@@ -103,8 +101,8 @@ await launch([], async (p, app) => {
   await p.waitForTimeout(350);
   assert.match(fs.readFileSync(file, "utf8"), /Recovery/);
 });
-await launch([file], async (p, app) => {
-  await p.waitForSelector(".cm-content, .ProseMirror");
+await launch([prompt], async (p, app) => {
+  await p.waitForSelector(".cm-content");
   await p.waitForTimeout(300);
   assert.equal(
     await app.evaluate(({ BrowserWindow }) =>
@@ -112,8 +110,11 @@ await launch([file], async (p, app) => {
     ),
     false,
   );
-  assert.equal(await p.locator("aside").count(), 0);
-  assert.equal(await p.locator(".shell.full").count(), 0);
+  assert.match(await p.locator(".skill-switch").innerText(), /support-reply\.txt/);
+  assert.match(await p.locator("header .flip").innerText(), /invoice-extractor/);
+  // A file outside any opened workspace can't be read.
+  const denied = await p.evaluate((f) => window.drskilz.call("read", f).then(() => "read", (e) => String(e)), path.join(home, "recovery.json"));
+  assert.match(denied, /Open this file first/);
 });
 {
   const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
@@ -138,9 +139,9 @@ await launch([file], async (p, app) => {
   env.DRSKILZ_TEST_NOTES = fixture;
   try {
     await launch([], async (p) => {
-      await p.waitForSelector(".filename:has-text(\"What's New in Dr Skilz\")");
+      await p.waitForSelector(".notes-dialog");
       assert.match(
-        await p.locator(".filename").innerText(),
+        await p.locator(".notes-dialog").innerText(),
         new RegExp("What's New in Dr Skilz " + version.replace(/\./g, "\\.")),
       );
       await p.waitForSelector("text=" + marker);
@@ -156,7 +157,7 @@ await launch([file], async (p, app) => {
   }
   await launch([], async (p) => {
     await p.waitForTimeout(800);
-    assert.equal(await p.locator(".filename:has-text(\"What's New\")").count(), 0);
+    assert.equal(await p.locator(".notes-dialog").count(), 0);
     assert.doesNotMatch(
       fs.readFileSync(path.join(home, "recovery.json"), "utf8"),
       new RegExp(marker),
