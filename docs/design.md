@@ -33,7 +33,7 @@ Prompts can be any UTF-8 text file. Rich rendering applies to Markdown; other te
 ### Editing with the assistant
 Three ways to change text, all available:
 - **Inline suggestions** in the document (accept or reject).
-- **Snippets in the assistant panel** you can insert or apply.
+- **Snippets in the assistant panel** you can insert, apply or copy.
 - **Direct editing** by the user.
 - The **assistant panel** is available on every page from a title-bar button (and Ctrl+Shift+A). Drag its left edge to resize it (280px to 60% of the window; the width is remembered). It sees what's on the current page.
 

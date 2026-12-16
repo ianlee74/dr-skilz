@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   app,
   BrowserWindow,
+  clipboard,
   Menu,
   dialog,
   ipcMain,
@@ -300,6 +301,11 @@ ipcMain.on("snapshot", (ev, s: Session) => {
 ipcMain.handle("action", async (ev, action: string, a, b, c) => {
   if (ev.sender !== win.webContents) throw Error("Invalid window");
   switch (action) {
+    case "copy":
+      // Main's clipboard needs no permission and no focus (#26).
+      if (typeof a !== "string") throw Error("Nothing to copy");
+      clipboard.writeText(a);
+      return true;
     case "start": {
       let s = empty;
       if (fs.existsSync(recovery)) s = restore(recovery);

@@ -45,6 +45,14 @@ await launch([dir], async (p, app) => {
   await p.waitForSelector(".katex");
   await p.waitForSelector(".fence svg");
   await p.waitForSelector(".shiki");
+  // Copy goes through main's clipboard; every permission request is still refused (#26).
+  await p.locator(".ProseMirror .fence button", { hasText: "Copy" }).click();
+  await p.locator(".ProseMirror .fence button", { hasText: "Copied" }).waitFor();
+  assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), "const x = 1");
+  assert.equal(await p.locator(".notice").count(), 0);
+  assert.equal(await p.evaluate(() => window.drskilz.call("copy", "dr-skilz copy ✓\n")), true);
+  assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), "dr-skilz copy ✓\n");
+  assert.equal(await p.evaluate(() => Notification.requestPermission()), "denied");
   assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
   await p.locator(".node", { hasText: "fields.md" }).waitFor();
   await p.keyboard.press(mod + "+,");
