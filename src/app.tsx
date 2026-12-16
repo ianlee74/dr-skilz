@@ -1600,7 +1600,7 @@ function setAssistantWidth(px: number) {
   s.assistantWidth = clampAssistantWidth(px, window.innerWidth);
 }
 function ResizeHandle({ width }: { width: number }) {
-  const max = clampAssistantWidth(Infinity, window.innerWidth);
+  const max = clampAssistantWidth(Number.MAX_SAFE_INTEGER, window.innerWidth);
   const end = () => {
     if (!resizing) return;
     resizing = null;
@@ -3001,7 +3001,6 @@ async function start() {
   void call("zoom", s.zoom);
   // Kept as saved (only a corrupt value is reset); the panel clamps it to the window when drawn.
   if (typeof s.assistantWidth !== "number" || !Number.isFinite(s.assistantWidth)) s.assistantWidth = ASSISTANT_DEFAULT;
-  window.addEventListener("resize", draw);
   themes = data.themes ?? [];
   const loaded = await call("profiles").catch(() => null);
   profiles = loaded?.profiles ?? [];
@@ -3016,6 +3015,8 @@ async function start() {
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme)) s.theme = "Midnight";
   if (s.current && !ws()) s.current = "";
   ready = true;
+  // Redraw on window resize so the assistant panel keeps within 60% of the window.
+  window.addEventListener("resize", draw);
   api.listen(command);
   draw();
   const launched = (data.open ?? []) as { root: string; kind: Kind }[];

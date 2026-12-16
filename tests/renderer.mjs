@@ -378,6 +378,9 @@ try {
     const handle = p.locator('[aria-label="Resize assistant"]');
     const panelWidth = async () => Math.round((await panel.boundingBox()).width);
     assert.equal(await panelWidth(), 360);
+    assert.equal(await handle.getAttribute("aria-valuemin"), "280");
+    assert.equal(await handle.getAttribute("aria-valuemax"), "768");
+    assert.equal(await handle.getAttribute("aria-valuenow"), "360");
     await handle.focus();
     await p.keyboard.press("ArrowLeft");
     await p.keyboard.press("ArrowLeft");
