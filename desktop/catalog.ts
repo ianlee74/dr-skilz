@@ -42,6 +42,8 @@ export type CatalogCache = {
   lists: Partial<Record<Source, { at: string; models: ListedModel[] }>>;
   /** Prices read from the vendor's page, by row key. */
   prices: Record<string, CachedPrice>;
+  /** The sources the last refresh couldn't read. */
+  failed?: Source[];
 };
 export type Catalog = {
   models: Profile[];
@@ -81,7 +83,8 @@ export function readCache(file: string): CatalogCache {
     const prices: CatalogCache["prices"] = {};
     for (const [k, v] of Object.entries(j.prices as Record<string, any>))
       if (v && validPricing(v.pricing) && (v.priceFrom === "vendor" || v.priceFrom === "earlier")) prices[k] = { pricing: v.pricing, priceFrom: v.priceFrom };
-    return { version: 1, at: j.at, lists, prices };
+    const failed = Array.isArray(j.failed) ? SOURCES.filter((s) => j.failed.includes(s)) : [];
+    return { version: 1, at: j.at, lists, prices, failed };
   } catch {
     return emptyCache();
   }
@@ -209,11 +212,17 @@ export function findModel<T extends Pick<Profile, "id" | "provider" | "profiled"
 const date = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const offline = (env: NodeJS.ProcessEnv) => !!env.DRSKILZ_TEST_HOME || env.DRSKILZ_NO_NETWORK_MODELS === "1";
 
-/** The catalog from the profiles and the cache file. Reads no network. */
+/** The names of the sources that failed and the date of the oldest list kept for them. */
+function failures(cache: CatalogCache) {
+  const failed = cache.failed ?? [];
+  const kept = failed.map((s) => cache.lists[s]?.at).filter((x): x is string => !!x).sort();
+  return { problems: failed.map((s) => SOURCE_NAMES[s]), stale: kept.length ? kept[0]!.slice(0, 10) : null };
+}
+/** The catalog from the profiles and the cache file, with the last refresh's problems. Reads no network. */
 export function loadCatalog(profiles: Profile[], cacheFile: string, now = Date.now()): Catalog {
   const cache = readCache(cacheFile);
   const built = buildCatalog(profiles, cache, null, date(now), false);
-  return { models: built.models, problems: [], stale: null, at: cache.at, codexOnly: built.codexOnly, claudeCodeOnly: built.claudeCodeOnly };
+  return { models: built.models, ...failures(cache), at: cache.at, codexOnly: built.codexOnly, claudeCodeOnly: built.claudeCodeOnly };
 }
 
 export type RefreshOptions = {
@@ -259,17 +268,16 @@ export async function refreshCatalog(o: RefreshOptions): Promise<Catalog> {
   const rows = page.status === "fulfilled" ? page.value : null;
   const built = buildCatalog(o.profiles, cache, rows, date(now), true);
   cache.prices = built.prices;
+  cache.failed = failed;
   try {
     fs.mkdirSync(path.dirname(o.cacheFile), { recursive: true });
     atomic(o.cacheFile, JSON.stringify(cache));
   } catch (e) {
     console.error(e);
   }
-  const kept = failed.map((s) => cache.lists[s]?.at).filter((x): x is string => !!x).sort();
   return {
     models: built.models,
-    problems: failed.map((s) => SOURCE_NAMES[s]),
-    stale: kept.length ? kept[0]!.slice(0, 10) : null,
+    ...failures(cache),
     at: now,
     codexOnly: built.codexOnly,
     claudeCodeOnly: built.claudeCodeOnly,

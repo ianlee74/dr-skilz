@@ -511,6 +511,19 @@ try {
     await p.keyboard.press("Escape");
     await p.click(".notes-dialog button.primary");
     await p.waitForSelector(".notes-dialog", { state: "detached" });
+    // A model without a profile runs the assistant; its cost shows as unknown.
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+    await p.getByLabel("Assistant model").selectOption("gpt-7");
+    await p.waitForFunction(() => window.session?.assistantModel === "gpt-7");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".ProseMirror");
+    const side = p.getByRole("complementary", { name: "Assistant" });
+    assert.equal(await side.locator(".assistant-note").count(), 0, "Codex runs gpt-7");
+    await side.getByLabel("Ask the assistant").fill("Anything to fix?");
+    await p.keyboard.press("Enter");
+    await side.locator(".msg.assistant", { hasText: "gpt-7 · 1.5s · price unknown" }).waitFor();
+    assert.deepEqual(await p.evaluate(() => [window.lastChat.provider, window.lastChat.model]), ["openai", "gpt-7"]);
     // A chosen model that no provider lists any more stays selected, marked as not available.
     await p.evaluate(() => {
       delete sessionStorage.notes;
@@ -521,6 +534,7 @@ try {
     });
     await p.reload();
     await p.waitForSelector(".ProseMirror");
+    await p.getByRole("complementary", { name: "Assistant" }).getByText("The assistant's model, gpt-retired, isn't available now.").waitFor();
     await p.keyboard.press("ControlOrMeta+,");
     await p.getByRole("tab", { name: "AI providers", exact: true }).click();
     const stale = p.getByLabel("Assistant model");

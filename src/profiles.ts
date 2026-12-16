@@ -34,7 +34,8 @@ const perM = (n: number) => "$" + (Number.isInteger(n) ? String(n) : n >= 0.01 ?
 /** The price line for a model in Settings. */
 export function priceLabel(p: Pick<Profile, "pricing" | "priceFrom">) {
   const pr = p.pricing;
-  if (p.priceFrom === "local" && pr.input === 0 && pr.output === 0) return "free · runs on this computer";
+  // Only local models have no per-token price (an Ollama profile, or an Ollama model without one).
+  if (pr.input === 0 && pr.output === 0) return "free · runs on this computer";
   if (pr.input == null || pr.output == null) return "price not verified";
   return `${perM(pr.input)} in · ${perM(pr.output)} out per million tokens`;
 }

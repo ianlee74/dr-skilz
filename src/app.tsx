@@ -167,7 +167,8 @@ let catalog: Profile[] = [],
 function takeModels(rows: Profile[] | undefined) {
   if (!Array.isArray(rows) || !rows.length) return;
   catalog = rows;
-  profiles = rows.filter((m) => m.profiled !== false);
+  // In profile order (provider, then name), whatever order the providers listed them in.
+  profiles = rows.filter((m) => m.profiled !== false).sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
 }
 const chats = new Map<string, ChatEntry[]>();
 const cards = new Map<string, Card[]>();
@@ -1535,9 +1536,11 @@ function Assistant({ w }: { w: Workspace }) {
           </select>
         </label>
       </div>
-      {noProvider && (
+      {(noProvider || (!model && s.assistantModel)) && (
         <div className="assistant-note">
-          The assistant runs on {model.name}. Add a key for it to start.
+          {model
+            ? `The assistant runs on ${model.name}. Add a key for it to start.`
+            : `The assistant's model, ${s.assistantModel}, isn't available now. Pick another one or set up its provider.`}
           <button onClick={() => void command("Settings…")}>Open settings</button>
         </div>
       )}

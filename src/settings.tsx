@@ -491,6 +491,7 @@ function ProvidersPanel({ session, update }: Props) {
       if (alive.current && c?.models) {
         setModels(c.models);
         setLoaded(true);
+        setStatus(problemText(c));
       }
       await refresh(false);
     })();

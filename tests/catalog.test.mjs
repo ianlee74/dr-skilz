@@ -155,6 +155,10 @@ test("5. A failed list keeps the last one; a removed key drops it", async (t) =>
   assert.ok(row(cat, "gpt-7"));
   assert.deepEqual(cat.problems, ["OpenAI API"]);
   assert.equal(cat.stale, TODAY);
+  // The problem is still reported when the next call within the hour reads nothing.
+  const cached = await refresh({ force: false, now: NOW + 1500 });
+  assert.deepEqual(cached.problems, ["OpenAI API"]);
+  assert.equal(cached.stale, TODAY);
   state.configured.openai = false;
   cat = await refresh({ now: NOW + 2000 });
   assert.ok(!row(cat, "gpt-7"));
@@ -170,6 +174,7 @@ test("6. Ollama tags match profiles and other local models are free", async (t) 
   const llama = row(cat, "llama3.2");
   assert.notEqual(llama.profiled, false);
   assert.deepEqual(llama.offeredBy, ["ollama"]);
+  assert.equal(priceLabel(llama), "free · runs on this computer");
   assert.ok(!row(cat, "llama3.2:latest"));
   const qwen = row(cat, "qwen3:8b");
   assert.equal(qwen.profiled, false);
