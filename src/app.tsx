@@ -654,7 +654,8 @@ export async function command(cmd: string, args: string[] = []) {
   if (settings) {
     if (["workspace", "Open Skill Folder…", "Open Prompt File…", "Switch Skill…", "New Skill…"].includes(cmd))
       backToEditor();
-    else if (!["Settings…", "Assistant", "Quit", "update-ready"].includes(cmd)) return;
+    // Zoom still changes the stored level; it shows once the Edit view is back.
+    else if (!["Settings…", "Assistant", "Quit", "update-ready", "Zoom In", "Zoom Out", "Reset Zoom"].includes(cmd)) return;
   }
   if (tasks[cmd]) {
     if (ws()?.view === "edit") ctl?.insert(tasks[cmd]);

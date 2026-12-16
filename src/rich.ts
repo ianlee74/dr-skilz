@@ -250,7 +250,9 @@ export async function mount(
             return true;
           }
           const item = target.closest("li[data-item-type=task]");
-          if (item && e.clientX < item.getBoundingClientRect().left + 20) {
+          // The checkbox scales with the document's CSS zoom (inherited --zoom); clientX is in viewport px.
+          const scale = item ? parseFloat(getComputedStyle(item).getPropertyValue("--zoom")) || 1 : 1;
+          if (item && e.clientX < item.getBoundingClientRect().left + 20 * scale) {
             const point = view.state.doc.resolve(pos);
             for (let depth = point.depth; depth > 0; depth--) {
               const node = point.node(depth);
