@@ -340,7 +340,8 @@ footer {
 }
 #write {
   width: 100%;
-  max-width: max(75%, min(100%, 640px));
+  /* The 640px floor is divided by the zoom so it stays 640 visual px. */
+  max-width: max(75%, min(100%, calc(640px / var(--zoom, 1))));
   margin: 0 auto;
   padding: clamp(28px, 4vw, 66px) clamp(16px, 2.5vw, 40px) 100px;
   font: 19px/1.65 var(--serif);
@@ -436,6 +437,11 @@ footer {
 .fence svg {
   margin: auto;
   display: block;
+}
+/* Zoom scales only the document; <article> carries --zoom (see EditView). */
+article > #write,
+article > #source {
+  zoom: var(--zoom, 1);
 }
 #source,
 .cm-editor {
@@ -660,6 +666,10 @@ section[hidden] {
     overflow: visible;
     padding: 0;
     max-width: none;
+  }
+  article > #write,
+  article > #source {
+    zoom: 1 !important;
   }
   .fence,
   table {

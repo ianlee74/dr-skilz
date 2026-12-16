@@ -51,9 +51,9 @@ try {
         if (a === "about")
           return { name: "Dr Skilz", version: "1.2.3", electron: "30.0.0", chrome: "124.0", node: "20.0.0" };
         if (a === "update") return window.updateStatus || "current";
-        if (a === "zoom") {
-          (window.zooms ||= []).push(b);
-          return b;
+        if (a === "export") {
+          window.exported = { cmd: b, name: c, html: d };
+          return null;
         }
         if (a === "start")
           return {
@@ -240,6 +240,139 @@ try {
     await p.waitForFunction(() => window.session?.zoom === 1);
     await p.keyboard.press("ControlOrMeta+0");
     await p.waitForFunction(() => window.session?.zoom === 0);
+    // Zoom scales only the document, through CSS: no page zoom is asked for.
+    await p.setViewportSize({ width: 1600, height: 900 });
+    const chrome = () =>
+      p.evaluate(() =>
+        ["header", ".skill-side", ".crumbs", 'aside.assistant[aria-label="Assistant"]'].map((sel) => {
+          const b = document.querySelector(sel).getBoundingClientRect();
+          return sel + ":" + [b.x, b.y, b.width, b.height].map(Math.round).join(",");
+        }),
+      );
+    const zoomed = () =>
+      p.evaluate(() => ({
+        level: window.session.zoom,
+        varZoom: document.querySelector("article").style.getPropertyValue("--zoom"),
+        css: Number(getComputedStyle(document.querySelector("article > #write, article > #source")).zoom),
+      }));
+    const before = await chrome();
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    let z = await zoomed();
+    assert.equal(z.varZoom, "1.44");
+    assert.ok(Math.abs(z.css - 1.44) < 1e-3, "#write is zoomed: " + z.css);
+    assert.deepEqual(await chrome(), before, "the title bar, sidebar, crumbs and assistant stay at 100%");
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.waitForFunction(() => window.session?.zoom === 0);
+    z = await zoomed();
+    assert.equal(z.varZoom, "1");
+    assert.equal(z.css, 1);
+    assert.equal(await p.evaluate(() => window.log.includes("zoom")), false, "no page zoom IPC");
+    // Ctrl/⌘+wheel steps the level over the document only.
+    const ctrlWheel = async (x, y, dy) => {
+      await p.mouse.move(x, y);
+      await p.keyboard.down(mac ? "Meta" : "Control");
+      await p.mouse.wheel(0, dy);
+      await p.keyboard.up(mac ? "Meta" : "Control");
+      await p.waitForTimeout(100);
+    };
+    const mac = await p.evaluate(() => window.drskilz.mac);
+    const art = await p.locator("article").boundingBox();
+    await ctrlWheel(art.x + art.width / 2, art.y + 200, -120);
+    await p.waitForFunction(() => window.session?.zoom === 1);
+    const sideBox = await p.locator(".skill-side").boundingBox();
+    await ctrlWheel(sideBox.x + sideBox.width / 2, sideBox.y + sideBox.height / 2, -120);
+    const asstBox = await p.locator('aside.assistant[aria-label="Assistant"]').boundingBox();
+    await ctrlWheel(asstBox.x + asstBox.width / 2, asstBox.y + asstBox.height / 2, -120);
+    assert.equal(await p.evaluate(() => window.session.zoom), 1, "wheel outside the document zooms nothing");
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("heading", { name: "Settings" }).waitFor();
+    await ctrlWheel(800, 450, -120);
+    assert.equal(await p.evaluate(() => window.session.zoom), 1, "wheel with Settings open zooms nothing");
+    // The keys still change the stored level with Settings open; it applies back in the editor.
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    assert.equal(await p.locator("article").isVisible(), false, "no zoomed document shows on Settings");
+    await p.keyboard.press("ControlOrMeta+-");
+    await p.waitForFunction(() => window.session?.zoom === 1);
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".ProseMirror");
+    // At +4 the column keeps its 640px floor (or the article width if that's narrower).
+    for (let i = 0; i < 4; i++) await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 4);
+    const col = await p.evaluate(() => ({
+      write: document.querySelector("#write").getBoundingClientRect().width,
+      article: document.querySelector("article").clientWidth,
+    }));
+    assert.ok(col.write >= Math.min(640, col.article) - 1, "640px floor at +4: " + JSON.stringify(col));
+    assert.ok(col.write <= col.article + 1, "the column fits the article at +4: " + JSON.stringify(col));
+    assert.ok(col.write <= Math.max(0.75 * col.article, 640) + 2, "the floor is 640 visual px, not more: " + JSON.stringify(col));
+    // Clicking a word puts the caret inside it at +4 and −3, in both modes.
+    const clickWord = async (word) => {
+      const at = await p.evaluate((word) => {
+        const host = document.querySelector("article > #write, article > #source");
+        const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+        for (let n; (n = walk.nextNode()); ) {
+          const i = n.data.indexOf(word);
+          if (i < 0) continue;
+          n.parentElement.scrollIntoView({ block: "center" });
+          const r = document.createRange();
+          r.setStart(n, i + 1);
+          r.setEnd(n, i + word.length - 1);
+          const b = r.getBoundingClientRect();
+          return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+        }
+      }, word);
+      await p.waitForTimeout(50);
+      await p.mouse.click(at.x, at.y);
+      await p.waitForTimeout(80);
+      return p.evaluate((word) => {
+        const sel = getSelection();
+        const text = sel.anchorNode?.textContent ?? "";
+        const i = text.indexOf(word);
+        return { ok: i >= 0 && sel.anchorOffset > i && sel.anchorOffset < i + word.length, text: text.slice(0, 80), offset: sel.anchorOffset };
+      }, word);
+    };
+    for (const level of [4, -3]) {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      let hit = await clickWord("fields");
+      assert.ok(hit.ok, `Rendered caret at ${level}: ${JSON.stringify(hit)}`);
+      await p.keyboard.press("ControlOrMeta+/");
+      await p.waitForSelector(".cm-content");
+      await p.waitForTimeout(100);
+      hit = await clickWord("fields");
+      assert.ok(hit.ok, `Source caret at ${level}: ${JSON.stringify(hit)}`);
+      await p.keyboard.press("ControlOrMeta+/");
+      await p.waitForSelector(".ProseMirror");
+    }
+    // Straight after a level change, with the same source editor still mounted.
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".cm-content");
+    for (const level of [4, -3]) {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      const hit = await clickWord("fields");
+      assert.ok(hit.ok, `Source caret right after zooming to ${level}: ${JSON.stringify(hit)}`);
+    }
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".ProseMirror");
+    // Export HTML comes out at 100%: the clone carries no zoom.
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    await p.evaluate(() => window.command("Export HTML"));
+    await p.waitForFunction(() => window.exported?.cmd === "Export HTML");
+    const body = await p.evaluate(() => window.exported.html.split("<body>")[1]);
+    assert.match(body, /^<div[^>]*id="write"/);
+    assert.doesNotMatch(body, /--zoom|zoom:/, "no zoom on the exported clone");
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.waitForFunction(() => window.session?.zoom === 0);
+    await p.setViewportSize({ width: 1280, height: 800 });
     // New file in the skill.
     await p.keyboard.press("ControlOrMeta+n");
     await p.fill(".naming", "references/notes.md");
@@ -569,6 +702,26 @@ try {
     assert.ok(Math.abs(bubbleBox.y - markBox.y) <= 40, `bubble beside its text: ${bubbleBox.y} vs ${markBox.y}`);
     assert.ok(markBox.x + markBox.width <= marginBox.x, "the margin is beside the text");
     assert.ok(marginBox.x + marginBox.width <= panelBox.x + 1, "the margin stays clear of the assistant");
+    // Zoomed, the bubble keeps lining up with its mark and the assistant stays at 100%.
+    const lineUp = async (markLoc, at, what) => {
+      const gap = async () => {
+        const [m, b] = await Promise.all([markLoc.first().boundingBox(), at().boundingBox()]);
+        return b.y - m.y;
+      };
+      const flat = await gap();
+      const panelAt100 = await panel.boundingBox();
+      await p.keyboard.press("ControlOrMeta+=");
+      await p.keyboard.press("ControlOrMeta+=");
+      await p.waitForFunction(() => window.session?.zoom === 2);
+      await p.waitForTimeout(150);
+      const zoomedGap = await gap();
+      assert.ok(Math.abs(zoomedGap - flat) <= 4, `${what} lines up at +2: ${zoomedGap} vs ${flat}`);
+      assert.deepEqual(await panel.boundingBox(), panelAt100, "the assistant isn't zoomed");
+      await p.keyboard.press("ControlOrMeta+0");
+      await p.waitForFunction(() => window.session?.zoom === 0);
+      await p.waitForTimeout(150);
+    };
+    await lineUp(mark, () => bubble, "Rendered bubble");
     if (process.env.REVIEW_SCREENSHOT) await p.screenshot({ path: process.env.REVIEW_SCREENSHOT });
     // Discuss opens the assistant and fills in the question without sending it.
     const chatBefore = await p.evaluate(() => JSON.stringify(window.lastChat));
@@ -612,6 +765,7 @@ try {
     assert.equal((await sourceMark.allInnerTexts()).join(""), "# Invoice extractor");
     await bubble.waitFor();
     assert.match(await bubble.innerText(), /Worth fixing[\s\S]*Name what it extracts/);
+    await lineUp(sourceMark, () => bubble, "Source bubble");
     // Widening the assistant to its limit narrows the editor: the margin becomes a gutter of dots.
     const hb2 = await handle.boundingBox();
     await p.mouse.move(hb2.x + hb2.width / 2, hb2.y + hb2.height / 2);
@@ -621,6 +775,7 @@ try {
     const dot = margin.locator(".review-dot");
     await dot.waitFor();
     assert.ok((await margin.boundingBox()).width < 40, "the margin collapses to a gutter");
+    await lineUp(sourceMark, () => dot, "Source dot");
     assert.equal(await dot.getAttribute("aria-label"), "Worth fixing: Name what it extracts in the title.");
     await dot.click();
     const popover = p.locator(".review-popover .bubble");
@@ -818,6 +973,28 @@ try {
     await stale.locator("option", { hasText: "gpt-retired (not available now)" }).waitFor({ state: "attached" });
     assert.equal(await stale.inputValue(), "gpt-retired");
     await p.keyboard.press("Escape");
+    // A task checkbox's hit area scales with the zoom.
+    await p.click(".ProseMirror h1");
+    await p.keyboard.press("End");
+    await p.keyboard.press("Enter");
+    await p.keyboard.type("- [ ] todo");
+    const task = p.locator('#write li[data-item-type="task"]');
+    await task.waitFor();
+    const clickTask = async (level, dx) => {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      const before = await task.getAttribute("data-checked");
+      await task.evaluate((li) => li.scrollIntoView({ block: "center" }));
+      await p.waitForTimeout(50);
+      const b = await task.boundingBox();
+      await p.mouse.click(b.x + dx, b.y + 6);
+      await p.waitForTimeout(80);
+      return before !== (await task.getAttribute("data-checked"));
+    };
+    assert.equal(await clickTask(4, 30), true, "at +4 the enlarged checkbox toggles");
+    assert.equal(await clickTask(-3, 15), false, "at −3 a click past the small checkbox doesn't toggle");
+    await p.keyboard.press("ControlOrMeta+0");
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
     console.log("Renderer passed");
   } catch (e) {
