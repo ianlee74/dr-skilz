@@ -29,6 +29,10 @@ import {
   FlaskConical,
   Coins,
   History as HistoryIcon,
+  Sparkles,
+  Send,
+  Check,
+  Copy,
 } from "lucide-react";
 import {
   dirty,
@@ -55,6 +59,16 @@ import {
 import { tasks, type Controller } from "./editor";
 import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
 import { diffLines, counts, hunks } from "./diff";
+import { cost, money, type Profile } from "./profiles";
+import {
+  systemPrompt,
+  messagesFor,
+  segments,
+  parseSuggestions,
+  applySuggestion,
+  SUGGEST,
+  type Suggestion,
+} from "./assistant";
 import { SettingsPage } from "./settings";
 import "./style.css";
 declare global {
@@ -121,6 +135,16 @@ const histTimers = new Map<string, number>();
 let picked: string[] = [],
   currentFiles: Record<string, string> | null = null,
   cpLabel = "";
+type ChatEntry = { role: "user" | "assistant"; content: string; meta?: string; error?: boolean };
+type Card = Suggestion & { state?: "applied" | "rejected" | "missing"; docId: string };
+let profiles: Profile[] = [],
+  ready_providers: string[] = [];
+const chats = new Map<string, ChatEntry[]>();
+const cards = new Map<string, Card[]>();
+let asking = false,
+  question = "",
+  assistantEdit = 0;
+const profileOf = (id?: string) => profiles.find((p) => p.id === id);
 let update = false,
   installing = false;
 let timer: number,
@@ -489,6 +513,7 @@ async function exportDoc(cmd: string) {
 }
 function backToEditor() {
   settings = false;
+  void loadProviders();
   draw();
   requestAnimationFrame(() => {
     if (settings) return;
@@ -730,7 +755,7 @@ function Editor({ doc }: { doc: Doc }) {
           const before = doc.text;
           doc.text = text;
           const w = workspaceOf(doc);
-          if (w) track(w, doc, before, text, "edited");
+          if (w) track(w, doc, before, text, "edited", Date.now() < assistantEdit ? "assistant" : "you");
           changed(true);
         },
       });
@@ -1048,12 +1073,12 @@ async function refreshCurrent() {
   currentFiles = await snapshotFiles(w);
   draw();
 }
-async function setFileText(w: Workspace, rel: string, text: string | null, label: string) {
+async function setFileText(w: Workspace, rel: string, text: string | null, label: string, author: "you" | "assistant" = "you") {
   const path = w.kind === "prompt" ? w.root : join(w.root, rel);
   let d = w.docs.find((x) => x.path === path);
   if (text === null) {
     if (!d?.created) return;
-    track(w, d, d.text, null, label);
+    track(w, d, d.text, null, label, author);
     w.docs = w.docs.filter((x) => x !== d);
     if (w.active === d.id) w.active = w.docs[0]?.id ?? "";
     return;
@@ -1066,7 +1091,7 @@ async function setFileText(w: Workspace, rel: string, text: string | null, label
     w.docs.push(d);
   }
   if (d.text === text) return;
-  track(w, d, d.created && !d.text ? null : d.text, text, label);
+  track(w, d, d.created && !d.text ? null : d.text, text, label, author);
   d.text = text;
 }
 async function makeCheckpoint() {
@@ -1255,6 +1280,255 @@ function HistoryView({ w }: { w: Workspace }) {
         {!steps.length && <li className="empty">No changes since the last commit.</li>}
       </ul>
     </div>
+  );
+}
+// Assistant ----------------------------------------------------------------
+async function loadProviders() {
+  const list = await call("providers").catch(() => []);
+  ready_providers = list.filter((p: { configured: boolean; gated?: string }) => p.configured && !p.gated).map((p: { id: string }) => p.id);
+  draw();
+}
+function contextFor(w: Workspace, d: Doc) {
+  return {
+    kind: w.kind,
+    name: w.name,
+    files: (trees.get(w.root) ?? []).filter((e) => !e.dir).map((e) => e.rel).slice(0, 200),
+    rel: relOf(w, d),
+    text: d.text,
+    selection: ctl?.selection() || undefined,
+  };
+}
+async function askModel(w: Workspace, d: Doc, prompt: string, history: ChatEntry[]) {
+  const model = profileOf(s.assistantModel);
+  if (!model) throw Error("Pick a model for the assistant in Settings → AI providers.");
+  const target = profileOf(w.target) ?? model;
+  const turns = history.filter((h) => !h.error).map((h) => ({ role: h.role, content: h.content }));
+  const r = await call("chat", {
+    provider: model.provider,
+    model: model.id,
+    system: systemPrompt(target),
+    messages: messagesFor(turns, prompt, contextFor(w, d)),
+  });
+  const price = money(cost(model, r.usage));
+  return { text: r.text as string, meta: `${model.name} · ${(r.ms / 1000).toFixed(1)}s · ${price}` };
+}
+async function ask(prompt: string, shown = prompt) {
+  const w = ws(),
+    d = current();
+  if (!w || !d || asking || !prompt.trim()) return;
+  const log = chats.get(w.id) ?? [];
+  chats.set(w.id, log);
+  const history = [...log];
+  log.push({ role: "user", content: shown });
+  asking = true;
+  question = "";
+  draw();
+  try {
+    const r = await askModel(w, d, prompt, history);
+    log.push({ role: "assistant", content: r.text, meta: r.meta });
+  } catch (e) {
+    log.push({ role: "assistant", content: errorText(e), error: true });
+  } finally {
+    asking = false;
+    draw();
+    requestAnimationFrame(() => document.querySelector(".chat-log")?.scrollTo({ top: 1e9 }));
+  }
+}
+const errorText = (e: unknown) => String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, "");
+async function suggest() {
+  const w = ws(),
+    d = current();
+  if (!w || !d || asking) return;
+  const log = chats.get(w.id) ?? [];
+  chats.set(w.id, log);
+  log.push({ role: "user", content: "Suggest improvements to " + relOf(w, d) });
+  asking = true;
+  draw();
+  try {
+    const r = await askModel(w, d, SUGGEST, []);
+    const list = parseSuggestions(r.text).map((x) => ({ ...x, docId: d.id }));
+    cards.set(w.id, list);
+    log.push({
+      role: "assistant",
+      content: list.length ? `I found ${list.length} thing${list.length > 1 ? "s" : ""} to improve. Each card says why.` : "This file reads well. Nothing to change.",
+      meta: r.meta,
+    });
+  } catch (e) {
+    log.push({ role: "assistant", content: errorText(e), error: true });
+  } finally {
+    asking = false;
+    draw();
+  }
+}
+function acceptCard(w: Workspace, c: Card) {
+  const d = w.docs.find((x) => x.id === c.docId);
+  const next = d && applySuggestion(d.text, c);
+  if (!d || next == null) {
+    c.state = "missing";
+    return draw();
+  }
+  track(w, d, d.text, next, c.kind === "remove" ? "removed text (suggestion)" : "reworded (suggestion)", "assistant");
+  d.text = next;
+  c.state = "applied";
+  if (current() === d) version++;
+  persist();
+  changed();
+}
+function locate(c: Card) {
+  const plain = c.quote.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (ctl) ctl.search(plain, 0);
+}
+async function applyFile(w: Workspace, rel: string, body: string) {
+  await setFileText(w, rel, body.endsWith("\n") ? body : body + "\n", "replaced by the assistant", "assistant");
+  version++;
+  persist();
+  changed();
+}
+function insertSnippet(body: string) {
+  if (!ctl) return;
+  assistantEdit = Date.now() + 1500;
+  ctl.insert(body, true);
+}
+function Reply({ text, w }: { text: string; w: Workspace }) {
+  return (
+    <>
+      {segments(text).map((sg, i) =>
+        sg.type === "text" ? (
+          <p key={i}>{sg.body.trim()}</p>
+        ) : (
+          <div key={i} className="snippet">
+            <div className="snippet-bar">
+              <small>{sg.file ?? (sg.lang || "snippet")}</small>
+              {sg.file ? (
+                <button onClick={() => void applyFile(w, sg.file!, sg.body)}>
+                  <Check size={14} /> Replace {sg.file}
+                </button>
+              ) : (
+                <button disabled={!current() || w.view !== "edit"} onClick={() => insertSnippet(sg.body)}>
+                  Insert
+                </button>
+              )}
+              <button title="Copy" aria-label="Copy" onClick={() => void navigator.clipboard.writeText(sg.body)}>
+                <Copy size={14} />
+              </button>
+            </div>
+            <pre>{sg.body}</pre>
+          </div>
+        ),
+      )}
+    </>
+  );
+}
+function Assistant({ w }: { w: Workspace }) {
+  const d = docOf(w);
+  const log = chats.get(w.id) ?? [];
+  const list = (cards.get(w.id) ?? []).filter((c) => !c.state || c.state === "missing");
+  const model = profileOf(s.assistantModel);
+  const noProvider = model && !ready_providers.includes(model.provider);
+  return (
+    <aside className="assistant" aria-label="Assistant">
+      <div className="assistant-head">
+        <Sparkles size={16} />
+        <strong>Assistant</strong>
+        <label className="target">
+          <small>Writing for</small>
+          <select
+            aria-label="Model this skill is written for"
+            value={w.target ?? s.assistantModel}
+            onChange={(e) => {
+              w.target = e.target.value;
+              changed();
+            }}
+          >
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {noProvider && (
+        <div className="assistant-note">
+          The assistant runs on {model.name}. Add a key for it to start.
+          <button onClick={() => void command("Settings…")}>Open settings</button>
+        </div>
+      )}
+      <div className="quick">
+        <button disabled={!d || asking} onClick={() => void suggest()}>
+          Suggest improvements
+        </button>
+        <button disabled={!d || asking} onClick={() => void ask("Explain what this file does and how a model will use it, in plain words.", "Explain this file")}>
+          Explain
+        </button>
+        <button
+          disabled={!d || asking}
+          onClick={() =>
+            void ask("Rewrite the open file to use fewer tokens without changing what it makes the model do. Return the whole file.", "Make it shorter")
+          }
+        >
+          Make it shorter
+        </button>
+      </div>
+      <div className="chat-log">
+        {list.map((c, i) => (
+          <div key={i} className={"card " + c.kind} onMouseEnter={() => locate(c)}>
+            <small>{c.kind === "remove" ? "Remove" : "Reword"}</small>
+            <blockquote>{c.quote}</blockquote>
+            <p>{c.why}</p>
+            {c.rewrite !== undefined && c.kind === "reword" && <pre>{c.rewrite}</pre>}
+            {c.state === "missing" ? (
+              <p className="bad">This text changed since the suggestion was made.</p>
+            ) : (
+              <div className="row">
+                <button className="primary" onClick={() => acceptCard(w, c)}>
+                  {c.kind === "remove" ? "Remove it" : "Use rewrite"}
+                </button>
+                <button
+                  onClick={() => {
+                    c.state = "rejected";
+                    draw();
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+        {log.map((m, i) => (
+          <div key={i} className={"msg " + m.role + (m.error ? " error" : "")}>
+            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} /> : <p>{m.content}</p>}
+            {m.meta && <small>{m.meta}</small>}
+          </div>
+        ))}
+        {asking && <div className="msg assistant thinking">Thinking…</div>}
+        {!log.length && !list.length && !asking && (
+          <p className="empty">Ask anything about this {w.kind === "prompt" ? "prompt" : "skill"}, or select text first to ask about just that part.</p>
+        )}
+      </div>
+      <div className="ask">
+        <textarea
+          aria-label="Ask the assistant"
+          placeholder="Ask the assistant…"
+          value={question}
+          disabled={!d}
+          onChange={(e) => {
+            question = e.target.value;
+            draw();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void ask(question);
+            }
+          }}
+        />
+        <button className="primary" aria-label="Send" disabled={!question.trim() || asking || !d} onClick={() => void ask(question)}>
+          <Send size={16} />
+        </button>
+      </div>
+    </aside>
   );
 }
 function Placeholder({ title, text }: { title: string; text: string }) {
@@ -1529,6 +1803,7 @@ function App() {
           <>
             {!s.hidden && <Sidebar w={w} />}
             <MainView w={w} />
+            {s.assistant && <Assistant w={w} />}
           </>
         ) : (
           <Welcome />
@@ -1571,6 +1846,9 @@ async function start() {
   s.zoom = clampZoom(s.zoom);
   void call("zoom", s.zoom);
   themes = data.themes ?? [];
+  const loaded = await call("profiles").catch(() => null);
+  profiles = loaded?.profiles ?? [];
+  void loadProviders();
   update = !!data.update;
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme)) s.theme = "Midnight";
   if (s.current && !ws()) s.current = "";

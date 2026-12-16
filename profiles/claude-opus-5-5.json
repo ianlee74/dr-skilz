@@ -1,0 +1,26 @@
+{
+  "id": "claude-opus-5-5",
+  "name": "Claude Opus 5.5",
+  "family": "Opus",
+  "defaultEffort": "medium",
+  "pricing": {
+    "input": 4.0,
+    "output": 20.0,
+    "cacheRead": 0.2,
+    "verified": "2026-11-03"
+  },
+  "thinking": "Always on. Depth is set by effort, which defaults to medium.",
+  "provider": "anthropic",
+  "contextWindow": 1000000,
+  "maxOutput": 128000,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "tokenizer": "Claude (Opus 4.7 and later)",
+  "source": "Anthropic model and pricing documentation",
+  "updated": "2026-11-03"
+}

@@ -48,7 +48,7 @@ await launch([dir], async (p, app) => {
   assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
   await p.locator(".node", { hasText: "fields.md" }).waitFor();
   await p.keyboard.press(mod + "+,");
-  await p.selectOption("select", "Paper");
+  await p.selectOption(".settings select", "Paper");
   await p.click('[title="Close settings"]');
   await p.waitForSelector(".shiki.github-light");
   await p.screenshot({ path: path.join(home, "screen.png") });

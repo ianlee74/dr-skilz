@@ -25,6 +25,8 @@ export type Session = {
   custom: string;
   hidden: boolean;
   assistant: boolean;
+  /** Profile id of the model the assistant runs on. */
+  assistantModel: string;
   full: boolean;
   spell: boolean;
   autosave: boolean;
@@ -46,6 +48,7 @@ export const empty: Session = {
   custom: "",
   hidden: false,
   assistant: true,
+  assistantModel: "claude-opus-5-5",
   full: false,
   spell: true,
   autosave: true,
@@ -141,6 +144,8 @@ export type Workspace = {
   view: View;
   opened: number;
   metrics?: Metrics;
+  /** Profile id of the model this skill is written for. */
+  target?: string;
 };
 export type Entry = { rel: string; dir: boolean; size: number };
 export type Tree = { name: string; rel: string; dir: boolean; children: Tree[] };

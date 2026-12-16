@@ -68,11 +68,15 @@ export function mount(parent: HTMLElement, o: Options): Controller {
     },
     destroy: () => view.destroy(),
     ready: async () => {},
-    insert(s) {
+    selection() {
+      const sel = view.state.selection.main;
+      return view.state.sliceDoc(sel.from, sel.to);
+    },
+    insert(s, literal) {
       const sel = view.state.selection.main;
       view.dispatch(
         view.state.replaceSelection(
-          s.replace("…", () => view.state.sliceDoc(sel.from, sel.to) || "text"),
+          literal ? s : s.replace("…", () => view.state.sliceDoc(sel.from, sel.to) || "text"),
         ),
       );
       view.focus();

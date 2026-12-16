@@ -1,0 +1,7 @@
+# Writing for Claude Sonnet 5.5
+
+- **Fast and capable for everyday work.** A good first choice for skills that run often.
+- **Effort defaults to high.** Try medium for multi-step tool use and low for chat-like skills; check the pass rate before you lower it.
+- **Be specific about the output.** State the format, length and what to leave out. Sonnet follows clear instructions closely.
+- **No prefill.** Describe the format instead, or use structured output for JSON.
+- **Keep instructions short and unique.** Contradictory or repeated rules are the most common cause of inconsistent answers.

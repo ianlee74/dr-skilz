@@ -1,0 +1,26 @@
+{
+  "id": "claude-sonnet-5-5",
+  "name": "Claude Sonnet 5.5",
+  "family": "Sonnet",
+  "defaultEffort": "high",
+  "pricing": {
+    "input": 2.0,
+    "output": 10.0,
+    "cacheRead": 0.1,
+    "verified": "2026-11-03"
+  },
+  "thinking": "On by default. Effort defaults to high.",
+  "provider": "anthropic",
+  "contextWindow": 1000000,
+  "maxOutput": 128000,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "tokenizer": "Claude (Opus 4.7 and later)",
+  "source": "Anthropic model and pricing documentation",
+  "updated": "2026-11-03"
+}

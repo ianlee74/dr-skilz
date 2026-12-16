@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, tree } from "./files";
 import { Providers, type ProviderId } from "./providers.ts";
+import { loadProfiles } from "./profiles.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
@@ -358,6 +359,11 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       if (a === "location") return p;
       return register(p);
     }
+    case "profiles":
+      return loadProfiles([
+        app.isPackaged ? path.join(process.resourcesPath, "profiles") : path.join(app.getAppPath(), "profiles"),
+        path.join(app.getPath("userData"), "profiles"),
+      ]);
     case "providers":
       return providers.status();
     case "setKey":

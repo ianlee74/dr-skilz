@@ -322,14 +322,26 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
     </section>
   );
 }
-function ProvidersPanel(_props: Props) {
+function ProvidersPanel({ session, update }: Props) {
   const [list, set] = useState<ProviderStatus[] | null>(null);
+  const [models, setModels] = useState<{ id: string; name: string; provider: string }[]>([]);
   useEffect(() => {
     window.drskilz.call("providers").then(set, () => set([]));
+    window.drskilz.call("profiles").then((r: { profiles: typeof models }) => setModels(r.profiles), () => {});
   }, []);
   if (!list) return <p className="muted">Loading…</p>;
   return (
     <>
+      <label className="field">
+        <span>Assistant model</span>
+        <select value={session.assistantModel} onChange={(e) => update({ assistantModel: e.target.value })}>
+          {models.map((m) => (
+            <option key={m.id} value={m.id} disabled={!list.some((p) => p.id === m.provider && p.configured && !p.gated)}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      </label>
       <p className="muted">
         Dr Skilz uses these to run your skills, review them and power the assistant. Keys are kept in your system's secure
         storage and never written to your skill folders.
