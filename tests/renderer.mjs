@@ -142,7 +142,12 @@ try {
                   { area: "Clarity", score: 4, note: "Easy to follow." },
                   { area: "Consistency", score: 2, note: "Field names vary." },
                 ],
-                comments: [{ quote: "Return vendor, date and total as JSON.", severity: "high", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }],
+                comments:
+                  (window.reviewCalls = (window.reviewCalls || 0) + 1) === 1
+                    ? [{ quote: "Return vendor, date and total as JSON.", severity: "high", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }]
+                    : window.reviewCalls === 2
+                      ? [{ quote: "# Invoice extractor", severity: "medium", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }]
+                      : [{ quote: "description: Extracts vendor, date and totals from invoices.", severity: "low", comment: "Say when not to use it." }],
                 rewrite: "---\nname: invoice-extractor\ndescription: Extracts invoice fields.\n---\n# Invoice extractor\n\nReturn JSON.\n",
               })
             : q.includes("JSON array")
@@ -542,9 +547,119 @@ try {
     assert.match(await p.locator(".scorecard").innerText(), /out of 5 for Claude Haiku 5\.5[\s\S]*Consistency/);
     assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*Description \(when to use it\)/);
     assert.match(await p.locator(".review .diff").innerText(), /\+ Return JSON\./);
-    await p.locator(".comments .card").getByRole("button", { name: "Apply" }).click();
+    // Review comments are listed with their status and shown beside the text in the editor.
+    const skillText = () =>
+      p.evaluate(() => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text);
+    const reviewRow = p.locator(".comments .card");
+    assert.match(await reviewRow.innerText(), /Important[\s\S]*Say what shape the JSON has\.[\s\S]*Open/);
+    // A wider window leaves room for the margin beside the text with the assistant open.
+    await p.setViewportSize({ width: 1600, height: 900 });
+    await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
+    const mark = p.locator("#write .review-mark.high");
+    await mark.waitFor();
+    assert.equal(await mark.innerText(), "Return vendor, date and total as JSON.");
+    const margin = p.getByRole("complementary", { name: "Review comments" });
+    const bubble = margin.locator(".bubbles .bubble");
+    await bubble.waitFor();
+    assert.equal(await bubble.count(), 1);
+    assert.match(await bubble.innerText(), /Important[\s\S]*Say what shape the JSON has\./);
+    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Accept", "Reject", "Discuss"]);
+    assert.equal(await p.getByRole("button", { name: "Comments (1)" }).getAttribute("aria-pressed"), "true");
+    const [markBox, bubbleBox, marginBox, panelBox] = await Promise.all([mark.boundingBox(), bubble.boundingBox(), margin.boundingBox(), panel.boundingBox()]);
+    assert.ok(Math.abs(bubbleBox.y - markBox.y) <= 40, `bubble beside its text: ${bubbleBox.y} vs ${markBox.y}`);
+    assert.ok(markBox.x + markBox.width <= marginBox.x, "the margin is beside the text");
+    assert.ok(marginBox.x + marginBox.width <= panelBox.x + 1, "the margin stays clear of the assistant");
+    if (process.env.REVIEW_SCREENSHOT) await p.screenshot({ path: process.env.REVIEW_SCREENSHOT });
+    // Discuss opens the assistant and fills in the question without sending it.
+    const chatBefore = await p.evaluate(() => JSON.stringify(window.lastChat));
+    await toggle.click();
+    await panel.waitFor({ state: "detached" });
+    await bubble.getByRole("button", { name: "Discuss" }).click();
+    await panel.waitFor();
+    await p.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Ask the assistant");
+    assert.ok(await panel.isVisible());
+    assert.match(
+      await panel.getByLabel("Ask the assistant").inputValue(),
+      /^About this review comment on "Return vendor, date and total as JSON\.": Say what shape the JSON has\. Suggested rewrite: "Return vendor, date and total as one JSON object\."\./,
+    );
+    assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), chatBefore, "nothing was sent");
+    await panel.getByLabel("Ask the assistant").fill("");
+    // Accept applies the rewrite, records it in History and closes the margin.
+    await bubble.getByRole("button", { name: "Accept" }).click();
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.includes("one JSON object"),
+    );
+    await margin.waitFor({ state: "detached" });
+    await p.waitForSelector(".ProseMirror");
+    assert.equal(await p.locator(".review-mark").count(), 0);
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+accepted review comment/);
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await p.getByText("The file changed since this review.").waitFor();
-    await p.locator(".comments .card").getByText("Already changed").waitFor();
+    assert.match(await reviewRow.innerText(), /Accepted/);
+    // In Source mode too: review again, find the mark, see the dots in a narrow pane, reject and restore.
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.waitForSelector(".ProseMirror");
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".cm-content");
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.getByRole("button", { name: "Review again" }).click();
+    await reviewRow.filter({ hasText: "Name what it extracts in the title." }).waitFor();
+    assert.match(await reviewRow.innerText(), /Worth fixing[\s\S]*Open/);
+    await reviewRow.getByRole("button", { name: "Show in editor" }).click();
+    const sourceMark = p.locator(".cm-content .review-mark");
+    await sourceMark.first().waitFor();
+    assert.equal((await sourceMark.allInnerTexts()).join(""), "# Invoice extractor");
+    await bubble.waitFor();
+    assert.match(await bubble.innerText(), /Worth fixing[\s\S]*Name what it extracts/);
+    // Widening the assistant to its limit narrows the editor: the margin becomes a gutter of dots.
+    const hb2 = await handle.boundingBox();
+    await p.mouse.move(hb2.x + hb2.width / 2, hb2.y + hb2.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(0, hb2.y + hb2.height / 2, { steps: 5 });
+    await p.mouse.up();
+    const dot = margin.locator(".review-dot");
+    await dot.waitFor();
+    assert.ok((await margin.boundingBox()).width < 40, "the margin collapses to a gutter");
+    assert.equal(await dot.getAttribute("aria-label"), "Worth fixing: Name what it extracts in the title.");
+    await dot.click();
+    const popover = p.locator(".review-popover .bubble");
+    await popover.waitFor();
+    assert.match(await popover.innerText(), /Worth fixing[\s\S]*Name what it extracts/);
+    if (process.env.REVIEW_SCREENSHOT) await p.screenshot({ path: process.env.REVIEW_SCREENSHOT.replace(/(\.\w+)$/, "-narrow$1") });
+    assert.ok((await popover.boundingBox()).x + (await popover.boundingBox()).width <= (await panel.boundingBox()).x, "the popover stays clear of the assistant");
+    await p.keyboard.press("Escape");
+    await popover.waitFor({ state: "detached" });
+    await handle.dblclick();
+    await p.waitForFunction(() => window.session.assistantWidth === 360);
+    await bubble.waitFor();
+    // Reject leaves the text alone; Restore brings the comment back.
+    const beforeReject = await skillText();
+    await bubble.getByRole("button", { name: "Reject" }).click();
+    await sourceMark.first().waitFor({ state: "detached" });
+    await margin.waitFor({ state: "detached" });
+    assert.equal(await skillText(), beforeReject);
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    assert.match(await reviewRow.innerText(), /Rejected/);
+    await reviewRow.getByRole("button", { name: "Restore" }).click();
+    assert.match(await reviewRow.innerText(), /Open/);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await sourceMark.first().waitFor();
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".ProseMirror");
+    // Back in Rendered mode the heading is marked without its "#".
+    await p.locator("#write .review-mark.medium").waitFor();
+    assert.equal(await p.locator("#write .review-mark.medium").innerText(), "Invoice extractor");
+    // A comment on the frontmatter marks the whole block.
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.getByRole("button", { name: "Review again" }).click();
+    await reviewRow.filter({ hasText: "Say when not to use it." }).waitFor();
+    await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
+    await p.locator("#write .frontmatter.review-block.low").waitFor();
+    await bubble.waitFor();
+    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Reject", "Discuss"], "no rewrite, no Accept");
+    await p.setViewportSize({ width: 1280, height: 800 });
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await p.getByRole("button", { name: "Use this rewrite" }).click();
     await p.waitForFunction(() =>
       window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.endsWith("# Invoice extractor\n\nReturn JSON.\n"),
