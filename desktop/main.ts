@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, tree } from "./files";
 import { Providers, type ProviderId } from "./providers.ts";
 import { loadProfiles } from "./profiles.ts";
+import { runCase } from "./runner.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
@@ -75,7 +76,7 @@ function check(p: string) {
   if (typeof p !== "string" || !path.isAbsolute(p))
     throw Error("Open this file first.");
   for (const [root, kind] of roots)
-    if (kind === "prompt" ? root === p : inside(root, path.resolve(p))) return;
+    if (kind === "prompt" ? root === p || root + ".evals.yaml" === p : inside(root, path.resolve(p))) return;
   throw Error("Open this file first.");
 }
 function checkRoot(p: string) {
@@ -376,6 +377,9 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return providers.models(a as ProviderId);
     case "chat":
       return providers.chat(a);
+    case "runCase":
+      checkRoot(a.root);
+      return runCase(providers, a);
     case "countTokens":
       return providers.countTokens(a, b);
     case "history": {

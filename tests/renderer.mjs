@@ -92,14 +92,19 @@ try {
         if (a === "profiles")
           return {
             profiles: [
-              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", pricing: { input: 4, output: 20 } },
-              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", pricing: { input: 0.1, output: 0.5 } },
+              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 4, output: 20 } },
+              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 0.1, output: 0.5 } },
             ],
             problems: [],
           };
         if (a === "chat") {
           window.lastChat = b;
           const q = b.messages.at(-1).content;
+          const reply = (text) => ({ text, model: b.model, usage: { input: 100, output: 20 }, ms: 400, stop: "end_turn" });
+          if (q.includes("Write tests for the open skill"))
+            return reply("cases:\n  - name: ACME invoice\n    input: Invoice from ACME, total 10\n    expect:\n      includes: [ACME]\n      rubric: Valid JSON\n  - name: Blank\n    input: nothing here\n    expect:\n      includes: [vendor]\ntriggers:\n  - prompt: Pull totals from this invoice\n    should: use\n  - prompt: Write a poem\n    should: skip\n");
+          if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
+          if (q.includes("Which one skill")) return reply(/invoice/i.test(q.split('"""')[1]) ? "invoice-extractor" : "none");
           const text = q.includes('"scores"')
             ? JSON.stringify({
                 summary: "Clear goal, but the output format is loose.",
@@ -108,7 +113,7 @@ try {
                   { area: "Consistency", score: 2, note: "Field names vary." },
                 ],
                 comments: [{ quote: "Return vendor, date and total as JSON.", severity: "high", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }],
-                rewrite: "# Invoice extractor\n\nReturn JSON.\n",
+                rewrite: "---\nname: invoice-extractor\ndescription: Extracts invoice fields.\n---\n# Invoice extractor\n\nReturn JSON.\n",
               })
             : q.includes("JSON array")
             ? JSON.stringify([
@@ -121,6 +126,11 @@ try {
           return { text, model: b.model, usage: { input: 1000, output: 200 }, ms: 1500, stop: "end_turn" };
         }
         if (a === "countTokens") return 321;
+        if (a === "runCase") {
+          (window.runs ||= []).push(b);
+          const text = b.input.includes("ACME") ? '{"vendor":"ACME","total":10}' : "Sorry, no invoice.";
+          return { text, model: b.model, usage: { input: 1000, output: 100 }, ms: 1200, stop: "end_turn", tools: ["read_file references/fields.md"] };
+        }
         if (a === "history") {
           const h = JSON.parse(sessionStorage.histories || "{}");
           if (b === undefined || c === undefined) return h[b] ?? null;
@@ -361,7 +371,7 @@ try {
     await p.locator(".comments .card").getByText("Already changed").waitFor();
     await p.getByRole("button", { name: "Use this rewrite" }).click();
     await p.waitForFunction(() =>
-      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text === "# Invoice extractor\n\nReturn JSON.\n",
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.endsWith("# Invoice extractor\n\nReturn JSON.\n"),
     );
     // Tokens & cost: what loads when, cost across models, exact count.
     await p.locator(".skill-side nav button", { hasText: "Tokens & cost" }).click();
@@ -372,6 +382,40 @@ try {
     assert.match(await p.locator(".models tr", { hasText: "Claude Opus 5.5" }).innerText(), /\$20\.\d\d/);
     await p.getByRole("button", { name: "Count SKILL.md exactly" }).click();
     await p.getByText(/321\s+tokens on Claude Haiku 5\.5/).waitFor();
+    // Tests: the assistant drafts cases; runs compare models; metrics and results follow.
+    await p.locator(".skill-side nav button", { hasText: "Tests" }).click();
+    await p.getByRole("button", { name: "Redraft with the assistant" }).click();
+    await p.locator(".case-list", { hasText: "ACME invoice" }).waitFor();
+    assert.match(await p.locator(".case-list").innerText(), /1 must include · rubric[\s\S]*1 should use the skill, 1 should skip it/);
+    await p.getByLabel("Effort 1").selectOption("low");
+    await p.getByRole("button", { name: "Add a model to compare" }).click();
+    await p.getByLabel("Model 2").selectOption("claude-opus-5-5");
+    await p.getByLabel("Runs per case").fill("2");
+    assert.deepEqual(await p.evaluate(() => [...document.querySelectorAll(".configs li select:first-child")].map((x) => x.value)), ["claude-haiku-5-5", "claude-opus-5-5"]);
+    await p.getByRole("button", { name: "Run 16 tests" }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.match(await p.locator("#confirm-title").innerText(), /run this skill's scripts/);
+    await p.keyboard.press("Enter");
+    await p.locator(".results").waitFor();
+    const runs = await p.evaluate(() => window.runs);
+    assert.equal(runs.length, 8);
+    assert.equal(runs[0].scripts, true);
+    assert.equal(runs[0].effort, "low");
+    assert.ok("SKILL.md" in runs[0].files && !("evals/cases.yaml" in runs[0].files));
+    const row = p.locator(".results tbody tr").first();
+    assert.match(await row.innerText(), /Claude Haiku 5\.5\s*· low[\s\S]*50%\s+100%\s+1\.2s\s+1\.1k\s+\$0\.000[12]/);
+    assert.match(await p.locator(".results tr.best").innerText(), /Haiku[\s\S]*best value/);
+    assert.match(await p.locator(".results tbody tr").nth(1).innerText(), /Claude Opus 5\.5/);
+    await p.locator(".tests details summary").first().click();
+    if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
+    assert.match(await p.locator(".case-results").first().innerText(), /✗ Includes “vendor”[\s\S]*Tools used: read_file references\/fields\.md/);
+    assert.match(await p.locator(".metrics").innerText(), /50%[\s\S]*\$0\.000[12][\s\S]*1\.2s[\s\S]*1\.1k[\s\S]*Claude Haiku 5\.5 · low · 2 runs/);
+    // Commit writes the tests and their results into evals/.
+    await p.click(".side-actions .primary");
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.match(await p.locator(".confirm-list").innerText(), /evals\/cases\.yaml[\s\S]*evals\/results\.json\s+new file/);
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/results.json"]?.includes('"passRate": 0.5'));
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Release notes appear once, in a dialog.
     await p.evaluate(() => (sessionStorage.notes = JSON.stringify({ version: "9.9.9", text: "# What's New in Dr Skilz 9.9.9\n\n* Thing" })));
