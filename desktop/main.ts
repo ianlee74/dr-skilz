@@ -34,6 +34,8 @@ const providers = new Providers(path.join(app.getPath("userData"), "providers.js
   encrypt: (t) => safeStorage.encryptString(t),
   decrypt: (b) => safeStorage.decryptString(b),
 });
+// The folder last chosen for a new skill or prompt; creation is allowed only there.
+let location = "";
 const historyDir = path.join(app.getPath("userData"), "history");
 const historyFile = (root: string) =>
   path.join(historyDir, createHash("sha256").update(root).digest("hex").slice(0, 32) + ".json");
@@ -339,6 +341,15 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       const packageId = await installTheme(themes, result.filePaths[0]);
       return { packageId, themes: await listThemes(themes) };
     }
+    case "createPrompt": {
+      // Creates a prompt file (and its tests) in the folder the user just picked.
+      if (a !== location || /[\\/]|^\.\.?$/.test(b) || !b) throw Error("Choose a folder and a simple name.");
+      const file = path.join(a, b);
+      if (fs.existsSync(file)) throw Error("That file already exists.");
+      atomic(file, c.text);
+      if (c.evals) atomic(file + ".evals.yaml", c.evals);
+      return register(file);
+    }
     case "pick": {
       if (a === "css") {
         const r = await dialog.showOpenDialog(win, {
@@ -357,7 +368,7 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       });
       const p = r.filePaths[0];
       if (!p) return null;
-      if (a === "location") return p;
+      if (a === "location") return (location = p);
       return register(p);
     }
     case "profiles":
@@ -438,9 +449,9 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return;
     }
     case "create": {
-      // Creates a new skill folder with its first files.
+      // Creates a new skill folder with its first files, in the folder the user just picked.
       const dir = path.join(a, b);
-      if (!path.isAbsolute(a) || /[\\/]|^\.\.?$/.test(b))
+      if (a !== location || /[\\/]|^\.\.?$/.test(b) || !b)
         throw Error("Choose a folder and a simple name.");
       if (fs.existsSync(dir)) throw Error("That folder already exists.");
       for (const [rel, text] of Object.entries(c as Record<string, string>)) {

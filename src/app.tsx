@@ -62,6 +62,7 @@ import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
 import { reviewPrompt, parseReview, overall, type Review } from "./review";
 import { estimate, sections, skillParts, perRun } from "./tokens";
+import { questionsPrompt, parseQuestions, buildPrompt, parseBuilt, type Question } from "./interview";
 import {
   parseSuite,
   setConfigs,
@@ -174,6 +175,15 @@ const scriptsOk = new Set<string>();
 let testing: { done: number; total: number; stop: boolean } | null = null,
   testError = "",
   drafting = false;
+let describe = "",
+  interview: {
+    kind: "skill" | "prompt";
+    questions: Question[];
+    answers: string[];
+    target: string;
+    busy: "" | "asking" | "building";
+    error: string;
+  } | null = null;
 const exact = new Map<string, { tokens: number; model: string; text: string }>();
 let typicalIn = 500,
   typicalOut = 400,
@@ -2408,19 +2418,158 @@ function MainView({ w }: { w: Workspace }) {
       return <EditView w={w} />;
   }
 }
+// New skill interview ------------------------------------------------------
+async function assistantCall(prompt: string, target?: Profile) {
+  const model = profileOf(s.assistantModel);
+  if (!model) throw Error("Pick a model for the assistant in Settings → AI providers.");
+  const r = await call("chat", {
+    provider: model.provider,
+    model: model.id,
+    system: systemPrompt(target ?? model),
+    messages: [{ role: "user", content: prompt }],
+  });
+  return r.text as string;
+}
+async function startInterview(kind: "skill" | "prompt") {
+  if (!describe.trim() || interview?.busy) return;
+  interview = { kind, questions: [], answers: [], target: s.assistantModel, busy: "asking", error: "" };
+  draw();
+  try {
+    const qs = parseQuestions(await assistantCall(questionsPrompt(kind, describe)));
+    if (!interview) return;
+    interview.questions = qs;
+    interview.answers = qs.map(() => "");
+  } catch (e) {
+    if (interview) interview.error = errorText(e);
+  } finally {
+    if (interview) interview.busy = "";
+    draw();
+  }
+}
+async function buildFromInterview() {
+  const iv = interview;
+  if (!iv || iv.busy) return;
+  iv.busy = "building";
+  iv.error = "";
+  draw();
+  try {
+    const target = profileOf(iv.target);
+    const reply = await assistantCall(
+      buildPrompt(iv.kind, describe, iv.questions.map((q, i) => ({ q: q.q, a: iv.answers[i] ?? "" })), target?.name ?? "the target model"),
+      target,
+    );
+    const built = parseBuilt(reply, iv.kind);
+    const where: string | null = await call("pick", "location");
+    if (!where) return;
+    const r =
+      iv.kind === "skill"
+        ? await call("create", where, built.name, built.files)
+        : await call("createPrompt", where, built.name + ".md", { text: built.files["prompt.md"], evals: built.files["tests.yaml"] });
+    interview = null;
+    describe = "";
+    await openWorkspace(r.root, r.kind);
+    const w = ws();
+    if (w) {
+      w.target = iv.target;
+      changed();
+    }
+  } catch (e) {
+    iv.error = errorText(e);
+  } finally {
+    iv.busy = "";
+    draw();
+  }
+}
+function Interview() {
+  const iv = interview!;
+  return (
+    <div className="hero interview">
+      <h1>{iv.kind === "skill" ? "A few questions about your skill" : "A few questions about your prompt"}</h1>
+      <blockquote>{describe}</blockquote>
+      {iv.busy === "asking" && <p className="muted">The assistant is thinking of questions…</p>}
+      {iv.questions.map((q, i) => (
+        <div key={i} className="question">
+          <label htmlFor={"answer-" + i}>{q.q}</label>
+          {q.options.length > 0 && (
+            <div className="chips">
+              {q.options.map((o) => (
+                <button
+                  key={o}
+                  className={iv.answers[i] === o ? "selected" : ""}
+                  onClick={() => {
+                    iv.answers[i] = o;
+                    draw();
+                  }}
+                >
+                  {o}
+                </button>
+              ))}
+            </div>
+          )}
+          <input
+            id={"answer-" + i}
+            value={iv.answers[i] ?? ""}
+            placeholder="Your answer (optional)"
+            onChange={(e) => {
+              iv.answers[i] = e.target.value;
+              draw();
+            }}
+          />
+        </div>
+      ))}
+      {!iv.busy || iv.busy === "building" ? (
+        <>
+          <label className="field">
+            <span>It will run on</span>
+            <select value={iv.target} onChange={(e) => ((iv.target = e.target.value), draw())}>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="row">
+            <button className="primary" disabled={!!iv.busy} onClick={() => void buildFromInterview()}>
+              {iv.busy === "building" ? "Writing it…" : iv.kind === "skill" ? "Write the skill and its tests" : "Write the prompt and its tests"}
+            </button>
+            <button disabled={!!iv.busy} onClick={() => ((interview = null), draw())}>
+              Back
+            </button>
+          </div>
+          <p className="hint">Next, you'll choose the folder to save it in.</p>
+        </>
+      ) : null}
+      {iv.error && <p className="bad">{iv.error}</p>}
+    </div>
+  );
+}
 function Welcome() {
   return (
     <div className="welcome">
+      {interview ? (
+        <Interview />
+      ) : (
       <div className="hero">
         <h1>What do you want an AI to do?</h1>
         <p>Describe it in plain words. The assistant drafts the skill, writes tests for it and shows you what each run costs.</p>
         <label htmlFor="describe">Describe your skill or prompt</label>
-        <textarea id="describe" placeholder="e.g. Pull the vendor, date and totals out of invoices and receipts as JSON" />
+        <textarea
+          id="describe"
+          placeholder="e.g. Pull the vendor, date and totals out of invoices and receipts as JSON"
+          value={describe}
+          onChange={(e) => ((describe = e.target.value), draw())}
+        />
+        {profileOf(s.assistantModel) && !ready_providers.includes(profileOf(s.assistantModel)!.provider) && (
+          <p className="warn">
+            Set up an AI provider first. <button onClick={() => void command("Settings…")}>Open settings</button>
+          </p>
+        )}
         <div className="row">
-          <button className="primary" disabled title="Arrives with the assistant">
+          <button className="primary" disabled={!describe.trim()} onClick={() => void startInterview("skill")}>
             Build a skill
           </button>
-          <button disabled title="Arrives with the assistant">
+          <button disabled={!describe.trim()} onClick={() => void startInterview("prompt")}>
             Build a prompt
           </button>
         </div>
@@ -2434,6 +2583,7 @@ function Welcome() {
           </button>
         </div>
       </div>
+      )}
       <div className="recent-col">
         <small>Recent</small>
         <Recent onPick={(w) => void openWorkspace(w.root, w.kind)} />

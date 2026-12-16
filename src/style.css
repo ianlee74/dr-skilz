@@ -1972,3 +1972,53 @@ kbd {
   white-space: nowrap;
   flex: none;
 }
+/* Interview ---------------------------------------------------------------- */
+.interview blockquote {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--bar);
+  border-radius: 0 8px 8px 0;
+  color: var(--muted);
+}
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.question label {
+  font-size: 14px;
+  color: var(--ink);
+}
+.question input {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bar);
+  outline: none;
+  font: inherit;
+}
+.question input:focus {
+  border-color: var(--accent);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chips button {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 3px 11px;
+  font-size: 13px;
+}
+.chips button.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.welcome .warn button {
+  border: 1px solid var(--line);
+  padding: 2px 8px;
+  margin-left: 6px;
+}
