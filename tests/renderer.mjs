@@ -99,8 +99,8 @@ try {
         if (a === "profiles")
           return {
             profiles: [
-              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 4, output: 20 } },
-              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 0.1, output: 0.5 } },
+              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 4, output: 20, verified: "2026-11-03" }, updated: "2026-11-03" },
+              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 0.1, output: 0.5, verified: null }, updated: "2026-11-03" },
             ],
             problems: [],
           };
@@ -137,6 +137,7 @@ try {
           return { text, model: b.model, usage: { input: 1000, output: 200 }, ms: 1500, stop: "end_turn" };
         }
         if (a === "countTokens") return 321;
+        if (a === "refreshProfiles") return b ? { updated: ["claude-opus-5-5"], problems: [] } : null;
         if (a === "runCase") {
           (window.runs ||= []).push(b);
           const text = b.input.includes("ACME") ? '{"vendor":"ACME","total":10}' : "Sorry, no invoice.";
@@ -330,6 +331,10 @@ try {
     const codex = p.getByRole("region", { name: "ChatGPT subscription (Codex)" });
     await codex.getByText("Not yet available").waitFor();
     assert.equal(await codex.getByRole("button").count(), 0);
+    const prof = p.getByRole("region", { name: "Model profiles" });
+    assert.match(await prof.innerText(), /Claude Opus 5\.5\s+updated 2026-11-03 · price checked 2026-11-03[\s\S]*price not verified/);
+    await prof.getByRole("button", { name: "Check for updated profiles" }).click();
+    await prof.getByText("Updated: claude-opus-5-5").waitFor();
     await p.getByRole("tab", { name: "About", exact: true }).click();
     await p.getByText("Version 1.2.3").waitFor();
     await p.getByRole("button", { name: "Check for updates" }).click();

@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, tree } from "./files";
 import { Providers, type ProviderId } from "./providers.ts";
-import { loadProfiles } from "./profiles.ts";
+import { loadProfiles, refreshProfiles } from "./profiles.ts";
 import { runCase } from "./runner.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
@@ -34,6 +34,10 @@ const providers = new Providers(path.join(app.getPath("userData"), "providers.js
   encrypt: (t) => safeStorage.encryptString(t),
   decrypt: (b) => safeStorage.decryptString(b),
 });
+const profileDirs = () => [
+  app.isPackaged ? path.join(process.resourcesPath, "profiles") : path.join(app.getAppPath(), "profiles"),
+  path.join(app.getPath("userData"), "profiles"),
+];
 // The folder last chosen for a new skill or prompt; creation is allowed only there.
 let location = "";
 const historyDir = path.join(app.getPath("userData"), "history");
@@ -372,10 +376,17 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return register(p);
     }
     case "profiles":
-      return loadProfiles([
-        app.isPackaged ? path.join(process.resourcesPath, "profiles") : path.join(app.getAppPath(), "profiles"),
-        path.join(app.getPath("userData"), "profiles"),
-      ]);
+      return loadProfiles(profileDirs());
+    case "refreshProfiles": {
+      // Checks for newer profiles at most once a day unless asked.
+      const stamp = path.join(app.getPath("userData"), "profiles-checked");
+      const last = fs.existsSync(stamp) ? fs.statSync(stamp).mtimeMs : 0;
+      if (!a && Date.now() - last < 24 * 3600_000) return null;
+      if (process.env.DRSKILZ_TEST_HOME && !a) return null;
+      const r = await refreshProfiles(loadProfiles(profileDirs()).profiles, profileDirs()[1]);
+      atomic(stamp, new Date().toISOString());
+      return r;
+    }
     case "providers":
       return providers.status();
     case "setKey":

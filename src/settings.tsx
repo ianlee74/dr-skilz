@@ -322,6 +322,58 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
     </section>
   );
 }
+type ProfileRow = { id: string; name: string; updated: string; pricing: { input: number | null; verified: string | null } };
+function ProfilesSection() {
+  const [rows, setRows] = useState<ProfileRow[]>([]);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => window.drskilz.call("profiles").then((r: { profiles: ProfileRow[] }) => setRows(r.profiles), () => {});
+  useEffect(() => {
+    void load();
+  }, []);
+  return (
+    <section className="provider" aria-label="Model profiles">
+      <div className="provider-head">
+        <strong>Model profiles</strong>
+      </div>
+      <p className="muted">
+        What Dr Skilz knows about each model: prices, limits and how to write for it. Profiles update from the Dr Skilz
+        project without a new release.
+      </p>
+      <ul className="profile-list">
+        {rows.map((r) => (
+          <li key={r.id}>
+            <span>{r.name}</span>
+            <small className="muted">
+              updated {r.updated} · {r.pricing.verified ? "price checked " + r.pricing.verified : "price not verified"}
+            </small>
+          </li>
+        ))}
+      </ul>
+      <div className="row">
+        <button
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setStatus("");
+            try {
+              const r = await window.drskilz.call("refreshProfiles", true);
+              setStatus(r.updated.length ? "Updated: " + r.updated.join(", ") : "All profiles are up to date.");
+              await load();
+            } catch (e) {
+              setStatus("Couldn't check for updates: " + String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, ""));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Checking…" : "Check for updated profiles"}
+        </button>
+        {status && <span role="status">{status}</span>}
+      </div>
+    </section>
+  );
+}
 function ProvidersPanel({ session, update }: Props) {
   const [list, set] = useState<ProviderStatus[] | null>(null);
   const [models, setModels] = useState<{ id: string; name: string; provider: string }[]>([]);
@@ -349,6 +401,7 @@ function ProvidersPanel({ session, update }: Props) {
       {list.map((p) => (
         <ProviderCard key={p.id + (p.keyHint ?? "") + (p.url ?? "")} p={p} set={set} />
       ))}
+      <ProfilesSection />
     </>
   );
 }

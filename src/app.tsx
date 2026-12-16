@@ -2779,6 +2779,12 @@ async function start() {
   themes = data.themes ?? [];
   const loaded = await call("profiles").catch(() => null);
   profiles = loaded?.profiles ?? [];
+  void call("refreshProfiles", false)
+    .then(async (r: { updated: string[] } | null) => {
+      if (r?.updated.length) profiles = (await call("profiles")).profiles;
+      draw();
+    })
+    .catch(() => {});
   void loadProviders();
   update = !!data.update;
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme)) s.theme = "Midnight";

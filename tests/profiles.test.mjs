@@ -34,3 +34,35 @@ test("cost uses cache-read prices and reports unknown prices", () => {
   assert.equal(money(null), "price unknown");
   assert.throws(() => validProfile({ id: "../evil", name: "x", provider: "anthropic" }));
 });
+test("profiles/index.json lists every shipped profile with its date", async () => {
+  const { buildIndex } = await import("../scripts/profiles-index.mjs");
+  const index = JSON.parse(fs.readFileSync("profiles/index.json", "utf8"));
+  assert.deepEqual(index, buildIndex("profiles"), "run node scripts/profiles-index.mjs");
+});
+test("newer profiles are downloaded into app data and bad ones are skipped", async (t) => {
+  const { refreshProfiles } = await import("../desktop/profiles.ts");
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-remote-"));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const opus = JSON.parse(fs.readFileSync("profiles/claude-opus-5-5.json", "utf8"));
+  const remote = {
+    "index.json": JSON.stringify([
+      { id: "claude-opus-5-5", updated: "2099-01-01" },
+      { id: "claude-haiku-5-5", updated: "2000-01-01" },
+      { id: "bad-one", updated: "2099-01-01" },
+      { id: "../etc", updated: "2099-01-01" },
+    ]),
+    "claude-opus-5-5.json": JSON.stringify({ ...opus, updated: "2099-01-01" }),
+    "claude-opus-5-5.md": "# New guidance",
+    "bad-one.json": JSON.stringify({ id: "other", name: "x", provider: "anthropic" }),
+  };
+  const fetcher = async (url) => {
+    const name = url.split("/").pop();
+    return name in remote ? new Response(remote[name]) : new Response("", { status: 404 });
+  };
+  const { profiles } = loadProfiles(["profiles"]);
+  const r = await refreshProfiles(profiles, out, "https://example.test/", fetcher);
+  assert.deepEqual(r.updated, ["claude-opus-5-5"]);
+  assert.equal(r.problems.length, 1);
+  const merged = loadProfiles(["profiles", out]).profiles.find((p) => p.id === "claude-opus-5-5");
+  assert.equal(merged.guide, "# New guidance");
+});

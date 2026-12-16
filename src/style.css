@@ -2022,3 +2022,15 @@ kbd {
   padding: 2px 8px;
   margin-left: 6px;
 }
+.profile-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+.profile-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+}
