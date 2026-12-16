@@ -40,7 +40,7 @@ export type CliTools = { find: (name: Cli) => string | null; spawn: Spawner };
 export const DEFAULT_OLLAMA = "http://localhost:11434";
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
   anthropic: "claude-opus-5-5",
-  openai: "gpt-5",
+  openai: "gpt-6.2-sol",
   ollama: "llama3.2",
 };
 const SUBSCRIPTION = { anthropic: "claude-code", openai: "codex" } as const;

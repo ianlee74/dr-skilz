@@ -15,6 +15,6 @@
     "note": "Runs on your computer, so there's no per-token cost."
   },
   "thinking": "None.",
-  "source": "Meta model card",
-  "updated": "2026-12-16"
+  "source": "Ollama library page (ollama.com/library/llama3.2)",
+  "updated": "2026-12-16T12:00Z"
 }
