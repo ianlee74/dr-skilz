@@ -41,6 +41,7 @@ import {
   nameOf,
   empty,
   clampZoom,
+  zoomScale,
   clampAssistantWidth,
   ASSISTANT_DEFAULT,
   reconcile,
@@ -591,6 +592,10 @@ async function exportDoc(cmd: string) {
   await ctl.ready();
   await document.fonts.ready;
   const clone = document.querySelector("#write")!.cloneNode(true) as HTMLElement;
+  // Exports are always at 100%: the zoom lives on <article>, never on the clone.
+  clone.style.removeProperty("--zoom");
+  clone.style.removeProperty("zoom");
+  if (!clone.getAttribute("style")) clone.removeAttribute("style");
   clone.querySelectorAll("button").forEach((b) => b.remove());
   clone.querySelectorAll("[contenteditable]").forEach((el) => el.removeAttribute("contenteditable"));
   for (const img of clone.querySelectorAll("img")) {
@@ -731,8 +736,8 @@ export async function command(cmd: string, args: string[] = []) {
   changed();
 }
 function zoom(level: number) {
+  // Applied through CSS on the Edit view's <article> (see EditView), not page zoom.
   s.zoom = clampZoom(level);
-  void call("zoom", s.zoom);
   changed();
 }
 window.addEventListener(
@@ -797,8 +802,13 @@ window.addEventListener(
   "wheel",
   (e) => {
     if (!ready || !(e.ctrlKey || (api.mac && e.metaKey))) return;
+    // Always swallow it so Chromium never zooms the page; step only over the document.
     e.preventDefault();
     e.stopPropagation();
+    if (settings || !(e.target as Element | null)?.closest?.("article")) {
+      wheelAcc = 0;
+      return;
+    }
     const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
     wheelAcc += px;
     clearTimeout(wheelTimer);
@@ -2984,7 +2994,7 @@ function EditView({ w }: { w: Workspace }) {
         )}
       </div>
       <ReviewPane w={w} d={d}>
-        <article>
+        <article style={{ "--zoom": zoomScale(s.zoom) } as React.CSSProperties}>
           <Editor key={[d.id, d.path, d.raw, version].join("|")} doc={d} />
         </article>
       </ReviewPane>
@@ -3377,7 +3387,6 @@ async function start() {
   s = { ...empty, ...data.s };
   if (!Array.isArray(s.workspaces)) s.workspaces = [];
   s.zoom = clampZoom(s.zoom);
-  void call("zoom", s.zoom);
   // Kept as saved (only a corrupt value is reset); the panel clamps it to the window when drawn.
   if (typeof s.assistantWidth !== "number" || !Number.isFinite(s.assistantWidth)) s.assistantWidth = ASSISTANT_DEFAULT;
   themes = data.themes ?? [];

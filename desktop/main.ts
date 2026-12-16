@@ -24,7 +24,7 @@ import { runCase } from "./runner.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
-import { empty, clampZoom, inside, type Kind, type Session } from "../src/model";
+import { empty, inside, type Kind, type Session } from "../src/model";
 const mac = process.platform === "darwin";
 if (!app.isPackaged && process.env.DRSKILZ_TEST_HOME)
   app.setPath("userData", process.env.DRSKILZ_TEST_HOME);
@@ -556,11 +556,6 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
     case "quit":
       win.close();
       return;
-    case "zoom": {
-      const z = clampZoom(a);
-      win.webContents.setZoomLevel(z);
-      return z;
-    }
     case "feedback":
       return shell.openExternal(
         "https://github.com/ianlee74/dr-skilz/issues/new?title=" +
@@ -659,6 +654,9 @@ else {
     });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (e) => e.preventDefault());
+    // Zoom scales only the document, through CSS. Clear any page zoom an
+    // older build left in Chromium's per-origin store so the two never stack.
+    win.webContents.on("did-finish-load", () => win.webContents.setZoomLevel(0));
     win.webContents.on("context-menu", (_, p) => {
       const items: Item[] = p.dictionarySuggestions.map((label) => ({
         label,
