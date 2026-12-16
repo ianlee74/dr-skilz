@@ -8,9 +8,11 @@ files_touched:
   - desktop/providers.ts
   - desktop/cli.ts
   - desktop/main.ts
+  - desktop/runner.ts
   - src/profiles.ts
   - src/settings.tsx
   - src/app.tsx
+  - src/style.css
   - tests/catalog.test.mjs
   - tests/providers.test.mjs
   - tests/cli.test.mjs
@@ -37,7 +39,9 @@ Settings → AI providers lists every current chat model that a connected provid
 - **OpenAI list filter:** keep text models only and drop dated snapshots whose base id is also listed. Sort newest first by `created`.
 - **Codex list:** skip hidden models and sort by `priority`.
 - **Settings:** the "Model profiles" section becomes "Models" and shows the catalog. The "Assistant model" dropdown shows the catalog.
-- **`src/app.tsx`:** `profileOf()` also finds catalog rows, so a chosen model without a profile works everywhere the assistant model is used (assistant, review, interview, judge, the tests' provider check).
+- **`src/app.tsx`:** the catalog becomes the single source of model rows and prices.
+  - `profileOf()` looks up catalog rows, so a chosen model without a profile works everywhere the assistant model is used (assistant, review, interview, judge, the tests' provider check).
+  - The global `profiles` becomes the catalog rows with `profiled !== false`. The pickers, `perRun` and `cost()` therefore use the same merged price that Settings shows, and never a second one.
 - **Routing:** a model that only the ChatGPT subscription offers runs through Codex even when an OpenAI key is saved.
 - **README:** the "Model profiles" section says that models without a profile are listed too.
 
@@ -77,6 +81,11 @@ A row without a profile is built like this:
 ### Matching live ids to profiles
 
 - The match is exact on `id`.
+- **Anthropic and Claude Code** follow night-shift's `withClaudePrices`:
+  - a dated id (`claude-x-y-z-YYYYMMDD`) matches the profile and the price row of its base id (`-\d{8}$` stripped);
+  - the price row can also match on `display_name`, compared without case, against the page's model name;
+  - a dated id is dropped when its base id is in the same list, so there are no duplicate rows;
+  - a dated id whose base isn't listed shows under its base id's profile if there is one, and otherwise as its own row.
 - For Ollama, a tag ending in `:latest` also matches the profile without the suffix (`llama3.2:latest` → `llama3.2`). Other tags (`llama3.2:1b`) are separate rows.
 - A matched profile keeps all its fields, including the guide. The live source only adds `offeredBy`, and may replace the price under the price rules.
 
@@ -115,19 +124,23 @@ A row without a profile is built like this:
 Prices are in US dollars per million tokens, as in `Pricing`. For each row, the first of these rules that gives both `input` and `output` wins:
 
 1. **Vendor page, read now** (Anthropic and Claude Code rows only): a row from Anthropic's pricing page whose id matches. Sets `verified` to today's date (`YYYY-MM-DD`), `note: "From Anthropic's pricing page."` and `priceFrom: "vendor"`. It also replaces a profile's price, because the vendor's page is newer.
-2. **Earlier vendor read:** the price this row had in the cache with `priceFrom` `"vendor"` or `"earlier"`, kept with its original `verified` date and marked `priceFrom: "earlier"`. This is night-shift's `keepPrices`.
-3. **Profile:** the profile's own pricing when `input` and `output` are not null, marked `priceFrom: "profile"`.
-4. **Built-in copy** (Anthropic only): night-shift's `ANTHROPIC_PRICES_COPY`, copied with its read date, which becomes `verified`. Marked `priceFrom: "built-in"`.
-5. **Ollama local:** as above.
-6. Otherwise the price is unknown: `{ input: null, output: null, verified: null }`. A profile's own `note` is kept.
+2. **Earlier vendor read, or profile, whichever is newer.** The two candidates are:
+   - the price this row had in the cache with `priceFrom` `"vendor"` or `"earlier"`, kept with its original `verified` date and marked `priceFrom: "earlier"` (night-shift's `keepPrices`);
+   - the profile's own pricing when `input` and `output` are not null, marked `priceFrom: "profile"`.
 
-GPT rows therefore get a price only from a profile file. No number is written anywhere unless it comes from a vendor page, night-shift's dated copy or a profile.
+   When both exist, the one with the later `verified` date wins, and a profile with a null `verified` loses. This way a newer profile price isn't hidden for ever by an old page read.
+3. **Built-in copy** (Anthropic only): night-shift's `ANTHROPIC_PRICES_COPY`, copied with its read date, which becomes `verified`. Marked `priceFrom: "built-in"`.
+4. **Ollama local:** as above.
+5. Otherwise the price is unknown: `{ input: null, output: null, verified: null }`. A profile's own `note` is kept.
+
+GPT rows therefore get a price only from a profile file. Both GPT profiles shipped today (`gpt-5`, `gpt-6-sol`) have null prices, so **every GPT model will show "price not verified"** until the knowledge-refresh skill or a person fills in a profile price. This spec deliberately leaves out the assessment's suggested built-in OpenAI table, because no verified source for its numbers exists in either project. No number is written anywhere unless it comes from a vendor page, night-shift's dated copy or a profile.
 
 ### Price page reader (`desktop/price-pages.ts`)
 
 Port these from night-shift's `src/providers/price-pages.ts`:
 
-- `tableAfter`, `dollarsPerMTok`, `claudeIdOf` and `parseAnthropicPrices`;
+- `ANTHROPIC_PRICES_URL`, `tableAfter`, `dollarsPerMTok`, `claudeIdOf` and `parseAnthropicPrices`;
+- the matching logic of `withClaudePrices`;
 - `readAnthropicPrices(fetcher)`, which takes the injected fetcher and an 8-second timeout;
 - `ANTHROPIC_PRICES_COPY`, with its read date.
 
@@ -135,9 +148,8 @@ Map each night-shift `Price` to Dr Skilz's `Pricing` as `{ input, output, cacheR
 
 ### Network off-switch
 
-- `refreshCatalog` reads nothing from the network, and returns the cached and merged catalog, when either of these is set:
-  - `DRSKILZ_TEST_HOME` and the call isn't forced (as `refreshProfiles` does today);
-  - `DRSKILZ_NO_NETWORK_MODELS=1`, always.
+- `refreshCatalog` reads nothing from the network, even when forced, and returns the cached and merged catalog, when `DRSKILZ_TEST_HOME` or `DRSKILZ_NO_NETWORK_MODELS=1` is set.
+- This keeps `tests/smoke.mjs` offline, even though `setKey` and `setPrefer` now trigger a forced refresh.
 - The catalog functions take the fetcher and CLI tools as arguments, so unit tests never reach the web.
 
 ### When it refreshes
@@ -151,7 +163,7 @@ Map each night-shift `Price` to Dr Skilz's `Pricing` as `{ input, output, cacheR
 
 - After each catalog build, `main.ts` gives `Providers` the set of model ids that only `codex` offers (`offeredBy` is `["codex"]`).
 - `Providers.route(p, model?)`: for `openai` with a model in that set, it returns `codex` whenever Codex is installed, whatever the key and preference.
-- `chat()` passes `req.model`. The same rule applies to `claude-code`-only ids for completeness. Today the Claude Code list is a subset of the API's, so this never happens in practice.
+- `chat()` and `desktop/runner.ts` (line ~111) pass the model. The same rule applies to `claude-code`-only ids for completeness. Today the Claude Code list is a subset of the API's, so this never happens in practice.
 
 ### Settings
 
@@ -187,7 +199,8 @@ New `tests/catalog.test.mjs`, using an injected fetcher, fake CLI tools and a te
 6. `llama3.2:latest` from Ollama matches the `llama3.2` profile. `qwen3:8b` becomes a free, unprofiled row.
 7. With `DRSKILZ_NO_NETWORK_MODELS=1`, `refreshCatalog` makes no fetcher calls.
 8. A corrupt cache file is ignored.
-9. No row has a non-null price unless its `priceFrom` is one of `vendor`, `earlier`, `profile`, `built-in` or `local`.
+9. With the shipped profiles and a live OpenAI list, every GPT row (`gpt-5`, `gpt-6-sol`, `gpt-7`) has `input` and `output` null. A profile price dated later than a cached page read wins over it.
+10. Anthropic `models.list()` returning `claude-opus-5-5` and `claude-opus-5-5-20261101` gives one row, `claude-opus-5-5`. A list with only `claude-opus-5-5-20261101` puts that model under the `claude-opus-5-5` profile and price.
 
 `tests/providers.test.mjs`:
 
@@ -214,3 +227,4 @@ Existing tests (`profiles`, `tokens`, `smoke`) must pass unchanged: `npm test`, 
 - **Routing change.** The new `route(p, model)` rule could send a request to Codex that used to go to the API. It applies only to ids that only Codex lists, and those fail on the API today.
 - **Unprofiled models in the assistant** have no guidance, so suggestions are generic. This is expected (intent, question 2).
 - **`app.tsx` size.** `profileOf` is used in many places. Keep the change to the lookup and the start-up load, and leave the other pickers alone.
+- **Claude prices change source.** Review, Tokens and Tests now use the catalog's merged Claude price, which comes from the pricing page. Costs shown there may change slightly from the profile numbers. That is intended: it is the vendor's current price.

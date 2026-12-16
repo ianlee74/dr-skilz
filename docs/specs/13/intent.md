@@ -16,6 +16,17 @@ Feature. Nothing is broken: the lists show exactly what is in `profiles/*.json`.
 - `Providers.models()` (`desktop/providers.ts`) already fetches live lists: OpenAI `GET /v1/models`, Anthropic `models.list()`, Ollama `/api/tags`, a fixed list for Claude Code, and Codex's `~/.codex/models_cache.json` (`codexModels` in `desktop/cli.ts`). These lists only feed the "Connected. N models available" message.
 - In night-shift, each provider has a `listModels()`. OpenAI's reads `/models` and keeps text models (`capabilitiesOf`, `NOT_TEXT`). Codex's runs `codex debug models`, skips models with `visibility: "hide"` and sorts them by `priority`. A refresh merges the new list with the last known prices (`keepPrices` in `src/core/ai.ts`). Anthropic prices come from Anthropic's published pricing page (`src/providers/price-pages.ts`), with a dated copy in the code for when the page can't be read. Night-shift has no price source for OpenAI.
 
+## Affected areas
+
+- `desktop/providers.ts` (`models()`, `route()`)
+- `desktop/cli.ts` (`codexModels`)
+- `desktop/profiles.ts` and `desktop/main.ts` (the `profiles` and `refreshProfiles` calls)
+- `src/profiles.ts` (`Pricing`, `Profile`)
+- `src/settings.tsx` (`ProfilesSection`, `ProvidersPanel`)
+- `src/app.tsx` (`profileOf`, the global `profiles`), added by the spec
+- `profiles/*.json`, `profiles/index.json` (read only, unchanged)
+- `tests/profiles.test.mjs`, `tests/tokens.test.mjs`, `tests/providers.test.mjs`
+
 ## Acceptance
 
 - With an OpenAI key or a Codex sign-in, current GPT models appear in Settings and in the assistant model dropdown, including ones newer than `gpt-6-sol` that have no profile file.
