@@ -60,6 +60,7 @@ import { tasks, type Controller } from "./editor";
 import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
+import { reviewPrompt, parseReview, overall, type Review } from "./review";
 import {
   systemPrompt,
   messagesFor,
@@ -144,6 +145,9 @@ const cards = new Map<string, Card[]>();
 let asking = false,
   question = "",
   assistantEdit = 0;
+const reviews = new Map<string, { review: Review; meta: string; text: string; target: string }>();
+let reviewing = false,
+  reviewError = "";
 const profileOf = (id?: string) => profiles.find((p) => p.id === id);
 let update = false,
   installing = false;
@@ -1531,6 +1535,151 @@ function Assistant({ w }: { w: Workspace }) {
     </aside>
   );
 }
+// Review -------------------------------------------------------------------
+async function runReview() {
+  const w = ws(),
+    d = current();
+  if (!w || !d || reviewing) return;
+  const target = profileOf(w.target) ?? profileOf(s.assistantModel);
+  reviewing = true;
+  reviewError = "";
+  draw();
+  try {
+    const text = d.text;
+    const r = await askModel(w, d, reviewPrompt(w.kind, target?.name ?? "the target model"), []);
+    reviews.set(d.id, { review: parseReview(r.text), meta: r.meta, text, target: target?.name ?? "" });
+  } catch (e) {
+    reviewError = errorText(e);
+  } finally {
+    reviewing = false;
+    draw();
+  }
+}
+function showInFile(quote: string) {
+  setView("edit");
+  const plain = quote.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  let tries = 0;
+  const go = () => {
+    if (ctl) match = ctl.search(plain, 0) || "";
+    else if (tries++ < 20) setTimeout(go, 100);
+  };
+  setTimeout(go, 60);
+}
+function ReviewView({ w }: { w: Workspace }) {
+  const d = docOf(w);
+  if (!d) return <Placeholder title="Review" text="Open a file to review it." />;
+  const r = reviews.get(d.id);
+  const model = profileOf(s.assistantModel);
+  const stale = r && r.text !== d.text;
+  const score = r && overall(r.review);
+  return (
+    <div className="view review">
+      <h2>Review</h2>
+      <p className="lede">
+        Checks {relOf(w, d)} for consistency and token use when it runs on the model below. The review itself runs on{" "}
+        {model?.name ?? "the assistant's model"}.
+      </p>
+      <div className="row">
+        <label className="field inline">
+          <span>Written for</span>
+          <select
+            value={w.target ?? s.assistantModel}
+            onChange={(e) => {
+              w.target = e.target.value;
+              changed();
+            }}
+          >
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button className="primary" disabled={reviewing} onClick={() => void runReview()}>
+          {reviewing ? "Reviewing…" : r ? "Review again" : "Review " + relOf(w, d)}
+        </button>
+      </div>
+      {reviewError && <p className="bad">{reviewError}</p>}
+      {r && (
+        <>
+          {stale && <p className="warn">The file changed since this review.</p>}
+          <div className="scorecard">
+            <div className="overall">
+              <b className={score! >= 4 ? "good" : score! >= 3 ? "warn" : "bad"}>{score ?? "—"}</b>
+              <small>out of 5 for {r.target}</small>
+            </div>
+            <ul>
+              {r.review.scores.map((sc) => (
+                <li key={sc.area}>
+                  <span>{sc.area}</span>
+                  <span className="bar" aria-label={sc.score + " out of 5"}>
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <i key={i} className={i <= sc.score ? (sc.score >= 4 ? "on good" : sc.score >= 3 ? "on warn" : "on bad") : ""} />
+                    ))}
+                  </span>
+                  <small>{sc.note}</small>
+                </li>
+              ))}
+            </ul>
+          </div>
+          {r.review.summary && <p>{r.review.summary}</p>}
+          <small className="muted">{r.meta}</small>
+          {r.review.comments.length > 0 && <h3>Comments</h3>}
+          <ul className="comments">
+            {r.review.comments.map((c, i) => {
+              const found = applySuggestion(d.text, { quote: c.quote, kind: "reword", why: "", rewrite: c.rewrite ?? "" }) !== null;
+              return (
+                <li key={i} className={"card " + c.severity}>
+                  <small>{c.severity === "high" ? "Important" : c.severity === "medium" ? "Worth fixing" : "Minor"}</small>
+                  <blockquote>{c.quote}</blockquote>
+                  <p>{c.comment}</p>
+                  {c.rewrite !== undefined && <pre>{c.rewrite}</pre>}
+                  <div className="row">
+                    <button disabled={!found} onClick={() => showInFile(c.quote)}>
+                      Show in file
+                    </button>
+                    {c.rewrite !== undefined && (
+                      <button
+                        className="primary"
+                        disabled={!found}
+                        onClick={() =>
+                          acceptCard(w, { quote: c.quote, kind: "reword", why: c.comment, rewrite: c.rewrite, docId: d.id })
+                        }
+                      >
+                        Apply
+                      </button>
+                    )}
+                    {!found && <small className="muted">Already changed</small>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {r.review.rewrite && (
+            <>
+              <h3>Suggested rewrite</h3>
+              <pre className="diff">
+                {hunks(diffLines(d.text, r.review.rewrite)).map((o, i) => (
+                  <div key={i} className={o.type}>
+                    {o.type === "add" ? "+ " : o.type === "del" ? "− " : o.type === "gap" ? "  ⋯ " : "  "}
+                    {o.text}
+                  </div>
+                ))}
+              </pre>
+              <div className="row">
+                <button className="primary" onClick={() => void applyFile(w, relOf(w, d), r.review.rewrite!)}>
+                  Use this rewrite
+                </button>
+                <small className="muted">You can undo it from History, and nothing is written to disk until you commit.</small>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 function Placeholder({ title, text }: { title: string; text: string }) {
   return (
     <div className="placeholder">
@@ -1616,7 +1765,7 @@ function EditView({ w }: { w: Workspace }) {
 function MainView({ w }: { w: Workspace }) {
   switch (w.view) {
     case "review":
-      return <Placeholder title="Review" text="Review for a chosen model arrives with the assistant." />;
+      return <ReviewView w={w} />;
     case "tests":
       return <Placeholder title="Tests" text="Tests live in this skill's evals folder. The test runner is on its way." />;
     case "cost":
