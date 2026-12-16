@@ -12,7 +12,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import type { Session, ThemeChoice } from "./model";
-import { priceLabel, priceSourceLabel, type Profile } from "./profiles";
+import { priceCells, priceSourceLabel, type Profile } from "./profiles";
 
 type Props = {
   session: Session;
@@ -390,27 +390,48 @@ function ModelsSection({
       <p className="muted">
         Every model your providers offer. Models with a profile come with prices, limits and writing guidance that update
         from the Dr Skilz project. Other models are listed so you can use them; their price shows once a profile or the
-        vendor's price page has it.
+        vendor's price page has it. Prices are in US dollars per million tokens of input (In) and output (Out).
       </p>
       {noProvider && <p className="muted">Set up a provider above to see all its models.</p>}
       {grouped(rows).map((g) => (
-        <div key={g.provider}>
+        <div key={g.provider} className="model-group-block">
           <h4 className="model-group">{g.label}</h4>
+          <div className="model-row model-head" aria-hidden="true">
+            <span>Model</span>
+            <span>In</span>
+            <span>Out</span>
+            <span>Details</span>
+          </div>
           <ul className="profile-list models" aria-label={g.label + " models"}>
             {g.rows.map((r) => {
               const unprofiled = r.profiled === false;
               const source = priceSourceLabel(r);
+              const price = priceCells(r);
               return (
-                <li key={r.provider + "/" + r.id}>
-                  <span>
+                <li key={r.provider + "/" + r.id} className={"model-row" + (unprofiled ? " unprofiled" : "")}>
+                  <span className="model-name">
                     {unprofiled ? r.id : r.name}
                     {unprofiled && <span className="badge muted">no profile</span>}
                   </span>
-                  <small className="muted">
-                    {priceLabel(r)}
-                    {source && " · " + source}
-                    {!unprofiled && r.updated && " · profile updated " + r.updated}
-                  </small>
+                  {"note" in price ? (
+                    <span className="model-price note">{price.note}</span>
+                  ) : (
+                    <>
+                      <span className="model-price">
+                        {price.input}
+                        <span className="sr-only"> in</span>
+                      </span>
+                      <span className="model-price">
+                        {price.output}
+                        <span className="sr-only"> out</span>
+                      </span>
+                    </>
+                  )}
+                  <span className="model-details muted">
+                    {source && <span>{source}</span>}
+                    {"note" in price && price.note === "Free" && <span>Runs on this computer</span>}
+                    {!unprofiled && r.updated && <span>Profile updated {r.updated}</span>}
+                  </span>
                 </li>
               );
             })}

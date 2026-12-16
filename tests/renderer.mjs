@@ -372,10 +372,71 @@ try {
     assert.ok(await p.evaluate(() => window.catalogCalls.filter(([a, force]) => a === "refreshCatalog" && force).length >= 2));
     const prof = p.getByRole("region", { name: "Models" });
     const models = await prof.innerText();
-    assert.match(models, /Claude Opus 5\.5\s+\$4 in · \$20 out per million tokens · from Anthropic's pricing page, 2026-12-16 · profile updated 2026-11-03/);
-    assert.match(models, /OpenAI[\s\S]*GPT-6 Sol\s+price not verified · profile updated 2026-12-16[\s\S]*gpt-7\s*no profile\s+price not verified/i);
+    // Each row reads name, In, Out, details; profiled models come before unprofiled ones.
+    assert.match(models, /Claude Opus 5\.5\s+\$4\s*in\s+\$20\s*out\s+from Anthropic's pricing page, 2026-12-16\s+Profile updated 2026-11-03/);
+    assert.match(models, /Claude Haiku 5\.5\s+\$0\.10\s*in\s+\$0\.50\s*out\s+from the profile\s+Profile updated 2026-11-03/);
+    assert.match(models, /OpenAI[\s\S]*GPT-6 Sol\s+Not verified\s+Profile updated 2026-12-16[\s\S]*gpt-7\s*no profile\s+Not verified/i);
     const openaiRows = prof.getByRole("list", { name: "OpenAI models" });
     await openaiRows.getByText("no profile").waitFor();
+    // The columns line up across rows and across groups.
+    const layout = await prof.evaluate((sec) => {
+      const row = (name) => [...sec.querySelectorAll("li.model-row")].find((li) => li.querySelector(".model-name").textContent.startsWith(name));
+      const box = (el) => el.getBoundingClientRect();
+      const heads = [...sec.querySelectorAll(".model-head")];
+      const names = ["Claude Opus 5.5", "Claude Haiku 5.5", "GPT-6 Sol", "gpt-7"];
+      const rows = names.map(row);
+      return {
+        found: rows.map((r) => !!r),
+        heads: heads.length,
+        outRights: [
+          ...rows.map((r) => box([...r.querySelectorAll(".model-price")].at(-1)).right),
+          ...heads.map((h) => box(h.children[2]).right),
+        ],
+        inRights: [...rows.slice(0, 2).map((r) => box(r.querySelector(".model-price")).right), box(heads[0].children[1]).right],
+        detailLefts: rows.slice(0, 3).map((r) => box(r.querySelector(".model-details")).left),
+        gpt7Class: rows[3].className,
+        margins: [rows[2], rows[3]].map((r) => getComputedStyle(r).marginTop),
+      };
+    });
+    assert.deepEqual(layout.found, [true, true, true, true]);
+    assert.equal(layout.heads, 2);
+    const lined = (xs, what) => assert.ok(Math.max(...xs) - Math.min(...xs) <= 1, what + " line up: " + xs.join(", "));
+    lined(layout.outRights, "Out cells");
+    lined(layout.inRights, "In cells");
+    lined(layout.detailLefts, "Details cells");
+    // Unprofiled models are marked and set apart from the profiled ones.
+    assert.match(layout.gpt7Class, /\bunprofiled\b/);
+    assert.deepEqual(layout.margins, ["0px", "6px"]);
+    // The list's colours come from the theme in every built-in theme.
+    const themeColours = await prof.evaluate((sec) => {
+      const root = document.documentElement;
+      const was = root.dataset.theme;
+      const probe = (v) => {
+        const el = document.createElement("span");
+        el.style.color = `var(${v})`;
+        sec.append(el);
+        const c = getComputedStyle(el).color;
+        el.remove();
+        return c;
+      };
+      const out = {};
+      for (const t of ["Sage", "Paper", "Graphite", "Midnight", "Espresso"]) {
+        root.dataset.theme = t;
+        out[t] = {
+          details: getComputedStyle(sec.querySelector(".model-details")).color,
+          muted: probe("--muted"),
+          price: getComputedStyle(sec.querySelector(".model-price:not(.note)")).color,
+          ink: probe("--ink"),
+        };
+      }
+      root.dataset.theme = was;
+      return out;
+    });
+    for (const [t, c] of Object.entries(themeColours)) {
+      assert.equal(c.details, c.muted, t + ": details use --muted");
+      assert.equal(c.price, c.ink, t + ": prices use --ink");
+    }
+    assert.ok(new Set(Object.values(themeColours).map((c) => c.ink)).size > 1, "themes change the colours");
     // The assistant dropdown lists every model, grouped, and an unprofiled one can be chosen.
     const pickModel = p.getByLabel("Assistant model");
     assert.deepEqual(await pickModel.locator("optgroup").evaluateAll((g) => g.map((x) => x.label)), ["Claude", "OpenAI"]);
