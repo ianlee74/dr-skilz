@@ -307,6 +307,7 @@ try {
     }));
     assert.ok(col.write >= Math.min(640, col.article) - 1, "640px floor at +4: " + JSON.stringify(col));
     assert.ok(col.write <= col.article + 1, "the column fits the article at +4: " + JSON.stringify(col));
+    assert.ok(col.write <= Math.max(0.75 * col.article, 640) + 2, "the floor is 640 visual px, not more: " + JSON.stringify(col));
     // Clicking a word puts the caret inside it at +4 and −3, in both modes.
     const clickWord = async (word) => {
       const at = await p.evaluate((word) => {
@@ -347,6 +348,18 @@ try {
       await p.keyboard.press("ControlOrMeta+/");
       await p.waitForSelector(".ProseMirror");
     }
+    // Straight after a level change, with the same source editor still mounted.
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".cm-content");
+    for (const level of [4, -3]) {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      const hit = await clickWord("fields");
+      assert.ok(hit.ok, `Source caret right after zooming to ${level}: ${JSON.stringify(hit)}`);
+    }
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".ProseMirror");
     // Export HTML comes out at 100%: the clone carries no zoom.
     await p.keyboard.press("ControlOrMeta+0");
     await p.keyboard.press("ControlOrMeta+=");
@@ -960,6 +973,28 @@ try {
     await stale.locator("option", { hasText: "gpt-retired (not available now)" }).waitFor({ state: "attached" });
     assert.equal(await stale.inputValue(), "gpt-retired");
     await p.keyboard.press("Escape");
+    // A task checkbox's hit area scales with the zoom.
+    await p.click(".ProseMirror h1");
+    await p.keyboard.press("End");
+    await p.keyboard.press("Enter");
+    await p.keyboard.type("- [ ] todo");
+    const task = p.locator('#write li[data-item-type="task"]');
+    await task.waitFor();
+    const clickTask = async (level, dx) => {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      const before = await task.getAttribute("data-checked");
+      await task.evaluate((li) => li.scrollIntoView({ block: "center" }));
+      await p.waitForTimeout(50);
+      const b = await task.boundingBox();
+      await p.mouse.click(b.x + dx, b.y + 6);
+      await p.waitForTimeout(80);
+      return before !== (await task.getAttribute("data-checked"));
+    };
+    assert.equal(await clickTask(4, 30), true, "at +4 the enlarged checkbox toggles");
+    assert.equal(await clickTask(-3, 15), false, "at −3 a click past the small checkbox doesn't toggle");
+    await p.keyboard.press("ControlOrMeta+0");
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
     console.log("Renderer passed");
   } catch (e) {
