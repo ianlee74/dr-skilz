@@ -56,7 +56,7 @@ import {
   type Entry,
   type Tree,
 } from "./model";
-import { tasks, type Controller } from "./editor";
+import { tasks, typingElsewhere, type Controller } from "./editor";
 import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
@@ -597,7 +597,8 @@ function backToEditor() {
   void loadProviders();
   draw();
   requestAnimationFrame(() => {
-    if (settings) return;
+    // Leave focus alone if the user already moved on to another field, such as the assistant's.
+    if (settings || (typingElsewhere() && !document.activeElement?.closest(".settings"))) return;
     const find = document.getElementById("find");
     if (find) find.focus();
     else ctl?.focus();
