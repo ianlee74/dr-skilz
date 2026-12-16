@@ -90,7 +90,7 @@ await launch([], async (p, app) => {
   assert.equal(await p.locator("html").getAttribute("data-theme"), "Paper");
   await p.waitForSelector(".cm-content");
   // CodeMirror renders only visible lines, so go to the end first.
-  await p.click(".cm-content");
+  await p.locator(".cm-content").focus();
   await p.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
   await p.locator(".cm-content", { hasText: "Recovery" }).waitFor();
   const zoomLevel = () =>
