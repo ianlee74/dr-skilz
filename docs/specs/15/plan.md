@@ -21,7 +21,9 @@ Build the steps in order. Each step should leave `npm test` green.
    - Add `data-screen` to the roots of `ReviewView`, `TestsView`, `CostView`, `HistoryView`, `Placeholder` and `Welcome`.
    - Leave `suggest()` and `runReview()` on `contextFor(w, d)`.
 
-   Check: `npm run build` (or the repo's typecheck) passes. In the renderer test, the existing assistant and Review assertions (lines 366–409) still pass.
+   - `screenText()` picks its root by state: Settings `main` when `settings` is true, otherwise `section [data-screen]`. It serialises the page by walking the root: selected option only, non-password values, password inputs skipped.
+
+   Check: `npm run build` passes (it runs `tsc`). In the renderer test, the existing assistant and Review assertions (lines 366–409) still pass.
 
 4. **Panel on every page.** Changes `src/app.tsx`, `src/settings.tsx` and `src/style.css`.
    - In `App`, wrap `section`, `SettingsPage` and `Assistant` in `div.body`, and render `Assistant` once, outside `section`.
@@ -34,7 +36,7 @@ Build the steps in order. Each step should leave `npm test` green.
    - In `src/settings.tsx`, add `data-screen` to `<main className="settings">`.
    - In `src/style.css`, add `.body { display: flex; flex: 1; min-height: 0; }`.
 
-   Check by hand in `npm run dev`:
+   Check by hand in `npm start`:
    - Welcome, Settings (with and without a workspace) and every workspace view show the panel;
    - the Switcher overlay and full screen still look right in Midnight and Paper.
 
@@ -43,7 +45,7 @@ Build the steps in order. Each step should leave `npm test` green.
    - Allow "Assistant" in `command()` while `settings` is open.
    - Style `header button.on` (the accent background tint used elsewhere for a selected state).
 
-   Check: in dev, the button toggles on every page, and Ctrl+Shift+A works on Settings.
+   Check: in `npm start`, the button toggles on every page, and Ctrl+Shift+A works on Settings.
 
 6. **Resize handle.** Changes `src/app.tsx` and `src/style.css`.
    - Add `div.assistant-resize` (separator role, aria values, `tabIndex`). Add pointer drag with capture and `body.resizing`, ArrowLeft/ArrowRight ±20, and double-click to reset. Persist through `changed()` at the end of a drag and on each key press.
@@ -52,15 +54,15 @@ Build the steps in order. Each step should leave `npm test` green.
    - Remove `width: 360px` from `.assistant` and give it `position: relative`.
    - Style the 6px handle: absolutely positioned at `left: -3px`, full height, with an accent line on hover or focus.
 
-   Check: in dev, drag between 280 and 60% of the window. Relaunch and the width is kept. Shrink the window and the panel shrinks with it.
+   Check: in `npm start`, drag between 280 and 60% of the window. Relaunch and the width is kept. Shrink the window and the panel shrinks with it.
 
 7. **Renderer tests.** Changes `tests/renderer.mjs`. Add the toggle, resize (keyboard, double-click, one mouse drag to the clamp), Tests-view context, Settings context (typed key not sent), and Welcome assertions from the spec.
 
-   Check: run the renderer script.
+   Check: `npm run build && npm run test:renderer`.
 
 8. **Smoke test.** Changes `tests/smoke.mjs`. Add the title-bar button, `mod+Shift+A` toggling `.assistant`, and the same shortcut with Settings open.
 
-   Check: run the smoke script.
+   Check: `npm run test:desktop`.
 
 9. **User docs.** Changes `README.md` and `docs/design.md`, using the wording in `design.md` of this spec.
 

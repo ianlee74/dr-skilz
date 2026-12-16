@@ -39,6 +39,6 @@ Each part of this request is new behaviour.
 2. **How much of each view goes into the context?**
    - On views other than Edit, the visible text of the page goes in, capped at 20,000 characters and marked `[screen truncated]` when cut.
    - The open file's text keeps its existing 60,000-character cap. It is sent on Edit and Review only. Tests, Tokens & cost and History send the file name, not its text.
-   - Input values (API keys, passwords) never go in.
+   - Password fields (API keys) never go in. A select sends only its chosen option.
 3. **Width saved per session or globally? Minimum and maximum?** Globally, in session state next to the `assistant` flag. The default is 360px, the minimum is 280px, and the maximum is 60% of the window width.
 4. **Drag to fully hidden?** No. Hiding happens only through the toggle (title-bar button, menu, Ctrl+Shift+A). Dragging stops at the minimum width.
