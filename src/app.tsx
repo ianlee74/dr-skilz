@@ -5,6 +5,7 @@ import {
   Menu,
   ArrowLeft,
   PanelLeft,
+  PanelRight,
   CodeXml,
   BookOpen,
   Maximize2,
@@ -40,6 +41,8 @@ import {
   nameOf,
   empty,
   clampZoom,
+  clampAssistantWidth,
+  ASSISTANT_DEFAULT,
   reconcile,
   markdownFile,
   join,
@@ -89,6 +92,7 @@ import {
   parseSuggestions,
   applySuggestion,
   SUGGEST,
+  type Context,
   type Suggestion,
 } from "./assistant";
 import { SettingsPage } from "./settings";
@@ -610,7 +614,7 @@ export async function command(cmd: string, args: string[] = []) {
   if (settings) {
     if (["workspace", "Open Skill Folder…", "Open Prompt File…", "Switch Skill…", "New Skill…"].includes(cmd))
       backToEditor();
-    else if (cmd !== "Settings…" && cmd !== "Quit" && cmd !== "update-ready") return;
+    else if (!["Settings…", "Assistant", "Quit", "update-ready"].includes(cmd)) return;
   }
   if (tasks[cmd]) {
     if (ws()?.view === "edit") ctl?.insert(tasks[cmd]);
@@ -742,7 +746,7 @@ window.addEventListener(
       q: "Quit",
     };
     const cmd = e.key === "F11" ? "Full Screen" : mod ? map[e.key] : undefined;
-    if (cmd && (!settings || ["Settings…", "Quit", "Switch Skill…"].includes(cmd))) {
+    if (cmd && (!settings || ["Settings…", "Assistant", "Quit", "Switch Skill…"].includes(cmd))) {
       e.preventDefault();
       e.stopPropagation();
       void command(cmd);
@@ -1279,7 +1283,7 @@ function HistoryView({ w }: { w: Workspace }) {
   pair.sort((x, y) => order(x) - order(y));
   const steps = [...h.steps].reverse();
   return (
-    <div className="view history">
+    <div className="view history" data-screen>
       <h2>History</h2>
       <p className="lede">
         Kept on this computer until you commit. {plural(h.steps.length, "change")} and {plural(h.checkpoints.length, "checkpoint")}.
@@ -1371,33 +1375,131 @@ function contextFor(w: Workspace, d: Doc) {
     selection: ctl?.selection() || undefined,
   };
 }
-async function askModel(w: Workspace, d: Doc, prompt: string, history: ChatEntry[]) {
+/** Keys the chat and card lists used when no skill or prompt is open. */
+const APP_CHAT = "app";
+const BLOCKS = new Set([
+  "DIV", "P", "LI", "TR", "H1", "H2", "H3", "H4", "SECTION", "UL", "OL", "TABLE", "MAIN",
+  "HEADER", "FOOTER", "DETAILS", "SUMMARY", "PRE", "BLOCKQUOTE", "FORM", "FIELDSET", "ARTICLE", "NAV", "HR",
+]);
+const SKIPPED = new Set(["SCRIPT", "STYLE", "TEMPLATE", "CANVAS", "NOSCRIPT", "OPTION"]);
+/** A form control's name: its aria-label, or the text of its label without the controls inside. */
+function labelOf(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
+  const a = el.getAttribute("aria-label")?.trim();
+  if (a) return a;
+  const l = el.labels?.[0];
+  if (!l) return "";
+  const c = l.cloneNode(true) as HTMLElement;
+  c.querySelectorAll("select, input, textarea").forEach((x) => x.remove());
+  return (c.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+/** Writes what a page shows as plain text: chosen options only, never password fields. */
+function serialiseScreen(root: Element) {
+  let out = "";
+  const line = () => {
+    if (out && !out.endsWith("\n")) out += "\n";
+  };
+  const field = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) => {
+    const label = labelOf(el);
+    out += ` ${label ? label + ": " : ""}${value} `;
+  };
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      out += n.textContent ?? "";
+      return;
+    }
+    if (!(n instanceof Element) || n instanceof SVGElement || SKIPPED.has(n.tagName)) return;
+    if (n instanceof HTMLElement) {
+      if (n.hidden || n.getAttribute("aria-hidden") === "true") return;
+      if (typeof n.checkVisibility === "function" && !n.checkVisibility()) return;
+    }
+    if (n instanceof HTMLSelectElement) {
+      const o = n.selectedOptions[0];
+      if (o) field(n, o.text.trim());
+      return;
+    }
+    if (n instanceof HTMLInputElement) {
+      if (n.type === "password") return;
+      if (n.type === "checkbox" || n.type === "radio") out += n.checked ? " [x] " : " [ ] ";
+      else if (!["button", "submit", "reset", "hidden", "file", "image"].includes(n.type) && n.value) field(n, n.value);
+      return;
+    }
+    if (n instanceof HTMLTextAreaElement) {
+      if (n.value) field(n, n.value);
+      return;
+    }
+    if (n.tagName === "BR") {
+      out += "\n";
+      return;
+    }
+    if ((n.tagName === "TD" || n.tagName === "TH") && n.previousElementSibling) out += " | ";
+    const block = BLOCKS.has(n.tagName);
+    if (block) line();
+    for (const c of n.childNodes) walk(c);
+    if (block) line();
+  };
+  walk(root);
+  return out
+    .split("\n")
+    .map((l) => l.replace(/[ \t ]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+/** The visible text of the page on screen, picked by state so a hidden view is never read. */
+function screenText() {
+  const el = settings
+    ? document.querySelector("main.settings[data-screen]")
+    : document.querySelector("section [data-screen]");
+  return el ? serialiseScreen(el) : "";
+}
+/** What the assistant sees with a question typed or picked in the panel, by page. */
+function askContext(): Context {
+  const w = ws(),
+    d = docOf(w);
+  if (!w) return { page: settings ? "Settings" : "Welcome", screen: screenText() };
+  const c: Context = {
+    kind: w.kind,
+    name: w.name,
+    files: (trees.get(w.root) ?? []).filter((e) => !e.dir).map((e) => e.rel).slice(0, 200),
+  };
+  if (d) c.rel = relOf(w, d);
+  if (settings) return { ...c, page: "Settings", screen: screenText() };
+  if (w.view === "edit") return d ? contextFor(w, d) : c;
+  if (d && w.view === "review") c.text = d.text;
+  return { ...c, page: NAV.find((n) => n[0] === w.view)![1], screen: screenText() };
+}
+async function askModel(w: Workspace | undefined, d: Doc | undefined, prompt: string, history: ChatEntry[], ctx?: Context) {
   const model = profileOf(s.assistantModel);
   if (!model) throw Error("Pick a model for the assistant in Settings → AI providers.");
-  const target = profileOf(w.target) ?? model;
+  const target = profileOf(w?.target) ?? model;
   const turns = history.filter((h) => !h.error).map((h) => ({ role: h.role, content: h.content }));
   const r = await call("chat", {
     provider: model.provider,
     model: model.id,
     system: systemPrompt(target),
-    messages: messagesFor(turns, prompt, contextFor(w, d)),
+    messages: messagesFor(turns, prompt, ctx ?? contextFor(w!, d!)),
   });
   const price = money(cost(model, r.usage));
   return { text: r.text as string, meta: `${model.name} · ${(r.ms / 1000).toFixed(1)}s · ${price}` };
 }
-async function ask(prompt: string, shown = prompt) {
+/** Asks about what's on screen; withFile also sends the open file's text (quick buttons that act on the file). */
+async function ask(prompt: string, shown = prompt, withFile = false) {
   const w = ws(),
     d = current();
-  if (!w || !d || asking || !prompt.trim()) return;
-  const log = chats.get(w.id) ?? [];
-  chats.set(w.id, log);
+  if (asking || !prompt.trim()) return;
+  const key = w?.id ?? APP_CHAT;
+  const log = chats.get(key) ?? [];
+  chats.set(key, log);
   const history = [...log];
+  // Read the page before the panel redraws with the new message.
+  const ctx = askContext();
+  if (withFile && w && d) ctx.text = d.text;
   log.push({ role: "user", content: shown });
   asking = true;
   question = "";
   draw();
   try {
-    const r = await askModel(w, d, prompt, history);
+    const r = await askModel(w, d, prompt, history, ctx);
     log.push({ role: "assistant", content: r.text, meta: r.meta });
   } catch (e) {
     log.push({ role: "assistant", content: errorText(e), error: true });
@@ -1462,7 +1564,7 @@ function insertSnippet(body: string) {
   assistantEdit = Date.now() + 1500;
   ctl.insert(body, true);
 }
-function Reply({ text, w }: { text: string; w: Workspace }) {
+function Reply({ text, w }: { text: string; w?: Workspace }) {
   return (
     <>
       {segments(text).map((sg, i) =>
@@ -1472,12 +1574,12 @@ function Reply({ text, w }: { text: string; w: Workspace }) {
           <div key={i} className="snippet">
             <div className="snippet-bar">
               <small>{sg.file ?? (sg.lang || "snippet")}</small>
-              {sg.file ? (
+              {!w ? null : sg.file ? (
                 <button onClick={() => void applyFile(w, sg.file!, sg.body)}>
                   <Check size={14} /> Replace {sg.file}
                 </button>
               ) : (
-                <button disabled={!current() || w.view !== "edit"} onClick={() => insertSnippet(sg.body)}>
+                <button disabled={!current() || w.view !== "edit" || settings} onClick={() => insertSnippet(sg.body)}>
                   Insert
                 </button>
               )}
@@ -1492,52 +1594,123 @@ function Reply({ text, w }: { text: string; w: Workspace }) {
     </>
   );
 }
-function Assistant({ w }: { w: Workspace }) {
+const RESIZE_STEP = 20;
+let resizing: { x: number; width: number } | null = null;
+function setAssistantWidth(px: number) {
+  s.assistantWidth = clampAssistantWidth(px, window.innerWidth);
+}
+function ResizeHandle({ width }: { width: number }) {
+  const max = clampAssistantWidth(Number.MAX_SAFE_INTEGER, window.innerWidth);
+  const end = () => {
+    if (!resizing) return;
+    resizing = null;
+    document.body.classList.remove("resizing");
+    changed();
+  };
+  return (
+    <div
+      className="assistant-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize assistant"
+      aria-valuemin={clampAssistantWidth(0, window.innerWidth)}
+      aria-valuemax={max}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Drag to resize, double-click to reset"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        resizing = { x: e.clientX, width };
+        document.body.classList.add("resizing");
+      }}
+      onPointerMove={(e) => {
+        if (!resizing) return;
+        setAssistantWidth(resizing.width + (resizing.x - e.clientX));
+        draw();
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onLostPointerCapture={end}
+      onDoubleClick={() => {
+        s.assistantWidth = ASSISTANT_DEFAULT;
+        changed();
+      }}
+      onKeyDown={(e) => {
+        const step = e.key === "ArrowLeft" ? RESIZE_STEP : e.key === "ArrowRight" ? -RESIZE_STEP : 0;
+        if (!step) return;
+        e.preventDefault();
+        setAssistantWidth(width + step);
+        changed();
+      }}
+    />
+  );
+}
+function emptyText(w?: Workspace) {
+  if (settings) return "Ask about any of these settings.";
+  if (!w) return "Ask how to get started, or anything about what you see here.";
+  if (w.view !== "edit") return "Ask anything about what's on this page.";
+  return `Ask anything about this ${w.kind === "prompt" ? "prompt" : "skill"}, or select text first to ask about just that part.`;
+}
+function Assistant({ w }: { w?: Workspace }) {
   const d = docOf(w);
-  const log = chats.get(w.id) ?? [];
-  const list = (cards.get(w.id) ?? []).filter((c) => !c.state || c.state === "missing");
+  const key = w?.id ?? APP_CHAT;
+  const log = chats.get(key) ?? [];
+  const list = (cards.get(key) ?? []).filter((c) => !c.state || c.state === "missing");
   const model = profileOf(s.assistantModel);
   const noProvider = model && !ready_providers.includes(model.provider);
+  const width = clampAssistantWidth(s.assistantWidth, window.innerWidth);
   return (
-    <aside className="assistant" aria-label="Assistant">
+    <aside className="assistant" aria-label="Assistant" style={{ width }}>
+      <ResizeHandle width={width} />
       <div className="assistant-head">
         <Sparkles size={16} />
         <strong>Assistant</strong>
-        <label className="target">
-          <small>Writing for</small>
-          <select
-            aria-label="Model this skill is written for"
-            value={w.target ?? s.assistantModel}
-            onChange={(e) => {
-              w.target = e.target.value;
-              changed();
-            }}
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {w && (
+          <label className="target">
+            <small>Writing for</small>
+            <select
+              aria-label="Model this skill is written for"
+              value={w.target ?? s.assistantModel}
+              onChange={(e) => {
+                w.target = e.target.value;
+                changed();
+              }}
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       {noProvider && (
         <div className="assistant-note">
           The assistant runs on {model.name}. Add a key for it to start.
-          <button onClick={() => void command("Settings…")}>Open settings</button>
+          {!settings && <button onClick={() => void command("Settings…")}>Open settings</button>}
         </div>
       )}
       <div className="quick">
         <button disabled={!d || asking} onClick={() => void suggest()}>
           Suggest improvements
         </button>
-        <button disabled={!d || asking} onClick={() => void ask("Explain what this file does and how a model will use it, in plain words.", "Explain this file")}>
+        <button
+          disabled={!d || asking}
+          onClick={() => void ask("Explain what this file does and how a model will use it, in plain words.", "Explain this file", true)}
+        >
           Explain
         </button>
         <button
           disabled={!d || asking}
           onClick={() =>
-            void ask("Rewrite the open file to use fewer tokens without changing what it makes the model do. Return the whole file.", "Make it shorter")
+            void ask(
+              "Rewrite the open file to use fewer tokens without changing what it makes the model do. Return the whole file.",
+              "Make it shorter",
+              true,
+            )
           }
         >
           Make it shorter
@@ -1554,7 +1727,7 @@ function Assistant({ w }: { w: Workspace }) {
               <p className="bad">This text changed since the suggestion was made.</p>
             ) : (
               <div className="row">
-                <button className="primary" onClick={() => acceptCard(w, c)}>
+                <button className="primary" onClick={() => w && acceptCard(w, c)}>
                   {c.kind === "remove" ? "Remove it" : "Use rewrite"}
                 </button>
                 <button
@@ -1577,7 +1750,7 @@ function Assistant({ w }: { w: Workspace }) {
         ))}
         {asking && <div className="msg assistant thinking">Thinking…</div>}
         {!log.length && !list.length && !asking && (
-          <p className="empty">Ask anything about this {w.kind === "prompt" ? "prompt" : "skill"}, or select text first to ask about just that part.</p>
+          <p className="empty">{emptyText(w)}</p>
         )}
       </div>
       <div className="ask">
@@ -1585,7 +1758,6 @@ function Assistant({ w }: { w: Workspace }) {
           aria-label="Ask the assistant"
           placeholder="Ask the assistant…"
           value={question}
-          disabled={!d}
           onChange={(e) => {
             question = e.target.value;
             draw();
@@ -1597,7 +1769,7 @@ function Assistant({ w }: { w: Workspace }) {
             }
           }}
         />
-        <button className="primary" aria-label="Send" disabled={!question.trim() || asking || !d} onClick={() => void ask(question)}>
+        <button className="primary" aria-label="Send" disabled={!question.trim() || asking} onClick={() => void ask(question)}>
           <Send size={16} />
         </button>
       </div>
@@ -1642,7 +1814,7 @@ function ReviewView({ w }: { w: Workspace }) {
   const stale = r && r.text !== d.text;
   const score = r && overall(r.review);
   return (
-    <div className="view review">
+    <div className="view review" data-screen>
       <h2>Review</h2>
       <p className="lede">
         Checks {relOf(w, d)} for consistency and token use when it runs on the model below. The review itself runs on{" "}
@@ -1784,7 +1956,7 @@ function CostView({ w }: { w: Workspace }) {
   const max = Math.max(1, ...big.map((b) => b.tokens));
   const num = (v: number) => v.toLocaleString();
   return (
-    <div className="view cost">
+    <div className="view cost" data-screen>
       <h2>Tokens &amp; cost</h2>
       <p className="lede">
         Every token the model reads or writes costs money and time. Estimates use about 3.6 characters per token;
@@ -2121,7 +2293,7 @@ function TestsView({ w }: { w: Workspace }) {
     .filter((x) => x.sm.pass >= top && x.sm.cost != null)
     .sort((a, b) => a.sm.cost! - b.sm.cost!)[0];
   return (
-    <div className="view tests">
+    <div className="view tests" data-screen>
       <h2>Tests</h2>
       <p className="lede">
         Each case is a sample request and what a good answer looks like. Cases run several times on each model, so you can
@@ -2360,7 +2532,7 @@ function TestsView({ w }: { w: Workspace }) {
 }
 function Placeholder({ title, text }: { title: string; text: string }) {
   return (
-    <div className="placeholder">
+    <div className="placeholder" data-screen>
       <h2>{title}</h2>
       <p>{text}</p>
     </div>
@@ -2582,7 +2754,7 @@ function Interview() {
 }
 function Welcome() {
   return (
-    <div className="welcome">
+    <div className="welcome" data-screen>
       {interview ? (
         <Interview />
       ) : (
@@ -2671,6 +2843,17 @@ function App() {
     </button>
   );
   const editing = !!w && w.view === "edit" && !!d;
+  const assistantButton = (
+    <button
+      aria-label="Assistant"
+      aria-pressed={s.assistant}
+      className={s.assistant ? "on" : undefined}
+      title={`${s.assistant ? "Hide" : "Show"} assistant (${api.mac ? "Cmd" : "Ctrl"}+Shift+A)`}
+      onClick={() => command("Assistant")}
+    >
+      <PanelRight />
+    </button>
+  );
   return (
     <div className={"shell " + (s.full && !settings ? "full" : "")}>
       {s.theme === "Imported" && <style>{s.custom}</style>}
@@ -2703,6 +2886,7 @@ function App() {
             <strong>Dr Skilz</strong>
             <span className="filename">Settings</span>
             {updateButton}
+            {assistantButton}
           </>
         ) : (
           <>
@@ -2733,6 +2917,7 @@ function App() {
             {w && pending(w) > 0 && icon("Commit…", <Save />, "Commit")}
             {editing && (dirty(d!) || d!.conflict) && icon("Discard Changes", <Undo2 />)}
             {editing && icon("Toggle Markdown", d!.raw ? <BookOpen /> : <CodeXml />)}
+            {assistantButton}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
             {icon("Settings…", <Settings />, "Settings")}
           </>
@@ -2765,36 +2950,38 @@ function App() {
           </button>
         </div>
       )}
-      <section hidden={settings}>
-        {w ? (
-          <>
-            {!s.hidden && <Sidebar w={w} />}
-            <MainView w={w} />
-            {s.assistant && <Assistant w={w} />}
-          </>
-        ) : (
-          <Welcome />
+      <div className="body">
+        <section hidden={settings}>
+          {w ? (
+            <>
+              {!s.hidden && <Sidebar w={w} />}
+              <MainView w={w} />
+            </>
+          ) : (
+            <Welcome />
+          )}
+          {switcher && (
+            <>
+              <div className="switch-back" onClick={() => ((switcher = false), draw())} />
+              <Switcher />
+            </>
+          )}
+        </section>
+        {settings && (
+          <SettingsPage
+            session={s}
+            themes={themes}
+            importing={importing}
+            importMessage={importMessage}
+            importPackage={importPackage}
+            update={(values) => {
+              Object.assign(s, values);
+              changed();
+            }}
+          />
         )}
-        {switcher && (
-          <>
-            <div className="switch-back" onClick={() => ((switcher = false), draw())} />
-            <Switcher />
-          </>
-        )}
-      </section>
-      {settings && (
-        <SettingsPage
-          session={s}
-          themes={themes}
-          importing={importing}
-          importMessage={importMessage}
-          importPackage={importPackage}
-          update={(values) => {
-            Object.assign(s, values);
-            changed();
-          }}
-        />
-      )}
+        {s.assistant && <Assistant w={w} />}
+      </div>
       <Notes />
       <ConfirmDialog restore={() => ctl?.focus()} />
     </div>
@@ -2812,6 +2999,8 @@ async function start() {
   if (!Array.isArray(s.workspaces)) s.workspaces = [];
   s.zoom = clampZoom(s.zoom);
   void call("zoom", s.zoom);
+  // Kept as saved (only a corrupt value is reset); the panel clamps it to the window when drawn.
+  if (typeof s.assistantWidth !== "number" || !Number.isFinite(s.assistantWidth)) s.assistantWidth = ASSISTANT_DEFAULT;
   themes = data.themes ?? [];
   const loaded = await call("profiles").catch(() => null);
   profiles = loaded?.profiles ?? [];
@@ -2826,6 +3015,8 @@ async function start() {
   if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme)) s.theme = "Midnight";
   if (s.current && !ws()) s.current = "";
   ready = true;
+  // Redraw on window resize so the assistant panel keeps within 60% of the window.
+  window.addEventListener("resize", draw);
   api.listen(command);
   draw();
   const launched = (data.open ?? []) as { root: string; kind: Kind }[];

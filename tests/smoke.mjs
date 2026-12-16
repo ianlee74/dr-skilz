@@ -122,6 +122,22 @@ await launch([prompt], async (p, app) => {
   );
   assert.match(await p.locator(".skill-switch").innerText(), /support-reply\.txt/);
   assert.match(await p.locator("header .flip").innerText(), /invoice-extractor/);
+  // The title bar shows and hides the assistant; the shortcut works, on Settings too.
+  await p.locator('header [aria-label="Assistant"]').waitFor();
+  await p.locator(".assistant").waitFor();
+  await p.keyboard.press(mod + "+Shift+A");
+  await p.locator(".assistant").waitFor({ state: "detached" });
+  await p.keyboard.press(mod + "+Shift+A");
+  await p.locator(".assistant").waitFor();
+  await p.keyboard.press(mod + "+,");
+  await p.locator("main.settings").waitFor();
+  await p.locator('header [aria-label="Assistant"]').waitFor();
+  await p.keyboard.press(mod + "+Shift+A");
+  await p.locator(".assistant").waitFor({ state: "detached" });
+  await p.keyboard.press(mod + "+Shift+A");
+  await p.locator(".assistant").waitFor();
+  await p.click('[title="Close settings"]');
+  await p.waitForSelector(".cm-content");
   // A file outside any opened workspace can't be read.
   const denied = await p.evaluate((f) => window.drskilz.call("read", f).then(() => "read", (e) => String(e)), path.join(home, "recovery.json"));
   assert.match(denied, /Open this file first/);
