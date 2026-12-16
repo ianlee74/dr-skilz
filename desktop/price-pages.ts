@@ -97,7 +97,7 @@ export function parseAnthropicPrices(md: string): ClaudePrice[] {
     if (!ids) continue;
     const p = { input: dollarsPerMTok(r[ci.input] ?? ""), cacheWrite: dollarsPerMTok(r[ci.write] ?? ""), cacheRead: dollarsPerMTok(r[ci.read] ?? ""), output: dollarsPerMTok(r[ci.output] ?? "") };
     if (Object.values(p).some((v) => v === undefined)) continue;
-    const price = p as Required<typeof p>;
+    const price = p as { input: number; cacheWrite: number; cacheRead: number; output: number };
     if (tier?.[1]?.toLowerCase() === "over") {
       const base = out.get(ids.id);
       if (base) base.price.longContext = { above: Number(tier[2]!.replace(/,/g, "")), ...price };

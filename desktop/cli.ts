@@ -53,7 +53,7 @@ export function codexModelList(home = os.homedir()): { id: string; name?: string
       .filter((m) => m && m.visibility !== "hide")
       .map((m, i) => ({ m, i }))
       .sort((a, b) => prio(a.m) - prio(b.m) || a.i - b.i)
-      .map(({ m }) => ({ id: m.slug ?? m.id, name: typeof m.display_name === "string" ? m.display_name : undefined }))
+      .map(({ m }): { id: unknown; name?: string } => ({ id: m.slug ?? m.id, name: typeof m.display_name === "string" ? m.display_name : undefined }))
       .filter((x): x is { id: string; name?: string } => typeof x.id === "string");
   } catch {
     return [];

@@ -91,7 +91,7 @@ import {
   SUGGEST,
   type Suggestion,
 } from "./assistant";
-import { SettingsPage } from "./settings";
+import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
 declare global {
   interface Window {
@@ -159,8 +159,16 @@ let picked: string[] = [],
   cpLabel = "";
 type ChatEntry = { role: "user" | "assistant"; content: string; meta?: string; error?: boolean };
 type Card = Suggestion & { state?: "applied" | "rejected" | "missing"; docId: string };
-let profiles: Profile[] = [],
+// `catalog` is every model the providers offer, merged with the profiles; `profiles` is the
+// profiled rows of it (with the catalog's merged prices), for the pickers and cost tables.
+let catalog: Profile[] = [],
+  profiles: Profile[] = [],
   ready_providers: string[] = [];
+function takeModels(rows: Profile[] | undefined) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  catalog = rows;
+  profiles = rows.filter((m) => m.profiled !== false);
+}
 const chats = new Map<string, ChatEntry[]>();
 const cards = new Map<string, Card[]>();
 let asking = false,
@@ -190,7 +198,13 @@ let typicalIn = 500,
   counting = false;
 let reviewing = false,
   reviewError = "";
-const profileOf = (id?: string) => profiles.find((p) => p.id === id);
+const MODEL_ORDER = ["anthropic", "openai", "ollama"];
+const apiOf = (p: string) => (p === "claude-code" ? "anthropic" : p === "codex" ? "openai" : p);
+/** A model by id: a profiled row first, then by provider (anthropic, openai, ollama). */
+const profileOf = (id?: string) => {
+  const hits = catalog.filter((p) => p.id === id);
+  return hits.find((p) => p.profiled !== false) ?? hits.sort((a, b) => MODEL_ORDER.indexOf(apiOf(a.provider)) - MODEL_ORDER.indexOf(apiOf(b.provider)))[0];
+};
 let update = false,
   installing = false;
 let timer: number,
@@ -2814,10 +2828,28 @@ async function start() {
   void call("zoom", s.zoom);
   themes = data.themes ?? [];
   const loaded = await call("profiles").catch(() => null);
-  profiles = loaded?.profiles ?? [];
+  catalog = profiles = loaded?.profiles ?? [];
+  takeModels((await call("catalog").catch(() => null))?.models);
+  const refreshModels = (force: boolean) =>
+    call("refreshCatalog", force)
+      .then((c: { models: Profile[] } | null) => {
+        takeModels(c?.models);
+        draw();
+      })
+      .catch(() => {});
+  window.addEventListener(CATALOG_EVENT, (e) => {
+    takeModels((e as CustomEvent<Profile[]>).detail);
+    draw();
+  });
+  void refreshModels(false);
   void call("refreshProfiles", false)
     .then(async (r: { updated: string[] } | null) => {
-      if (r?.updated.length) profiles = (await call("profiles")).profiles;
+      if (r?.updated.length) {
+        // New profiles change the catalog's rows: rebuild it from the cache, with no network read.
+        const fresh = await call("profiles").catch(() => null);
+        if (fresh?.profiles) catalog = profiles = fresh.profiles;
+        takeModels((await call("catalog").catch(() => null))?.models);
+      }
       draw();
     })
     .catch(() => {});

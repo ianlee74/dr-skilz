@@ -105,6 +105,22 @@ try {
             ],
             problems: [],
           };
+        if (a === "catalog" || a === "refreshCatalog") {
+          (window.catalogCalls ||= []).push([a, b]);
+          return {
+            models: [
+              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 4, output: 20, verified: "2026-12-16" }, priceFrom: "vendor", updated: "2026-11-03", offeredBy: ["anthropic"] },
+              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 0.1, output: 0.5, verified: null }, priceFrom: "profile", updated: "2026-11-03" },
+              { id: "gpt-6-sol", name: "GPT-6 Sol", provider: "openai", guide: "Be direct.", effort: [], defaultEffort: null, pricing: { input: null, output: null, verified: null }, updated: "2026-12-16", offeredBy: ["codex"] },
+              { id: "gpt-7", name: "gpt-7", provider: "openai", guide: "", effort: [], defaultEffort: null, pricing: { input: null, output: null, verified: null }, updated: "", profiled: false, offeredBy: ["codex"] },
+            ],
+            problems: a === "refreshCatalog" && b ? ["OpenAI API"] : [],
+            stale: a === "refreshCatalog" && b ? "2026-12-15" : null,
+            at: 0,
+            codexOnly: ["gpt-6-sol", "gpt-7"],
+            claudeCodeOnly: [],
+          };
+        }
         if (a === "chat" && b.provider === "codex") return { text: "OK", model: "Codex default", usage: { input: 1, output: 1 }, ms: 2100, stop: "end_turn" };
         if (a === "chat") {
           window.lastChat = b;
@@ -352,10 +368,25 @@ try {
     await codex.getByRole("checkbox").check();
     await p.waitForFunction(() => sessionStorage.prefer === "1");
     assert.ok(await codex.getByRole("checkbox").isChecked());
-    const prof = p.getByRole("region", { name: "Model profiles" });
-    assert.match(await prof.innerText(), /Claude Opus 5\.5\s+updated 2026-11-03 · price checked 2026-11-03[\s\S]*price not verified/);
-    await prof.getByRole("button", { name: "Check for updated profiles" }).click();
-    await prof.getByText("Updated: claude-opus-5-5").waitFor();
+    // Saving a key and changing the preference ask for a fresh model list.
+    assert.ok(await p.evaluate(() => window.catalogCalls.filter(([a, force]) => a === "refreshCatalog" && force).length >= 2));
+    const prof = p.getByRole("region", { name: "Models" });
+    const models = await prof.innerText();
+    assert.match(models, /Claude Opus 5\.5\s+\$4 in · \$20 out per million tokens · from Anthropic's pricing page, 2026-12-16 · profile updated 2026-11-03/);
+    assert.match(models, /OpenAI[\s\S]*GPT-6 Sol\s+price not verified · profile updated 2026-12-16[\s\S]*gpt-7\s*no profile\s+price not verified/i);
+    const openaiRows = prof.getByRole("list", { name: "OpenAI models" });
+    await openaiRows.getByText("no profile").waitFor();
+    // The assistant dropdown lists every model, grouped, and an unprofiled one can be chosen.
+    const pickModel = p.getByLabel("Assistant model");
+    assert.deepEqual(await pickModel.locator("optgroup").evaluateAll((g) => g.map((x) => x.label)), ["Claude", "OpenAI"]);
+    const gpt7 = pickModel.locator("option", { hasText: "gpt-7 (no profile)" });
+    assert.equal(await gpt7.isDisabled(), false, "Codex is ready");
+    await pickModel.selectOption("gpt-7");
+    await p.waitForFunction(() => window.session.assistantModel === "gpt-7");
+    await pickModel.selectOption("claude-opus-5-5");
+    await p.waitForFunction(() => window.session.assistantModel === "claude-opus-5-5");
+    await prof.getByRole("button", { name: "Check for new models and profiles" }).click();
+    await prof.getByText("Updated profiles: claude-opus-5-5. 4 models listed. Couldn't reach OpenAI API. Showing the last list from 2026-12-15.").waitFor();
     await p.getByRole("tab", { name: "About", exact: true }).click();
     await p.getByText("Version 1.2.3").waitFor();
     await p.getByRole("button", { name: "Check for updates" }).click();
@@ -480,6 +511,22 @@ try {
     await p.keyboard.press("Escape");
     await p.click(".notes-dialog button.primary");
     await p.waitForSelector(".notes-dialog", { state: "detached" });
+    // A chosen model that no provider lists any more stays selected, marked as not available.
+    await p.evaluate(() => {
+      delete sessionStorage.notes;
+      const saved = JSON.parse(sessionStorage.session);
+      sessionStorage.session = JSON.stringify({ ...saved, assistantModel: "gpt-retired" });
+      // Keep the page from saving its own session over this one as it unloads.
+      window.drskilz.persist = () => "";
+    });
+    await p.reload();
+    await p.waitForSelector(".ProseMirror");
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+    const stale = p.getByLabel("Assistant model");
+    await stale.locator("option", { hasText: "gpt-retired (not available now)" }).waitFor({ state: "attached" });
+    assert.equal(await stale.inputValue(), "gpt-retired");
+    await p.keyboard.press("Escape");
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
     console.log("Renderer passed");
   } catch (e) {
