@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   app,
   BrowserWindow,
@@ -24,6 +25,9 @@ if (!app.isPackaged && process.env.DRSKILZ_TEST_HOME)
   app.setPath("userData", process.env.DRSKILZ_TEST_HOME);
 const recovery = path.join(app.getPath("userData"), "recovery.json");
 const versionFile = path.join(app.getPath("userData"), "version.json");
+const historyDir = path.join(app.getPath("userData"), "history");
+const historyFile = (root: string) =>
+  path.join(historyDir, createHash("sha256").update(root).digest("hex").slice(0, 32) + ".json");
 const hadSession = fs.existsSync(recovery);
 let notesAsked = false;
 const themes = path.join(app.getPath("userData"), "themes");
@@ -144,7 +148,7 @@ function menus() {
       "Close Skill",
       "-",
       "New File…|CmdOrCtrl+N",
-      "Save|CmdOrCtrl+S",
+      "Commit…|CmdOrCtrl+S",
       "Discard Changes",
       "-",
       "Export HTML",
@@ -347,6 +351,22 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       if (a === "location") return p;
       return register(p);
     }
+    case "history": {
+      checkRoot(a);
+      const f = historyFile(a);
+      if (b === undefined) {
+        if (!fs.existsSync(f)) return null;
+        const data = JSON.parse(fs.readFileSync(f, "utf8"));
+        return data.root === a ? data.history : null;
+      }
+      if (b === null) {
+        fs.rmSync(f, { force: true });
+        return null;
+      }
+      fs.mkdirSync(historyDir, { recursive: true });
+      atomic(f, JSON.stringify({ root: a, history: b }));
+      return null;
+    }
     case "tree":
       checkRoot(a);
       if (roots.get(a) === "prompt") return [];
@@ -365,7 +385,7 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       const p: string = a.path;
       check(p);
       const exists = fs.existsSync(p);
-      if (exists ? read(p) !== a.base : !a.created) {
+      if (!b && (exists ? read(p) !== a.base : !a.created)) {
         const r = await dialog.showMessageBox(win, {
           type: "warning",
           message: exists

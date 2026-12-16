@@ -76,6 +76,14 @@ try {
           return { path: b.path, time: Date.now() };
         }
         if (a === "base") return "markasset://test/";
+        if (a === "history") {
+          const h = JSON.parse(sessionStorage.histories || "{}");
+          if (b === undefined || c === undefined) return h[b] ?? null;
+          if (c === null) delete h[b];
+          else h[b] = c;
+          sessionStorage.histories = JSON.stringify(h);
+          return null;
+        }
       },
     };
   });
@@ -113,8 +121,13 @@ try {
     await p.keyboard.type("# done");
     await p.locator("header .crumb b").waitFor();
     await p.locator(".node", { hasText: "parse.py" }).locator("b").waitFor();
-    assert.match(await p.locator(".side-actions .primary").innerText(), /Save 1 file/);
+    assert.match(await p.locator(".side-actions .primary").innerText(), /Commit 1 file/);
+    // Nothing reaches disk before a commit.
+    assert.doesNotMatch(await p.evaluate(() => window.disk["/skills/invoice-extractor/scripts/parse.py"]), /# done/);
     await p.keyboard.press("ControlOrMeta+s");
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.match(await p.locator(".confirm-list").innerText(), /scripts\/parse\.py\s+\+1 −1/);
+    await p.keyboard.press("Enter");
     await p.locator("header .crumb b").waitFor({ state: "detached" });
     assert.match(await p.evaluate(() => window.disk["/skills/invoice-extractor/scripts/parse.py"]), /# done/);
     // Discard restores the saved text.
@@ -140,8 +153,60 @@ try {
     await p.keyboard.press("ControlOrMeta+n");
     await p.fill(".naming", "references/notes.md");
     await p.press(".naming", "Enter");
-    await p.waitForFunction(() => "/skills/invoice-extractor/references/notes.md" in window.disk);
     await p.locator(".node", { hasText: "notes.md" }).waitFor();
+    assert.equal(await p.evaluate(() => "/skills/invoice-extractor/references/notes.md" in window.disk), false);
+    await p.click(".ProseMirror");
+    await p.keyboard.type("First note");
+    await p.waitForTimeout(100);
+    // History: checkpoint, change, compare, go back.
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    await p.waitForSelector(".view.history");
+    assert.match(await p.locator(".steps").innerText(), /created\s+references\/notes\.md/);
+    await p.fill(".cp-label", "first draft");
+    await p.click("text=Save checkpoint");
+    await p.locator(".checkpoints li", { hasText: "first draft" }).waitFor();
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.locator(".node", { hasText: "fields.md" }).click();
+    await p.waitForSelector(".ProseMirror");
+    await p.click(".ProseMirror h1");
+    await p.keyboard.press("End");
+    await p.keyboard.type(" list");
+    await p.waitForTimeout(100);
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    await p.locator(".checkpoints li", { hasText: "first draft" }).locator("input").check();
+    await p.waitForSelector(".compare");
+    assert.match(await p.locator(".compare h3").innerText(), /first draft → Now/);
+    if (process.env.HISTORY_SCREENSHOT) await p.screenshot({ path: process.env.HISTORY_SCREENSHOT });
+    assert.match(await p.locator(".compare").innerText(), /references\/fields\.md/);
+    assert.match(await p.locator(".compare .diff").first().innerText(), /\+ # Fields list/);
+    await p.locator(".checkpoints li", { hasText: "first draft" }).getByRole("button", { name: "Restore" }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector("dialog.confirm", { state: "detached" });
+    await p.waitForFunction(() =>
+      window.session.workspaces[0].docs.find((d) => d.path.endsWith("fields.md"))?.text === "# Fields\n\n- vendor\n- date\n",
+    );
+    assert.match(await p.locator(".steps li").first().innerText(), /restored first draft/);
+    // Going back to an earlier change undoes the restore.
+    await p.locator(".steps li", { hasText: "edited" }).first().getByRole("button", { name: "Go back here" }).click();
+    await p.waitForFunction(() =>
+      window.session.workspaces[0].docs.find((d) => d.path.endsWith("fields.md"))?.text.includes("Fields list"),
+    );
+    // History is stored outside the skill folder and survives a reload.
+    await p.waitForTimeout(900);
+    assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].checkpoints.length === 1));
+    // Commit writes both files and clears local history.
+    await p.click(".side-actions .primary");
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.match(await p.locator("#confirm-detail").innerText(), /Local history \(\d+ changes and 1 checkpoint\) is cleared/);
+    assert.match(await p.locator(".confirm-list").innerText(), /references\/notes\.md\s+new file/);
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/notes.md"]?.includes("First note"));
+    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/fields.md"].includes("Fields list"));
+    await p.locator(".steps", { hasText: "No changes since the last commit" }).waitFor();
+    await p.waitForTimeout(900);
+    assert.equal(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"]), undefined);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Switch to a prompt file through the switcher, then flip back.
     await p.evaluate(() => (window.pickResult = { root: "/prompts/support-reply.txt", kind: "prompt" }));
     await p.keyboard.press("ControlOrMeta+p");

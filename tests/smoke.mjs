@@ -66,6 +66,7 @@ await launch([dir], async (p, app) => {
   );
   await p.keyboard.type("Recovery");
   await p.waitForTimeout(1250);
+  assert.equal(fs.readdirSync(path.join(home, "history")).length, 1);
   assert.equal(fs.readFileSync(file, "utf8"), original);
   assert.match(
     fs.readFileSync(path.join(home, "recovery.json"), "utf8"),
@@ -98,8 +99,14 @@ await launch([], async (p, app) => {
   await p.waitForTimeout(100);
   assert.equal(await zoomLevel(), 0);
   await p.keyboard.press(mod + "+s");
+  await p.waitForSelector("dialog.confirm[open]");
+  await p.keyboard.press("Enter");
   await p.waitForTimeout(350);
   assert.match(fs.readFileSync(file, "utf8"), /Recovery/);
+  // Local history lives in app data, never in the skill folder, and commit clears it.
+  await p.waitForTimeout(900);
+  assert.equal(fs.readdirSync(path.join(home, "history")).length, 0);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["SKILL.md", "references"]);
 });
 await launch([prompt], async (p, app) => {
   await p.waitForSelector(".cm-content");
