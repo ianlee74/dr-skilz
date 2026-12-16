@@ -10,12 +10,14 @@ import {
   net,
   session,
   type MenuItemConstructorOptions as Item,
+  safeStorage,
 } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, tree } from "./files";
+import { Providers, type ProviderId } from "./providers.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
@@ -25,6 +27,11 @@ if (!app.isPackaged && process.env.DRSKILZ_TEST_HOME)
   app.setPath("userData", process.env.DRSKILZ_TEST_HOME);
 const recovery = path.join(app.getPath("userData"), "recovery.json");
 const versionFile = path.join(app.getPath("userData"), "version.json");
+const providers = new Providers(path.join(app.getPath("userData"), "providers.json"), {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (t) => safeStorage.encryptString(t),
+  decrypt: (b) => safeStorage.decryptString(b),
+});
 const historyDir = path.join(app.getPath("userData"), "history");
 const historyFile = (root: string) =>
   path.join(historyDir, createHash("sha256").update(root).digest("hex").slice(0, 32) + ".json");
@@ -351,6 +358,18 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       if (a === "location") return p;
       return register(p);
     }
+    case "providers":
+      return providers.status();
+    case "setKey":
+      providers.setKey(a as ProviderId, b);
+      return providers.status();
+    case "setOllama":
+      providers.setOllama(a);
+      return providers.status();
+    case "models":
+      return providers.models(a as ProviderId);
+    case "chat":
+      return providers.chat(a);
     case "history": {
       checkRoot(a);
       const f = historyFile(a);

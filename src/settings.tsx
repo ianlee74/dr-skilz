@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Info,
   RefreshCw,
+  KeyRound,
 } from "lucide-react";
 import type { Session, ThemeChoice } from "./model";
 
@@ -226,6 +227,120 @@ function About(_props: Props) {
   );
 }
 
+type ProviderStatus = {
+  id: string;
+  name: string;
+  kind: "api" | "local" | "subscription";
+  configured: boolean;
+  keyHint?: string;
+  url?: string;
+  gated?: string;
+  note?: string;
+};
+function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatus[]) => void }) {
+  const [value, setValue] = useState(p.url ?? "");
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async (f: () => Promise<void>) => {
+    setBusy(true);
+    setResult(null);
+    try {
+      await f();
+    } catch (e) {
+      setResult({ ok: false, text: String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, "") });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const test = () =>
+    run(async () => {
+      const models: string[] = await window.drskilz.call("models", p.id);
+      setResult({ ok: true, text: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} available.` });
+    });
+  return (
+    <section className={"provider" + (p.gated ? " gated" : "")} aria-label={p.name}>
+      <div className="provider-head">
+        <strong>{p.name}</strong>
+        <span className={"badge " + (p.gated ? "" : p.configured ? "good" : "")}>
+          {p.gated ? "Not yet available" : p.kind === "local" ? "Local" : p.configured ? "Ready" : "Not set up"}
+        </span>
+      </div>
+      {p.gated && <p className="muted">{p.gated}</p>}
+      {p.note && <p className="muted">{p.note}</p>}
+      {p.kind === "api" && (
+        <div className="row">
+          <input
+            type="password"
+            autoComplete="off"
+            aria-label={p.name + " key"}
+            placeholder={p.keyHint ? "Saved key " + p.keyHint : "Paste an API key"}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+          <button
+            disabled={!value.trim() || busy}
+            onClick={() =>
+              run(async () => {
+                set(await window.drskilz.call("setKey", p.id, value));
+                setValue("");
+                setResult({ ok: true, text: "Key saved in your system's secure storage." });
+              })
+            }
+          >
+            Save key
+          </button>
+          {p.keyHint && (
+            <button disabled={busy} onClick={() => run(async () => set(await window.drskilz.call("setKey", p.id, null)))}>
+              Remove
+            </button>
+          )}
+        </div>
+      )}
+      {p.kind === "local" && (
+        <div className="row">
+          <input aria-label="Ollama address" value={value} onChange={(e) => setValue(e.target.value)} />
+          <button
+            disabled={busy || value === p.url}
+            onClick={() => run(async () => set(await window.drskilz.call("setOllama", value)))}
+          >
+            Save
+          </button>
+        </div>
+      )}
+      {!p.gated && (
+        <div className="row">
+          <button disabled={busy || (!p.configured && p.kind === "api")} onClick={test}>
+            {busy ? "Checking…" : "Test connection"}
+          </button>
+          {result && (
+            <span role="status" className={result.ok ? "good" : "bad"}>
+              {result.text}
+            </span>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+function ProvidersPanel(_props: Props) {
+  const [list, set] = useState<ProviderStatus[] | null>(null);
+  useEffect(() => {
+    window.drskilz.call("providers").then(set, () => set([]));
+  }, []);
+  if (!list) return <p className="muted">Loading…</p>;
+  return (
+    <>
+      <p className="muted">
+        Dr Skilz uses these to run your skills, review them and power the assistant. Keys are kept in your system's secure
+        storage and never written to your skill folders.
+      </p>
+      {list.map((p) => (
+        <ProviderCard key={p.id + (p.keyHint ?? "") + (p.url ?? "")} p={p} set={set} />
+      ))}
+    </>
+  );
+}
+
 const sections = [
   { id: "appearance", label: "Appearance", icon: Palette, panel: Appearance },
   {
@@ -240,6 +355,7 @@ const sections = [
     icon: AppWindow,
     panel: DefaultEditor,
   },
+  { id: "providers", label: "AI providers", icon: KeyRound, panel: ProvidersPanel },
   { id: "feedback", label: "Feedback", icon: MessagesSquare, panel: Feedback },
   { id: "about", label: "About", icon: Info, panel: About },
 ];
