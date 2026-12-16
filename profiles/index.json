@@ -1,38 +1,42 @@
 [
   {
     "id": "claude-fable-5-2",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "claude-haiku-5-5",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "claude-opus-5-5",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "claude-sonnet-5-5",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "gpt-5",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "gpt-6-sol",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "gpt-6.2-sol",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "gpt-6.3-astra",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
   },
   {
     "id": "llama3.2",
-    "updated": "2026-12-16"
+    "updated": "2026-12-16T12:00Z"
+  },
+  {
+    "id": "qwen3",
+    "updated": "2026-12-16T12:00Z"
   }
 ]

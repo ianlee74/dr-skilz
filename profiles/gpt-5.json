@@ -18,9 +18,9 @@
     "output": 10,
     "cacheRead": 0.125,
     "verified": "2026-12-16",
-    "note": "OpenAI lists GPT-5 as shut down and recommends GPT-6.3 Astra for new projects."
+    "note": "OpenAI shut GPT-5 down in its API on 11 December 2026; its listed replacement is GPT-6.2 Sol."
   },
   "thinking": "Reasoning model. Effort defaults to medium.",
   "source": "OpenAI model and pricing pages (developers.openai.com/api/docs)",
-  "updated": "2026-12-16"
+  "updated": "2026-12-16T12:00Z"
 }

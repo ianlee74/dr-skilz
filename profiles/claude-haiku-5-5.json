@@ -23,5 +23,5 @@
   ],
   "tokenizer": "Claude (Opus 4.7 and later)",
   "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
-  "updated": "2026-12-16"
+  "updated": "2026-12-16T12:00Z"
 }

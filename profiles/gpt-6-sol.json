@@ -24,5 +24,5 @@
   },
   "thinking": "Reasoning model. Effort defaults to medium; none turns reasoning off.",
   "source": "OpenAI model and pricing pages (developers.openai.com/api/docs)",
-  "updated": "2026-12-16"
+  "updated": "2026-12-16T12:00Z"
 }
