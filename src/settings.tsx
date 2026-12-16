@@ -12,6 +12,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import type { Session, ThemeChoice } from "./model";
+import { priceLabel, priceSourceLabel, type Profile } from "./profiles";
 
 type Props = {
   session: Session;
@@ -346,75 +347,182 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
     </section>
   );
 }
-type ProfileRow = { id: string; name: string; updated: string; pricing: { input: number | null; verified: string | null } };
-function ProfilesSection() {
-  const [rows, setRows] = useState<ProfileRow[]>([]);
-  const [status, setStatus] = useState("");
+type CatalogData = { models: Profile[]; problems: string[]; stale: string | null };
+/** Sent on `window` with the new catalog rows after Settings refreshes the catalog. */
+export const CATALOG_EVENT = "drskilz-catalog";
+const GROUPS = [
+  { provider: "anthropic", label: "Claude" },
+  { provider: "openai", label: "OpenAI" },
+  { provider: "ollama", label: "Ollama" },
+] as const;
+const apiOf = (p: string) => (p === "claude-code" ? "anthropic" : p === "codex" ? "openai" : p);
+/** A provider's rows: profiled models first (by name, as the profiles are ordered), then the others in catalog order. */
+function grouped(rows: Profile[]) {
+  return GROUPS.map((g) => {
+    const mine = rows.filter((r) => apiOf(r.provider) === g.provider);
+    const profiled = mine.filter((r) => r.profiled !== false).sort((a, b) => a.name.localeCompare(b.name));
+    return { ...g, rows: [...profiled, ...mine.filter((r) => r.profiled === false)] };
+  }).filter((g) => g.rows.length);
+}
+const errorText = (e: unknown) => String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, "");
+const problemText = (c: CatalogData) =>
+  c.problems?.length ? `Couldn't reach ${c.problems.join(", ")}.` + (c.stale ? ` Showing the last list from ${c.stale}.` : "") : "";
+function ModelsSection({
+  rows,
+  checking,
+  status,
+  noProvider,
+  refresh,
+}: {
+  rows: Profile[];
+  checking: boolean;
+  status: string;
+  noProvider: boolean;
+  refresh: (force: boolean) => Promise<CatalogData | null>;
+}) {
   const [busy, setBusy] = useState(false);
-  const load = () => window.drskilz.call("profiles").then((r: { profiles: ProfileRow[] }) => setRows(r.profiles), () => {});
-  useEffect(() => {
-    void load();
-  }, []);
+  const [result, setResult] = useState("");
   return (
-    <section className="provider" aria-label="Model profiles">
+    <section className="provider" aria-label="Models">
       <div className="provider-head">
-        <strong>Model profiles</strong>
+        <strong>Models</strong>
       </div>
       <p className="muted">
-        What Dr Skilz knows about each model: prices, limits and how to write for it. Profiles update from the Dr Skilz
-        project without a new release.
+        Every model your providers offer. Models with a profile come with prices, limits and writing guidance that update
+        from the Dr Skilz project. Other models are listed so you can use them; their price shows once a profile or the
+        vendor's price page has it.
       </p>
-      <ul className="profile-list">
-        {rows.map((r) => (
-          <li key={r.id}>
-            <span>{r.name}</span>
-            <small className="muted">
-              updated {r.updated} · {r.pricing.verified ? "price checked " + r.pricing.verified : "price not verified"}
-            </small>
-          </li>
-        ))}
-      </ul>
+      {noProvider && <p className="muted">Set up a provider above to see all its models.</p>}
+      {grouped(rows).map((g) => (
+        <div key={g.provider}>
+          <h4 className="model-group">{g.label}</h4>
+          <ul className="profile-list models" aria-label={g.label + " models"}>
+            {g.rows.map((r) => {
+              const unprofiled = r.profiled === false;
+              const source = priceSourceLabel(r);
+              return (
+                <li key={r.provider + "/" + r.id}>
+                  <span>
+                    {unprofiled ? r.id : r.name}
+                    {unprofiled && <span className="badge muted">no profile</span>}
+                  </span>
+                  <small className="muted">
+                    {priceLabel(r)}
+                    {source && " · " + source}
+                    {!unprofiled && r.updated && " · profile updated " + r.updated}
+                  </small>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+      {checking && !busy && (
+        <p className="muted" role="status">
+          Checking providers for new models…
+        </p>
+      )}
+      {!checking && status && !result && (
+        <p className="muted" role="status">
+          {status}
+        </p>
+      )}
       <div className="row">
         <button
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            setStatus("");
+            setResult("");
+            let text = "";
             try {
               const r = await window.drskilz.call("refreshProfiles", true);
-              setStatus(r.updated.length ? "Updated: " + r.updated.join(", ") : "All profiles are up to date.");
-              await load();
+              text = r?.updated?.length ? "Updated profiles: " + r.updated.join(", ") + "." : "All profiles are up to date.";
             } catch (e) {
-              setStatus("Couldn't check for updates: " + String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, ""));
-            } finally {
-              setBusy(false);
+              text = "Couldn't check for updates: " + errorText(e);
             }
+            const c = await refresh(true);
+            if (c && !text.startsWith("Couldn't")) text += ` ${c.models.length} models listed.`;
+            if (c && problemText(c)) text += " " + problemText(c);
+            setResult(text);
+            setBusy(false);
           }}
         >
-          {busy ? "Checking…" : "Check for updated profiles"}
+          {busy ? "Checking…" : "Check for new models and profiles"}
         </button>
-        {status && <span role="status">{status}</span>}
+        {result && <span role="status">{result}</span>}
       </div>
     </section>
   );
 }
 function ProvidersPanel({ session, update }: Props) {
   const [list, set] = useState<ProviderStatus[] | null>(null);
-  const [models, setModels] = useState<{ id: string; name: string; provider: string }[]>([]);
+  const [models, setModels] = useState<Profile[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [status, setStatus] = useState("");
+  const alive = useRef(true);
+  const refresh = async (force: boolean): Promise<CatalogData | null> => {
+    setChecking(true);
+    try {
+      const c: CatalogData | undefined = await window.drskilz.call("refreshCatalog", force);
+      if (!c?.models) return null;
+      // The rest of the app looks models up in the same catalog.
+      window.dispatchEvent(new CustomEvent(CATALOG_EVENT, { detail: c.models }));
+      if (!alive.current) return null;
+      setModels(c.models);
+      setLoaded(true);
+      setStatus(problemText(c));
+      return c;
+    } catch (e) {
+      if (alive.current) setStatus("Couldn't check for new models: " + errorText(e));
+      return null;
+    } finally {
+      if (alive.current) setChecking(false);
+    }
+  };
   useEffect(() => {
+    alive.current = true;
     window.drskilz.call("providers").then(set, () => set([]));
-    window.drskilz.call("profiles").then((r: { profiles: typeof models }) => setModels(r.profiles), () => {});
+    (async () => {
+      // The profiles for the first instant, the cached catalog next, then a background refresh.
+      const p = await window.drskilz.call("profiles").catch(() => null);
+      if (alive.current && p?.profiles) setModels(p.profiles);
+      const c: CatalogData | undefined = await window.drskilz.call("catalog").catch(() => undefined);
+      if (alive.current && c?.models) {
+        setModels(c.models);
+        setLoaded(true);
+        setStatus(problemText(c));
+      }
+      await refresh(false);
+    })();
+    return () => {
+      alive.current = false;
+    };
   }, []);
+  // A new key, preference or Ollama address can change what's listed.
+  const setList = (l: ProviderStatus[]) => {
+    set(l);
+    void refresh(true);
+  };
   if (!list) return <p className="muted">Loading…</p>;
+  const ready = (m: Profile) => list.some((p) => (p.id === m.provider || p.serves === m.provider) && p.configured && !p.gated);
+  const current = session.assistantModel;
+  const missing = !!current && !models.some((m) => m.id === current);
+  const noProvider = !list.some((p) => p.kind !== "local" && p.configured && !p.gated);
   return (
     <>
       <label className="field">
         <span>Assistant model</span>
-        <select value={session.assistantModel} onChange={(e) => update({ assistantModel: e.target.value })}>
-          {models.map((m) => (
-            <option key={m.id} value={m.id} disabled={!list.some((p) => (p.id === m.provider || p.serves === m.provider) && p.configured && !p.gated)}>
-              {m.name}
-            </option>
+        <select value={current} onChange={(e) => update({ assistantModel: e.target.value })}>
+          {missing && <option value={current}>{loaded ? current + " (not available now)" : current}</option>}
+          {grouped(models).map((g) => (
+            <optgroup key={g.provider} label={g.label}>
+              {g.rows.map((m) => (
+                <option key={m.provider + "/" + m.id} value={m.id} disabled={!ready(m)}>
+                  {m.profiled === false ? m.name + " (no profile)" : m.name}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </label>
@@ -423,9 +531,9 @@ function ProvidersPanel({ session, update }: Props) {
         storage and never written to your skill folders.
       </p>
       {list.map((p) => (
-        <ProviderCard key={p.id + (p.keyHint ?? "") + (p.url ?? "")} p={p} set={set} />
+        <ProviderCard key={p.id + (p.keyHint ?? "") + (p.url ?? "")} p={p} set={setList} />
       ))}
-      <ProfilesSection />
+      <ModelsSection rows={models} checking={checking} status={status} noProvider={noProvider} refresh={refresh} />
     </>
   );
 }

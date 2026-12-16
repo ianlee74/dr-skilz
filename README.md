@@ -19,6 +19,8 @@ Dr Skilz is a fork of [Markus](https://github.com/ianlee74/markus), a frameless 
 
 Each model Dr Skilz knows about has a profile in [profiles/](profiles/): prices, limits, effort levels and prompting guidance. Installed copies download newer profiles from `main` once a day (or from Settings → AI providers), so profile updates don't need a release.
 
+Settings → AI providers also lists every chat model your connected providers offer, including new ones without a profile yet. Those can be used as the assistant model; they have no writing guidance and show "price not verified" until a profile adds a price. Claude prices are read from Anthropic's pricing page when Dr Skilz can reach it, and the last prices read are kept when it can't. GPT prices come from the profiles.
+
 The [knowledge-refresh skill](.claude/skills/knowledge-refresh/SKILL.md) checks each model against its vendor's documentation, updates the profiles and opens a pull request. Run it on a schedule, for example as a weekly cloud scheduled task. After editing profiles by hand, run `node scripts/profiles-index.mjs`.
 
 ## Development

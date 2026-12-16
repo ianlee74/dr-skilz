@@ -108,7 +108,7 @@ export async function runCase(providers: Providers, r: CaseRequest): Promise<Cha
     const system = Object.values(r.files)[0] ?? "";
     return providers.chat({ provider: r.provider, model: r.model, effort, system, messages: [{ role: "user", content: r.input }] });
   }
-  const via = providers.route(r.provider);
+  const via = providers.route(r.provider, r.model);
   const messages = [{ role: "user" as const, content: r.input }];
   if (via === "claude-code" || via === "codex") {
     // The subscription tools read the skill's files themselves, in a temporary copy.

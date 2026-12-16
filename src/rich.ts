@@ -15,7 +15,7 @@ import { Plugin } from "@milkdown/kit/prose/state";
 import { splitFrontmatter } from "./model";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import remarkMath from "remark-math";
-import type { Controller, Options } from "./editor";
+import { typingElsewhere, type Controller, type Options } from "./editor";
 import { previews } from "./visuals";
 const math = $remark("mathPlugin", () => remarkMath);
 // Splits a leading YAML block off before parsing and emits a `yaml` mdast node.
@@ -205,7 +205,8 @@ export async function mount(
     .create();
   const view = editor.ctx.get(editorViewCtx);
   clean = last = editor.ctx.get(serializerCtx)(view.state.doc);
-  view.focus();
+  // The editor loads asynchronously; by now the user may be typing elsewhere.
+  if (!typingElsewhere()) view.focus();
   let index = 0;
   return {
     focus: () => view.focus(),

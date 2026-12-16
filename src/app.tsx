@@ -59,7 +59,7 @@ import {
   type Entry,
   type Tree,
 } from "./model";
-import { tasks, type Controller } from "./editor";
+import { tasks, typingElsewhere, type Controller } from "./editor";
 import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
@@ -95,7 +95,7 @@ import {
   type Context,
   type Suggestion,
 } from "./assistant";
-import { SettingsPage } from "./settings";
+import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
 declare global {
   interface Window {
@@ -163,8 +163,17 @@ let picked: string[] = [],
   cpLabel = "";
 type ChatEntry = { role: "user" | "assistant"; content: string; meta?: string; error?: boolean };
 type Card = Suggestion & { state?: "applied" | "rejected" | "missing"; docId: string };
-let profiles: Profile[] = [],
+// `catalog` is every model the providers offer, merged with the profiles; `profiles` is the
+// profiled rows of it (with the catalog's merged prices), for the pickers and cost tables.
+let catalog: Profile[] = [],
+  profiles: Profile[] = [],
   ready_providers: string[] = [];
+function takeModels(rows: Profile[] | undefined) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  catalog = rows;
+  // In profile order (provider, then name), whatever order the providers listed them in.
+  profiles = rows.filter((m) => m.profiled !== false).sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
+}
 const chats = new Map<string, ChatEntry[]>();
 const cards = new Map<string, Card[]>();
 let asking = false,
@@ -194,7 +203,13 @@ let typicalIn = 500,
   counting = false;
 let reviewing = false,
   reviewError = "";
-const profileOf = (id?: string) => profiles.find((p) => p.id === id);
+const MODEL_ORDER = ["anthropic", "openai", "ollama"];
+const apiOf = (p: string) => (p === "claude-code" ? "anthropic" : p === "codex" ? "openai" : p);
+/** A model by id: a profiled row first, then by provider (anthropic, openai, ollama). */
+const profileOf = (id?: string) => {
+  const hits = catalog.filter((p) => p.id === id);
+  return hits.find((p) => p.profiled !== false) ?? hits.sort((a, b) => MODEL_ORDER.indexOf(apiOf(a.provider)) - MODEL_ORDER.indexOf(apiOf(b.provider)))[0];
+};
 let update = false,
   installing = false;
 let timer: number,
@@ -586,7 +601,8 @@ function backToEditor() {
   void loadProviders();
   draw();
   requestAnimationFrame(() => {
-    if (settings) return;
+    // Leave focus alone if the user already moved on to another field, such as the assistant's.
+    if (settings || (typingElsewhere() && !document.activeElement?.closest(".settings"))) return;
     const find = document.getElementById("find");
     if (find) find.focus();
     else ctl?.focus();
@@ -1687,9 +1703,11 @@ function Assistant({ w }: { w?: Workspace }) {
           </label>
         )}
       </div>
-      {noProvider && (
+      {(noProvider || (!model && s.assistantModel)) && (
         <div className="assistant-note">
-          The assistant runs on {model.name}. Add a key for it to start.
+          {model
+            ? `The assistant runs on ${model.name}. Add a key for it to start.`
+            : `The assistant's model, ${s.assistantModel}, isn't available now. Pick another one or set up its provider.`}
           {!settings && <button onClick={() => void command("Settings…")}>Open settings</button>}
         </div>
       )}
@@ -3003,10 +3021,28 @@ async function start() {
   if (typeof s.assistantWidth !== "number" || !Number.isFinite(s.assistantWidth)) s.assistantWidth = ASSISTANT_DEFAULT;
   themes = data.themes ?? [];
   const loaded = await call("profiles").catch(() => null);
-  profiles = loaded?.profiles ?? [];
+  catalog = profiles = loaded?.profiles ?? [];
+  takeModels((await call("catalog").catch(() => null))?.models);
+  const refreshModels = (force: boolean) =>
+    call("refreshCatalog", force)
+      .then((c: { models: Profile[] } | null) => {
+        takeModels(c?.models);
+        draw();
+      })
+      .catch(() => {});
+  window.addEventListener(CATALOG_EVENT, (e) => {
+    takeModels((e as CustomEvent<Profile[]>).detail);
+    draw();
+  });
+  void refreshModels(false);
   void call("refreshProfiles", false)
     .then(async (r: { updated: string[] } | null) => {
-      if (r?.updated.length) profiles = (await call("profiles")).profiles;
+      if (r?.updated.length) {
+        // New profiles change the catalog's rows: rebuild it from the cache, with no network read.
+        const fresh = await call("profiles").catch(() => null);
+        if (fresh?.profiles) catalog = profiles = fresh.profiles;
+        takeModels((await call("catalog").catch(() => null))?.models);
+      }
       draw();
     })
     .catch(() => {});

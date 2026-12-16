@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { claudeCode, codex, codexUsage, transcript, subscriptionEnv } from "../desktop/cli.ts";
+import { claudeCode, codex, codexUsage, transcript, subscriptionEnv, codexModels, codexModelList } from "../desktop/cli.ts";
 import { Providers } from "../desktop/providers.ts";
 
 const vault = { available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() };
@@ -103,4 +103,18 @@ test("requests go to a subscription when there's no key or it's preferred", asyn
   installed = false;
   assert.equal(p.route("anthropic"), "anthropic");
   assert.equal(p.status().find((x) => x.id === "codex").configured, false);
+});
+test("Codex's model cache: hidden models are skipped and the rest sorted by priority", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-codexhome-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, ".codex"));
+  const write = (j) => fs.writeFileSync(path.join(home, ".codex", "models_cache.json"), typeof j === "string" ? j : JSON.stringify(j));
+  write({ models: [{ slug: "gpt-6-sol", priority: 2, display_name: "GPT-6-Sol" }, { slug: "gpt-6-luna", priority: 1 }, { slug: "secret", visibility: "hide", priority: 0 }] });
+  assert.deepEqual(codexModels(home), ["gpt-6-luna", "gpt-6-sol"]);
+  assert.deepEqual(codexModelList(home)[1], { id: "gpt-6-sol", name: "GPT-6-Sol" });
+  // An older file without these fields keeps its order and contents.
+  write([{ slug: "b" }, { id: "a" }, { slug: "c" }]);
+  assert.deepEqual(codexModels(home), ["b", "a", "c"]);
+  write("not json{");
+  assert.deepEqual(codexModels(home), []);
 });
