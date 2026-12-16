@@ -7,7 +7,8 @@ export type Doc = {
   time: number;
   raw: boolean;
   conflict?: boolean;
-  notes?: string;
+  /** Created in Dr Skilz; not on disk until saved. */
+  created?: boolean;
 };
 export type Row = {
   path: string;
@@ -17,18 +18,18 @@ export type Row = {
   hits: number;
 };
 export type Session = {
-  docs: Doc[];
-  active: string;
-  root: string;
+  workspaces: Workspace[];
+  current: string;
+  previous: string;
   theme: string;
   custom: string;
   hidden: boolean;
+  assistant: boolean;
   full: boolean;
   spell: boolean;
   autosave: boolean;
   wrap: boolean;
   lines: boolean;
-  hide: string[];
   zoom: number;
 };
 export const ZOOM_MIN = -3,
@@ -38,18 +39,18 @@ export function clampZoom(z: unknown): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
 }
 export const empty: Session = {
-  docs: [],
-  active: "",
-  root: "",
+  workspaces: [],
+  current: "",
+  previous: "",
   theme: "Midnight",
   custom: "",
   hidden: false,
+  assistant: true,
   full: false,
   spell: true,
   autosave: true,
   wrap: true,
   lines: true,
-  hide: [],
   zoom: 0,
 };
 export const nameOf = (p: string) => p.split(/[\\/]/).pop() || "Untitled";
@@ -121,3 +122,112 @@ export type ThemeChoice = {
   url: string;
   packageId: string;
 };
+export type Kind = "skill" | "prompt" | "folder";
+export type View = "edit" | "review" | "tests" | "cost" | "history";
+export type Metrics = {
+  pass?: number;
+  cost?: number;
+  time?: number;
+  tokens?: number;
+  setup?: string;
+};
+export type Workspace = {
+  id: string;
+  root: string;
+  kind: Kind;
+  name: string;
+  docs: Doc[];
+  active: string;
+  view: View;
+  opened: number;
+  metrics?: Metrics;
+};
+export type Entry = { rel: string; dir: boolean; size: number };
+export type Tree = { name: string; rel: string; dir: boolean; children: Tree[] };
+export const MAX_RECENT = 12;
+export const markdownFile = (p: string) =>
+  /\.(md|markdown|mdown|mkd|mdx)$/i.test(p);
+export const sepOf = (root: string) => (root.includes("\\") ? "\\" : "/");
+export function join(root: string, rel: string) {
+  const sep = sepOf(root);
+  return root.replace(/[\\/]+$/, "") + sep + rel.split(/[\\/]/).join(sep);
+}
+export function relative(root: string, p: string) {
+  const r = root.replace(/[\\/]+$/, "");
+  return p.startsWith(r) ? p.slice(r.length).replace(/^[\\/]/, "").replaceAll("\\", "/") : p;
+}
+/** True when p is root itself or a path inside the root folder. */
+export function inside(root: string, p: string) {
+  if (!root || !p || p.split(/[\\/]/).includes("..")) return false;
+  const norm = (x: string) => x.replaceAll("\\", "/").replace(/\/+$/, "");
+  const r = norm(root),
+    q = norm(p);
+  const fold = /^[a-z]:/i.test(r) ? (x: string) => x.toLowerCase() : (x: string) => x;
+  return fold(q) === fold(r) || fold(q).startsWith(fold(r) + "/");
+}
+export function workspaceName(root: string, kind: Kind) {
+  const base = nameOf(root);
+  return kind === "prompt" ? base : base || root;
+}
+/** Builds a nested tree from flat entries, folders first, then names. */
+export function buildTree(entries: Entry[]): Tree[] {
+  const top: Tree[] = [];
+  const dirs = new Map<string, Tree>();
+  const sorted = [...entries].sort((a, b) => a.rel.localeCompare(b.rel));
+  for (const e of sorted) {
+    const parts = e.rel.split("/");
+    let level = top,
+      rel = "";
+    for (let i = 0; i < parts.length; i++) {
+      rel = rel ? rel + "/" + parts[i] : parts[i];
+      const last = i === parts.length - 1;
+      if (last && !e.dir) {
+        level.push({ name: parts[i], rel, dir: false, children: [] });
+        break;
+      }
+      let d = dirs.get(rel);
+      if (!d) {
+        d = { name: parts[i], rel, dir: true, children: [] };
+        dirs.set(rel, d);
+        level.push(d);
+      }
+      level = d.children;
+    }
+  }
+  const order = (list: Tree[]) => {
+    list.sort((a, b) =>
+      a.dir !== b.dir
+        ? a.dir
+          ? -1
+          : 1
+        : a.name === "SKILL.md"
+          ? -1
+          : b.name === "SKILL.md"
+            ? 1
+            : a.name.localeCompare(b.name),
+    );
+    list.forEach((t) => order(t.children));
+    return list;
+  };
+  return order(top);
+}
+/** Puts a workspace at the front of the recent list and trims the list. */
+export function touch(list: Workspace[], w: Workspace, now = Date.now()) {
+  w.opened = now;
+  const rest = list.filter((x) => x.id !== w.id && x.root !== w.root);
+  const keep = [w, ...rest.sort((a, b) => b.opened - a.opened)];
+  // Never drop a workspace that still has unsaved work.
+  return keep.filter((x, i) => i < MAX_RECENT || x.docs.some(dirty));
+}
+export function newWorkspace(root: string, kind: Kind): Workspace {
+  return {
+    id: crypto.randomUUID(),
+    root,
+    kind,
+    name: workspaceName(root, kind),
+    docs: [],
+    active: "",
+    view: "edit",
+    opened: Date.now(),
+  };
+}

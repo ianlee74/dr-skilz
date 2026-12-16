@@ -14,11 +14,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import { atomic, restore, snapshot, read, scan } from "./files";
+import { atomic, restore, snapshot, read, tree } from "./files";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
-import { empty, extensions, clampZoom, type Session } from "../src/model";
+import { empty, clampZoom, inside, type Kind, type Session } from "../src/model";
 const mac = process.platform === "darwin";
 if (!app.isPackaged && process.env.DRSKILZ_TEST_HOME)
   app.setPath("userData", process.env.DRSKILZ_TEST_HOME);
@@ -27,9 +27,12 @@ const versionFile = path.join(app.getPath("userData"), "version.json");
 const hadSession = fs.existsSync(recovery);
 let notesAsked = false;
 const themes = path.join(app.getPath("userData"), "themes");
-const allowed = new Set<string>(),
-  roots = new Set<string>();
-const filters = [{ name: "Markdown and text", extensions }];
+/** Workspace roots this window may read and write inside. */
+const roots = new Map<string, Kind>();
+const promptFilters = [
+  { name: "Prompts and text", extensions: ["md", "markdown", "txt", "prompt", "mdx", "yaml", "yml", "json", "xml"] },
+  { name: "All files", extensions: ["*"] },
+];
 let win: BrowserWindow,
   menu: Menu,
   started = false,
@@ -38,21 +41,33 @@ let win: BrowserWindow,
 let pending: string[] = [];
 const send = (cmd: string, args?: string[]) =>
   win.webContents.send("command", cmd, args);
+function kindOf(p: string): Kind {
+  if (!fs.statSync(p).isDirectory()) return "prompt";
+  return fs.existsSync(path.join(p, "SKILL.md")) ? "skill" : "folder";
+}
+function register(p: string) {
+  const kind = kindOf(p);
+  roots.set(p, kind);
+  return { root: p, kind };
+}
 function receive(paths: string[]) {
   for (const p of paths) {
-    if (!path.isAbsolute(p) || !fs.existsSync(p)) continue;
-    if (fs.statSync(p).isDirectory()) {
-      if (p === app.getAppPath()) continue;
-      roots.add(p);
-    } else if (extensions.includes(path.extname(p).slice(1).toLowerCase()))
-      allowed.add(p);
-    else continue;
-    if (started) send(roots.has(p) ? "folder" : "files", [p]);
+    if (!path.isAbsolute(p) || !fs.existsSync(p) || p === app.getAppPath())
+      continue;
+    register(p);
+    if (started) send("workspace", [p]);
     else pending.push(p);
   }
 }
 function check(p: string) {
-  if (!allowed.has(p)) throw Error("Open this file first.");
+  if (typeof p !== "string" || !path.isAbsolute(p))
+    throw Error("Open this file first.");
+  for (const [root, kind] of roots)
+    if (kind === "prompt" ? root === p : inside(root, path.resolve(p))) return;
+  throw Error("Open this file first.");
+}
+function checkRoot(p: string) {
+  if (!roots.has(p)) throw Error("Open this skill first.");
 }
 const assetRoots = new Map<string, string>();
 protocol.registerSchemesAsPrivileged([
@@ -83,6 +98,30 @@ function assetBase(p: string) {
   assetRoots.set(id, dir);
   return "markasset://" + id + "/";
 }
+/** Reads a CSS theme and inlines its local fonts and images as data URLs. */
+function inlineCss(p: string) {
+  const dir = fs.realpathSync(path.dirname(p));
+  const mime: Record<string, string> = {
+    woff: "font/woff",
+    woff2: "font/woff2",
+    otf: "font/otf",
+    ttf: "font/ttf",
+    png: "image/png",
+    jpg: "image/jpeg",
+    svg: "image/svg+xml",
+  };
+  return read(p).replace(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g, (original, u) => {
+    if (/^(?:[a-z]+:|\/|#)/i.test(u)) return original;
+    const file = path.resolve(dir, u);
+    if (!fs.existsSync(file)) return original;
+    const rel = path.relative(dir, fs.realpathSync(file));
+    if (path.isAbsolute(rel) || rel.startsWith("..")) return original;
+    const type = mime[path.extname(file).slice(1).toLowerCase()];
+    return type
+      ? 'url("data:' + type + ";base64," + fs.readFileSync(file).toString("base64") + '")'
+      : original;
+  });
+}
 function menus() {
   function group(label: string, items: string[]): Item {
     return {
@@ -97,20 +136,20 @@ function menus() {
   }
   const items: Item[] = [
     group("File", [
-      "New|CmdOrCtrl+N",
-      "Open File…|CmdOrCtrl+O",
-      "Open Folder…|CmdOrCtrl+Shift+O",
-      "Close Folder",
-      "Show Hidden Files",
+      "New Skill…",
+      "Open Skill Folder…|CmdOrCtrl+Shift+O",
+      "Open Prompt File…|CmdOrCtrl+O",
+      "Switch Skill…|CmdOrCtrl+P",
+      "Previous Skill",
+      "Close Skill",
       "-",
+      "New File…|CmdOrCtrl+N",
       "Save|CmdOrCtrl+S",
-      "Save As…|CmdOrCtrl+Shift+S",
       "Discard Changes",
-      "Close Document|CmdOrCtrl+W",
       "-",
       "Export HTML",
       "Export PDF",
-      "Print|CmdOrCtrl+P",
+      "Print",
       "Quit|CmdOrCtrl+Q",
     ]),
     {
@@ -133,6 +172,7 @@ function menus() {
     group("View", [
       "Toggle Markdown|CmdOrCtrl+/",
       "Sidebar|CmdOrCtrl+Shift+B",
+      "Assistant|CmdOrCtrl+Shift+A",
       "Full Screen|F11",
       "Word Wrap",
       "Line Numbers",
@@ -201,8 +241,10 @@ async function updates(
 ipcMain.on("snapshot", (ev, s: Session) => {
   try {
     if (ev.sender !== win.webContents) throw Error("Invalid window");
-    for (const d of s.docs) if (d.path) check(d.path);
-    if (s.root && !roots.has(s.root)) throw Error("Unknown folder");
+    for (const w of s.workspaces) {
+      checkRoot(w.root);
+      for (const d of w.docs) if (d.path) check(d.path);
+    }
     snapshot(recovery, s);
     ev.returnValue = "";
   } catch (e) {
@@ -215,14 +257,18 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
     case "start": {
       let s = empty;
       if (fs.existsSync(recovery)) s = restore(recovery);
-      for (const d of s.docs) if (d.path) allowed.add(d.path);
-      if (s.root) roots.add(s.root);
+      // Forget workspaces whose folder or file is gone, unless they hold unsaved work.
+      s.workspaces = (s.workspaces ?? []).filter(
+        (w) => fs.existsSync(w.root) || w.docs.some((d) => d.text !== d.base),
+      );
+      for (const w of s.workspaces)
+        if (fs.existsSync(w.root)) w.kind = register(w.root).kind;
+        else roots.set(w.root, w.kind);
       started = true;
       return {
         s,
         themes: await listThemes(themes),
-        files: pending.filter((p) => allowed.has(p)),
-        folder: pending.find((p) => roots.has(p)),
+        open: pending.map((p) => ({ root: p, kind: roots.get(p) })),
         update: updateReady,
       };
     }
@@ -281,56 +327,34 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return { packageId, themes: await listThemes(themes) };
     }
     case "pick": {
-      const folder = a === "folder",
-        css = a === "css";
-      const r = await dialog.showOpenDialog(win, {
-        properties: folder
-          ? ["openDirectory"]
-          : css
-            ? ["openFile"]
-            : ["openFile", "multiSelections"],
-        filters: css ? [{ name: "CSS theme", extensions: ["css"] }] : filters,
-      });
-      if (css) {
+      if (a === "css") {
+        const r = await dialog.showOpenDialog(win, {
+          properties: ["openFile"],
+          filters: [{ name: "CSS theme", extensions: ["css"] }],
+        });
         const p = r.filePaths[0];
         if (!p) return "";
-        return read(p).replace(
-          /url\(\s*['"]?([^'")]+)['"]?\s*\)/g,
-          (original, u) => {
-            if (/^(?:[a-z]+:|\/|#)/i.test(u)) return original;
-            const dir = fs.realpathSync(path.dirname(p));
-            const file = path.resolve(dir, u);
-            if (!fs.existsSync(file)) return original;
-            const rel = path.relative(dir, fs.realpathSync(file));
-            if (path.isAbsolute(rel) || rel.startsWith("..")) return original;
-            const mime: Record<string, string> = {
-              woff: "font/woff",
-              woff2: "font/woff2",
-              otf: "font/otf",
-              ttf: "font/ttf",
-              png: "image/png",
-              jpg: "image/jpeg",
-              svg: "image/svg+xml",
-            };
-            const type = mime[path.extname(file).slice(1).toLowerCase()];
-            return type
-              ? 'url("data:' +
-                  type +
-                  ";base64," +
-                  fs.readFileSync(file).toString("base64") +
-                  '")'
-              : original;
-          },
-        );
+        return inlineCss(p);
       }
-      r.filePaths.forEach((p) => (folder ? roots : allowed).add(p));
-      return r.filePaths;
+      const folder = a === "skill" || a === "location";
+      const r = await dialog.showOpenDialog(win, {
+        title: a === "location" ? "Choose where to create the skill" : undefined,
+        properties: folder ? ["openDirectory", "createDirectory"] : ["openFile"],
+        filters: folder ? undefined : promptFilters,
+      });
+      const p = r.filePaths[0];
+      if (!p) return null;
+      if (a === "location") return p;
+      return register(p);
     }
-    case "scan": {
-      if (!roots.has(a)) throw Error("Unknown folder");
-      const id = ++serial;
-      return scan(a, b, new Map(c), allowed, () => id !== serial);
-    }
+    case "tree":
+      checkRoot(a);
+      if (roots.get(a) === "prompt") return [];
+      return tree(a);
+    case "kind":
+      checkRoot(a);
+      if (fs.existsSync(a)) roots.set(a, kindOf(a));
+      return roots.get(a);
     case "read":
       check(a);
       return { text: read(a), time: fs.statSync(a).mtimeMs };
@@ -338,33 +362,43 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       check(a);
       return assetBase(a);
     case "save": {
-      let p = a.path;
-      if (p) check(p);
-      if (!p || b) {
-        const r = await dialog.showSaveDialog(win, {
-          defaultPath:
-            p ||
-            (a.notes
-              ? "Dr Skilz " + a.notes + " release notes.md"
-              : "Untitled.md"),
-          filters,
-        });
-        if (!r.filePath) return;
-        p = r.filePath;
-        if (c.includes(p)) throw Error("That file is already open.");
-      } else if (!fs.existsSync(p) || read(p) !== a.base) {
+      const p: string = a.path;
+      check(p);
+      const exists = fs.existsSync(p);
+      if (exists ? read(p) !== a.base : !a.created) {
         const r = await dialog.showMessageBox(win, {
           type: "warning",
-          message: "The original changed on disk. Replace it with your edits?",
+          message: exists
+            ? "The file changed on disk. Replace it with your version?"
+            : "The file was removed from disk. Write your version back?",
           buttons: ["Cancel", "Replace"],
           cancelId: 0,
           defaultId: 0,
         });
         if (!r.response) return;
       }
+      fs.mkdirSync(path.dirname(p), { recursive: true });
       atomic(p, a.text);
-      allowed.add(p);
       return { path: p, time: fs.statSync(p).mtimeMs };
+    }
+    case "remove": {
+      check(a);
+      if (fs.existsSync(a)) await shell.trashItem(a);
+      return;
+    }
+    case "create": {
+      // Creates a new skill folder with its first files.
+      const dir = path.join(a, b);
+      if (!path.isAbsolute(a) || /[\\/]|^\.\.?$/.test(b))
+        throw Error("Choose a folder and a simple name.");
+      if (fs.existsSync(dir)) throw Error("That folder already exists.");
+      for (const [rel, text] of Object.entries(c as Record<string, string>)) {
+        const file = path.resolve(dir, rel);
+        if (!inside(dir, file)) throw Error("Unexpected file path.");
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        atomic(file, text);
+      }
+      return register(dir);
     }
     case "image": {
       check(a);
@@ -382,14 +416,11 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       const pdf = a === "Export PDF",
         ext = pdf ? "pdf" : "html";
       const r = await dialog.showSaveDialog(win, {
-        defaultPath: b.replace(/\.(md|markdown|mdown|mkd|mdx|txt)$/i, "") + "." + ext,
+        defaultPath: b.replace(/\.[a-z0-9]+$/i, "") + "." + ext,
         filters: [{ name: ext, extensions: [ext] }],
       });
       if (r.filePath) {
-        if (
-          allowed.has(r.filePath) ||
-          path.extname(r.filePath).toLowerCase() !== "." + ext
-        )
+        if (path.extname(r.filePath).toLowerCase() !== "." + ext)
           throw Error("Choose a new ." + ext + " file.");
         fs.writeFileSync(
           r.filePath,

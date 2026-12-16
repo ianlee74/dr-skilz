@@ -15,24 +15,42 @@ import {
   X,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
   Search,
-  FilePlus2,
-  FolderOpen,
   Save,
   Undo2,
+  ArrowLeftRight,
+  FilePlus2,
+  FolderOpen,
+  FileText,
+  Plus,
+  PencilLine,
+  ClipboardCheck,
+  FlaskConical,
+  Coins,
+  History as HistoryIcon,
 } from "lucide-react";
 import {
   dirty,
   fresh,
   nameOf,
-  row,
   empty,
   clampZoom,
   reconcile,
+  markdownFile,
+  join,
+  relative,
+  buildTree,
+  touch,
+  newWorkspace,
   type Session,
   type Doc,
-  type Row,
   type ThemeChoice,
+  type Workspace,
+  type Kind,
+  type View,
+  type Entry,
+  type Tree,
 } from "./model";
 import { tasks, type Controller } from "./editor";
 import { SettingsPage } from "./settings";
@@ -82,45 +100,41 @@ async function importPackage() {
 }
 let s: Session = empty,
   ctl: Controller | undefined,
-  version = 0,
-  rows: Row[] = [],
-  scanId = 0;
+  version = 0;
+const trees = new Map<string, Entry[]>();
+const collapsed = new Set<string>();
 let settings = false,
   error = "",
   searching = false,
   input = "",
   q = "",
   match = "",
-  saving = false;
+  saving = false,
+  switcher = false,
+  filter = "",
+  naming: string | null = null,
+  notes: { version: string; text: string } | null = null;
 let update = false,
   installing = false;
 let timer: number,
-  scanTimer: number,
   ready = false;
-const current = () => s.docs.find((d) => d.id === s.active)!;
-const title = (d: Doc) =>
-  d.path
-    ? nameOf(d.path)
-    : d.notes
-      ? "What's New in Dr Skilz " + d.notes
-      : "Untitled " + (s.docs.filter((x) => !x.path && !x.notes).indexOf(d) + 1);
-let reveal = false;
-const panel = () =>
-  (s.full ? reveal : !s.hidden) && !!(s.root || s.docs.length > 1);
+export const ws = (): Workspace | undefined =>
+  s.workspaces.find((w) => w.id === s.current);
+const docOf = (w?: Workspace) => w?.docs.find((d) => d.id === w.active);
+const current = () => docOf(ws());
+const relOf = (w: Workspace, d: Doc) =>
+  w.kind === "prompt" ? nameOf(d.path) : relative(w.root, d.path);
 function draw() {
   root.render(<App />);
 }
 function fail(e: unknown) {
-  error = String(e);
+  error = String(e).replace(/^Error: (Error invoking remote method '[^']+': )?(Error: )?/, "");
   draw();
 }
 window.onunhandledrejection = (e) => fail(e.reason);
 function persist() {
   if (!ready) return;
-  const problem = api.persist({
-    ...s,
-    docs: s.docs.filter((d) => !(d.notes && !d.path && !dirty(d))),
-  });
+  const problem = api.persist(s);
   if (problem) fail(problem);
   return problem;
 }
@@ -152,174 +166,193 @@ window.onbeforeunload = (e) => {
     e.returnValue = false;
   }
 };
-function select(d: Doc) {
-  s.active = d.id;
-  changed();
-}
-function add(d: Doc) {
-  if (
-    s.docs.length === 1 &&
-    !s.docs[0].path &&
-    !s.docs[0].notes &&
-    !dirty(s.docs[0])
-  )
-    s.docs = [];
-  s.docs.push(d);
-  select(d);
-}
 function full(v: boolean) {
-  reveal = false;
   s.full = v;
   void call("full", v);
   changed();
 }
-async function open(paths: string[], fromList = false) {
-  if (!paths.length) return;
-  for (const p of paths) {
-    const existing = s.docs.find((d) => d.path === p);
-    if (existing) {
-      select(existing);
-      continue;
-    }
-    const { text, time } = await call("read", p);
-    add({
-      ...fresh(),
-      path: p,
-      text,
-      base: text,
-      time,
-      raw: /\.txt$/i.test(p),
-    });
-  }
-  if (!fromList) {
-    for (const p of paths) unhide(p);
-    resetSearch();
-    void refresh();
-    if (s.root || s.docs.length > 1) {
-      if (s.full) reveal = true;
-      else s.hidden = false;
-    }
+
+// Workspaces ---------------------------------------------------------------
+function firstFile(w: Workspace) {
+  if (w.kind === "prompt") return w.root;
+  const files = (trees.get(w.root) ?? []).filter((e) => !e.dir);
+  const pick =
+    files.find((e) => e.rel === "SKILL.md") ??
+    files.find((e) => !e.rel.includes("/") && markdownFile(e.rel)) ??
+    files.find((e) => markdownFile(e.rel));
+  return pick ? join(w.root, pick.rel) : "";
+}
+function switchTo(w: Workspace) {
+  if (s.current && s.current !== w.id) s.previous = s.current;
+  s.current = w.id;
+  s.workspaces = touch(s.workspaces, w);
+  switcher = false;
+  filter = "";
+  settings = false;
+  naming = null;
+  resetSearch();
+  changed();
+}
+export async function openWorkspace(rootPath: string, kind: Kind) {
+  let w = s.workspaces.find((x) => x.root === rootPath);
+  if (!w) {
+    w = newWorkspace(rootPath, kind);
+    s.workspaces.push(w);
+  } else w.kind = kind;
+  switchTo(w);
+  await refreshTree(w);
+  if (!w.docs.length) {
+    const first = firstFile(w);
+    if (first) await openFile(first);
   }
   changed();
 }
-async function refresh() {
-  const id = ++scanId;
-  if (!s.root) {
-    rows = [];
-    draw();
+async function pickWorkspace(what: "skill" | "prompt") {
+  const r = await call("pick", what);
+  if (r) await openWorkspace(r.root, r.kind);
+}
+function previousSkill() {
+  const p = s.workspaces.find((w) => w.id === s.previous);
+  if (p) switchTo(p);
+}
+async function closeSkill() {
+  if (!ws()) return;
+  if (s.current) s.previous = s.current;
+  s.current = "";
+  resetSearch();
+  changed();
+}
+async function forget(w: Workspace) {
+  if (w.docs.some((d) => dirty(d) || d.created)) {
+    const choice = await confirm({
+      title: `Remove ${w.name} from recent and discard its unsaved changes?`,
+      detail: "Files on disk aren't touched. Unsaved changes can't be recovered.",
+      buttons: [{ label: "Cancel" }, { label: "Discard and remove", kind: "danger" }],
+    });
+    if (choice !== 1) return;
+  }
+  s.workspaces = s.workspaces.filter((x) => x !== w);
+  if (s.current === w.id) s.current = "";
+  if (s.previous === w.id) s.previous = "";
+  changed();
+}
+async function refreshTree(w = ws()) {
+  if (!w) return;
+  try {
+    trees.set(w.root, await call("tree", w.root));
+    w.kind = await call("kind", w.root);
+  } catch (e) {
+    fail(e);
+  }
+  draw();
+}
+
+// Files --------------------------------------------------------------------
+async function openFile(path: string) {
+  const w = ws();
+  if (!w) return;
+  const existing = w.docs.find((d) => d.path === path);
+  if (existing) {
+    w.active = existing.id;
+    w.view = "edit";
+    resetSearch();
+    changed();
     return;
   }
-  const found = await call(
-    "scan",
-    s.root,
-    q,
-    s.docs.filter((d) => d.path && dirty(d)).map((d) => [d.path, d.text]),
-  );
-  if (id === scanId) {
-    rows = found;
-    draw();
-  }
-}
-async function folder(p: string) {
-  if (!p) return;
-  s.root = p;
-  s.hidden = false;
-  s.hide = [];
-  rows = [];
+  const { text, time } = await call("read", path);
+  const d: Doc = { ...fresh(), path, text, base: text, time, raw: !markdownFile(path) };
+  w.docs.push(d);
+  w.active = d.id;
+  w.view = "edit";
   resetSearch();
-  full(false);
-  await refresh();
-  if (rows.length && !current().path && !dirty(current()))
-    await open([rows[0].path], true);
+  changed();
 }
-async function save(as = false, d = current()) {
-  if (saving) return false;
+async function createFile(rel: string) {
+  const w = ws();
+  naming = null;
+  rel = rel.trim().replace(/^[\\/]+/, "");
+  if (!w || !rel) return draw();
+  if (rel.split(/[\\/]/).some((p) => p === ".." || p === "."))
+    return fail("Use a name inside the skill folder.");
+  const path = join(w.root, rel);
+  if ((trees.get(w.root) ?? []).some((e) => e.rel === rel.replaceAll("\\", "/")))
+    return openFile(path);
+  const d: Doc = { ...fresh(), path, raw: !markdownFile(path), created: true };
+  w.docs.push(d);
+  w.active = d.id;
+  w.view = "edit";
+  changed();
+  await save(d);
+}
+async function save(d = current()) {
+  if (!d || saving) return false;
   saving = true;
   try {
     const text = d.text;
-    const result = await call(
-      "save",
-      d,
-      as,
-      s.docs.filter((x) => x !== d).map((x) => x.path),
-    );
+    const result = await call("save", d);
     if (!result) return false;
-    Object.assign(d, result, { base: text, conflict: false });
-    delete d.notes;
-    unhide(result.path);
+    Object.assign(d, result, { base: text, conflict: false, created: false });
     persist();
     changed();
-    void refresh();
+    void refreshTree();
     return !dirty(d);
+  } catch (e) {
+    fail(e);
+    return false;
   } finally {
     saving = false;
   }
 }
-function saveDoc(doc: Doc) {
-  if (!doc.path || doc.conflict) select(doc);
-  return save(false, doc);
-}
-async function closeDoc(d: Doc): Promise<boolean> {
-  if (dirty(d)) {
-    const choice = await confirm({
-      title: `Save changes to ${title(d).slice(0, 200)}?`,
-      detail: "Closing the window instead keeps your recovery copy.",
-      buttons: [
-        { label: "Cancel", value: 0 },
-        { label: "Discard", kind: "danger", value: 2 },
-        { label: "Save", kind: "primary", value: 1 },
-      ],
-    });
-    if (!choice || (choice === 1 && !(await save(false, d)))) return false;
-  }
-  return removeDoc(d);
-}
-function removeDoc(d: Doc) {
-  s.docs = s.docs.filter((x) => x !== d);
-  if (!s.docs.length) s.docs.push(fresh());
-  if (s.active === d.id) select(s.docs[0]);
-  persist();
-  changed();
-  void refresh();
-  return true;
-}
-function unhide(p: string) {
-  if (s.hide.includes(p)) s.hide = s.hide.filter((x) => x !== p);
-}
-async function remove(path: string, doc?: Doc) {
-  if (doc && !(await closeDoc(doc))) return;
-  if (path && rows.some((x) => x.path === path) && !s.hide.includes(path))
-    s.hide = [...s.hide, path];
-  changed();
+async function saveAll() {
+  const w = ws();
+  if (!w) return;
+  for (const d of w.docs) if (dirty(d) || d.created) if (!(await save(d))) return;
 }
 async function discard(d = current()) {
-  if (saving || !(dirty(d) || d.conflict)) return;
-  const name = title(d).slice(0, 200);
+  const w = ws();
+  if (!w || !d || saving || !(dirty(d) || d.conflict || d.created)) return;
+  const name = relOf(w, d).slice(0, 200);
   const choice = await confirm({
-    title: !d.path ? `Discard ${name}?` : `Discard unsaved changes to ${name}?`,
-    detail: !d.path
-      ? "This draft has never been saved and will be removed."
-      : "This can't be undone.",
+    title: d.created ? `Remove the new file ${name}?` : `Discard unsaved changes to ${name}?`,
+    detail: "This can't be undone.",
     buttons: [{ label: "Cancel" }, { label: "Discard", kind: "danger" }],
   });
-  if (choice !== 1) return;
-  if (saving || !s.docs.includes(d)) return;
-  clearTimeout(scanTimer);
-  if (!d.path) return removeDoc(d);
+  if (choice !== 1 || !w.docs.includes(d)) return;
+  if (d.created) return closeDoc(w, d);
   if (d.conflict) {
     const disk = await call("read", d.path).catch(() => null);
-    if (!disk) return removeDoc(d);
-    Object.assign(d, {
-      text: disk.text,
-      base: disk.text,
-      time: disk.time,
-      conflict: false,
-    });
+    if (!disk) return closeDoc(w, d);
+    Object.assign(d, { text: disk.text, base: disk.text, time: disk.time, conflict: false });
   } else Object.assign(d, { text: d.base, conflict: false });
   if (current() === d) version++;
   persist();
   changed();
-  void refresh();
+}
+async function discardAll() {
+  const w = ws();
+  if (!w) return;
+  const list = w.docs.filter((d) => dirty(d) || d.created || d.conflict);
+  if (!list.length) return;
+  const choice = await confirm({
+    title: `Discard unsaved changes to ${list.length} file${list.length > 1 ? "s" : ""}?`,
+    detail: "Files go back to what's on disk. This can't be undone.",
+    buttons: [{ label: "Cancel" }, { label: "Discard", kind: "danger" }],
+  });
+  if (choice !== 1) return;
+  for (const d of list) {
+    if (d.created) w.docs = w.docs.filter((x) => x !== d);
+    else Object.assign(d, { text: d.base, conflict: false });
+  }
+  if (!w.docs.some((d) => d.id === w.active)) w.active = w.docs[0]?.id ?? "";
+  version++;
+  persist();
+  changed();
+}
+function closeDoc(w: Workspace, d: Doc) {
+  w.docs = w.docs.filter((x) => x !== d);
+  if (w.active === d.id) w.active = w.docs[0]?.id ?? "";
+  persist();
+  changed();
 }
 function highlight(step = 0) {
   match = ctl?.search(q, step) || "";
@@ -329,35 +362,21 @@ function resetSearch() {
   searching = false;
   q = input = match = "";
   ctl?.search("", 0);
-  draw();
 }
 function find() {
+  if (!current()) return;
   searching = true;
-  if (s.root || s.docs.length > 1) {
-    if (s.full) reveal = true;
-    else s.hidden = false;
-  }
   draw();
-  requestAnimationFrame(() =>
-    document.querySelector<HTMLInputElement>("#find")?.select(),
-  );
-}
-function submit(step = 1) {
-  if (q && q === input) {
-    highlight(step);
-    return;
-  }
-  q = input;
-  highlight();
-  void refresh();
+  requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#find")?.select());
 }
 let checking = false;
 async function checkDisk() {
-  if (checking || saving || !ready) return;
+  const w = ws();
+  if (!w || checking || saving || !ready) return;
   checking = true;
   try {
-    for (const d of s.docs) {
-      if (!d.path) continue;
+    for (const d of w.docs) {
+      if (!d.path || d.created) continue;
       const base = d.base,
         p = d.path;
       const disk = await call("read", p).catch(() => null);
@@ -374,24 +393,20 @@ async function checkDisk() {
   }
 }
 async function exportDoc(cmd: string) {
-  if (current().raw) {
-    current().raw = false;
+  const d = current();
+  if (!d) return;
+  if (d.raw) {
+    d.raw = false;
     changed();
     await new Promise((r) => setTimeout(r, 40));
   }
-  for (let i = 0; !ctl && i < 100; i++)
-    await new Promise((r) => setTimeout(r, 50));
-  if (!ctl || !document.querySelector(".ProseMirror"))
-    throw Error("Rendered view unavailable.");
+  for (let i = 0; !ctl && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+  if (!ctl || !document.querySelector(".ProseMirror")) throw Error("Rendered view unavailable.");
   await ctl.ready();
   await document.fonts.ready;
-  const clone = document
-    .querySelector("#write")!
-    .cloneNode(true) as HTMLElement;
+  const clone = document.querySelector("#write")!.cloneNode(true) as HTMLElement;
   clone.querySelectorAll("button").forEach((b) => b.remove());
-  clone
-    .querySelectorAll("[contenteditable]")
-    .forEach((el) => el.removeAttribute("contenteditable"));
+  clone.querySelectorAll("[contenteditable]").forEach((el) => el.removeAttribute("contenteditable"));
   for (const img of clone.querySelectorAll("img")) {
     if (!img.src.startsWith("markasset:")) continue;
     const blob = await (await fetch(img.src)).blob();
@@ -412,7 +427,7 @@ async function exportDoc(cmd: string) {
     "body{background:var(--paper);color:var(--ink);overflow:auto}</style><body>" +
     clone.outerHTML +
     "</body></html>";
-  await call("export", cmd, title(current()), html);
+  await call("export", cmd, nameOf(d.path), html);
 }
 function backToEditor() {
   settings = false;
@@ -424,82 +439,79 @@ function backToEditor() {
     else ctl?.focus();
   });
 }
-async function command(cmd: string, args: string[] = []) {
-  if (isAsking() && !["files", "folder", "update-ready"].includes(cmd)) return;
+function setView(v: View) {
+  const w = ws();
+  if (!w) return;
+  w.view = v;
+  resetSearch();
+  changed();
+}
+function openSwitcher() {
+  switcher = !switcher;
+  filter = "";
+  draw();
+  if (switcher)
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#switch-filter")?.focus());
+}
+export async function command(cmd: string, args: string[] = []) {
+  if (isAsking() && !["workspace", "update-ready"].includes(cmd)) return;
   const d = current();
   if (settings) {
-    if (cmd === "Close Document") return backToEditor();
-    if (["files", "folder", "Open File…", "Open Folder…", "New"].includes(cmd))
+    if (["workspace", "Open Skill Folder…", "Open Prompt File…", "Switch Skill…", "New Skill…"].includes(cmd))
       backToEditor();
-    else if (
-      tasks[cmd] ||
-      [
-        "Find",
-        "Print",
-        "Export PDF",
-        "Export HTML",
-        "Toggle Markdown",
-        "Sidebar",
-        "Discard Changes",
-        "Show Hidden Files",
-      ].includes(cmd)
-    )
-      return;
+    else if (cmd !== "Settings…" && cmd !== "Quit" && cmd !== "update-ready") return;
   }
   if (tasks[cmd]) {
-    ctl?.insert(tasks[cmd]);
+    if (ws()?.view === "edit") ctl?.insert(tasks[cmd]);
     return;
   }
   switch (cmd) {
-    case "files":
-      return open(args);
-    case "folder":
-      return folder(args[0]);
-    case "New":
-      s.docs.push(fresh());
-      select(s.docs.at(-1)!);
+    case "workspace": {
+      const kind = await call("kind", args[0]).catch(() => null);
+      if (kind) await openWorkspace(args[0], kind);
+      return;
+    }
+    case "Open Skill Folder…":
+      return pickWorkspace("skill");
+    case "Open Prompt File…":
+      return pickWorkspace("prompt");
+    case "Switch Skill…":
+      return openSwitcher();
+    case "Previous Skill":
+      return previousSkill();
+    case "Close Skill":
+      return closeSkill();
+    case "New Skill…":
+      s.current = "";
+      changed();
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#describe")?.focus());
+      return;
+    case "New File…":
+      if (!ws() || ws()!.kind === "prompt") return;
+      naming = "";
       s.hidden = false;
-      full(false);
-      break;
-    case "Open File…":
-      return open(await call("pick", "files"));
-    case "Open Folder…":
-      return folder((await call("pick", "folder"))[0]);
-    case "Close Folder":
-      s.root = "";
-      s.hide = [];
-      resetSearch();
-      void refresh();
-      break;
-    case "Show Hidden Files":
-      s.hide = [];
-      break;
-    case "Close Document":
-      await closeDoc(d);
+      draw();
       return;
     case "Discard Changes":
       return discard(d);
     case "Save":
-    case "Save As…":
-      return save(cmd !== "Save");
+      return save(d);
     case "Find":
       return find();
     case "Toggle Markdown":
+      if (!d) return;
       d.raw = !d.raw;
       break;
     case "Sidebar":
-      if (!s.root && s.docs.length < 2) return command("Open Folder…");
-      if (s.full) reveal = !reveal;
-      else s.hidden = !s.hidden;
-      if (!panel() && searching) {
-        resetSearch();
-        void refresh();
-      }
+      s.hidden = !s.hidden;
+      break;
+    case "Assistant":
+      s.assistant = !s.assistant;
       break;
     case "Full Screen":
       return full(!s.full);
     case "Settings…":
-      settings = true;
+      settings = !settings;
       break;
     case "Word Wrap":
       s.wrap = !s.wrap;
@@ -538,49 +550,48 @@ window.addEventListener(
   (e) => {
     if (!ready || isAsking()) return;
     if (e.key === "Escape") {
-      if (settings) {
-        backToEditor();
+      if (switcher) {
+        switcher = false;
+        draw();
+      } else if (settings) backToEditor();
+      else if (naming !== null) {
+        naming = null;
+        draw();
       } else if (searching) {
         resetSearch();
-        void refresh();
+        draw();
       } else if (s.full) full(false);
       return;
     }
-    const zoomKeys: Record<string, string> = {
-      "+": "Zoom In",
-      "=": "Zoom In",
-      "-": "Zoom Out",
-      "0": "Reset Zoom",
-    };
     const mod = api.mac ? e.metaKey : e.ctrlKey;
+    const zoomKeys: Record<string, string> = { "+": "Zoom In", "=": "Zoom In", "-": "Zoom Out", "0": "Reset Zoom" };
     if (mod && zoomKeys[e.key]) {
       e.preventDefault();
       e.stopPropagation();
       void command(zoomKeys[e.key]);
       return;
     }
-    if (settings) return;
+    if (e.ctrlKey && e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      void command("Previous Skill");
+      return;
+    }
     const map: Record<string, string> = {
-      n: "New",
-      o: "Open File…",
-      O: "Open Folder…",
+      n: "New File…",
+      o: "Open Prompt File…",
+      O: "Open Skill Folder…",
+      p: "Switch Skill…",
       s: "Save",
-      S: "Save As…",
-      w: "Close Document",
       f: "Find",
       "/": "Toggle Markdown",
       ",": "Settings…",
       B: "Sidebar",
-      p: "Print",
+      A: "Assistant",
       q: "Quit",
     };
-    const cmd =
-      e.key === "F11"
-        ? "Full Screen"
-        : (api.mac ? e.metaKey : e.ctrlKey)
-          ? map[e.key]
-          : undefined;
-    if (cmd) {
+    const cmd = e.key === "F11" ? "Full Screen" : mod ? map[e.key] : undefined;
+    if (cmd && (!settings || ["Settings…", "Quit", "Switch Skill…"].includes(cmd))) {
       e.preventDefault();
       e.stopPropagation();
       void command(cmd);
@@ -597,12 +608,7 @@ window.addEventListener(
     if (!ready || !(e.ctrlKey || (api.mac && e.metaKey))) return;
     e.preventDefault();
     e.stopPropagation();
-    const px =
-      e.deltaMode === 1
-        ? e.deltaY * 40
-        : e.deltaMode === 2
-          ? e.deltaY * 800
-          : e.deltaY;
+    const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
     wheelAcc += px;
     clearTimeout(wheelTimer);
     wheelTimer = window.setTimeout(() => (wheelAcc = 0), 250);
@@ -617,27 +623,26 @@ window.addEventListener(
 window.addEventListener(
   "paste",
   async (e) => {
-    const img = Array.from(e.clipboardData?.files || []).find((f) =>
-      f.type.startsWith("image/"),
-    );
-    if (!img || settings || !ctl) return;
+    const img = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith("image/"));
+    const d = current();
+    if (!img || settings || !ctl || !d) return;
     e.preventDefault();
     e.stopPropagation();
-    const d = current();
-    if (!d.path && !(await save())) return;
+    if (d.created && !(await save(d))) return;
     const bmp = await createImageBitmap(img),
       canvas = document.createElement("canvas");
     canvas.width = bmp.width;
     canvas.height = bmp.height;
     canvas.getContext("2d")!.drawImage(bmp, 0, 0);
-    const blob = await new Promise<Blob>((resolve) =>
-      canvas.toBlob((b) => resolve(b!)),
-    );
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)));
     const p = await call("image", d.path, await blob.arrayBuffer());
     if (d === current()) ctl?.insert("![Image](" + p + ")");
+    void refreshTree();
   },
   true,
 );
+
+// Components ---------------------------------------------------------------
 function Editor({ doc }: { doc: Doc }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -650,7 +655,7 @@ function Editor({ doc }: { doc: Doc }) {
     async function load() {
       const [mod, base] = await Promise.all([
         doc.raw ? import("./raw") : import("./rich"),
-        doc.path ? call("base", doc.path) : "",
+        doc.path && !doc.created ? call("base", doc.path) : "",
       ]);
       if (!alive) return;
       const instance = await mod.mount(host, {
@@ -665,10 +670,6 @@ function Editor({ doc }: { doc: Doc }) {
           if (!alive || text === doc.text) return;
           doc.text = text;
           changed(true);
-          if (s.root) {
-            clearTimeout(scanTimer);
-            scanTimer = window.setTimeout(refresh, 900);
-          }
         },
       });
       if (!alive) {
@@ -701,56 +702,299 @@ function Editor({ doc }: { doc: Doc }) {
   }, []);
   return <div id={doc.raw ? "source" : "write"} ref={ref} />;
 }
-function mark(text: string) {
-  if (!q) return text;
-  const parts = text.split(
-    new RegExp("(" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig"),
+const dateOf = (t: number) =>
+  new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const kindLabel = (k: Kind) => (k === "skill" ? "Skill" : k === "prompt" ? "Prompt" : "Folder");
+const pending = (w: Workspace) => w.docs.filter((d) => dirty(d) || d.created).length;
+function Recent({ onPick, query = "" }: { onPick: (w: Workspace) => void; query?: string }) {
+  const list = [...s.workspaces]
+    .sort((a, b) => b.opened - a.opened)
+    .filter((w) => !query || (w.name + " " + w.root).toLowerCase().includes(query.toLowerCase()));
+  if (!list.length)
+    return <p className="empty">{query ? "No matches." : "Skills and prompts you open appear here."}</p>;
+  return (
+    <ul className="recent">
+      {list.map((w) => {
+        const n = pending(w);
+        return (
+          <li key={w.id} className={w.id === s.current ? "current" : ""}>
+            <button className="pick" onClick={() => onPick(w)} title={w.root}>
+              <span className="top">
+                <strong>{w.name}</strong>
+                {n > 0 && <em>● {n} unsaved</em>}
+                <time>{w.id === s.current ? "Now" : dateOf(w.opened)}</time>
+              </span>
+              <span className="sub">
+                {kindLabel(w.kind)} · {w.root}
+              </span>
+              {w.metrics?.pass !== undefined && (
+                <span className="pass">{Math.round(w.metrics.pass * 100)}% pass</span>
+              )}
+            </button>
+            <button
+              className="remove"
+              aria-label={"Remove " + w.name + " from recent"}
+              title={"Remove " + w.name + " from recent"}
+              onClick={() => void forget(w)}
+            >
+              <X />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
-  return parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p));
 }
-function App() {
-  const d = current(),
-    side = panel();
-  document.documentElement.dataset.theme = s.theme;
-  const activeTheme = themes.find((t) => t.id === s.theme);
-  const files = s.docs
-    .map((doc) => ({
-      ...row(
-        doc.path || title(doc),
-        doc.path
-          ? doc.path.split(/[\\/]/).at(-2) || ""
-          : doc.notes
-            ? "Release notes"
-            : "Draft",
-        doc.time,
-        doc.text,
-        q,
-      ),
-      doc,
-    }))
-    .filter((r) => (!q || r.hits) && !rows.some((x) => x.path === r.doc.path));
-  const shown = rows.filter((r) => !s.hide.includes(r.path));
-  const all: (Row & { doc?: Doc })[] = [...files, ...shown].sort(
-    (a, b) => b.time - a.time,
+function Switcher() {
+  return (
+    <div className="switcher" role="dialog" aria-label="Switch skill or prompt">
+      <small>Switch skill or prompt</small>
+      <input
+        id="switch-filter"
+        placeholder="Search recent skills and prompts…"
+        value={filter}
+        onChange={(e) => {
+          filter = e.target.value;
+          draw();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            const first = [...s.workspaces]
+              .sort((a, b) => b.opened - a.opened)
+              .find((w) => (w.name + " " + w.root).toLowerCase().includes(filter.toLowerCase()));
+            if (first) void openWorkspace(first.root, first.kind);
+          }
+        }}
+      />
+      <small>Recent</small>
+      <Recent query={filter} onPick={(w) => void openWorkspace(w.root, w.kind)} />
+      <div className="row">
+        <button onClick={() => void pickWorkspace("skill")}>
+          <FolderOpen /> Open skill folder…
+        </button>
+        <button onClick={() => void pickWorkspace("prompt")}>
+          <FileText /> Open prompt file…
+        </button>
+        <button className="primary" onClick={() => void command("New Skill…")}>
+          <Plus /> New skill
+        </button>
+      </div>
+    </div>
   );
-  const bar = searching && (
+}
+function fmtMoney(n?: number) {
+  if (n === undefined) return "—";
+  return "$" + (n < 0.01 ? n.toFixed(4) : n.toFixed(2));
+}
+function fmtTokens(n?: number) {
+  if (n === undefined) return "—";
+  return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
+}
+function Metrics({ w }: { w: Workspace }) {
+  const m = w.metrics ?? {};
+  return (
+    <div className="metrics" aria-label="Skill metrics">
+      <div>
+        <b className={m.pass === undefined ? "" : m.pass >= 0.9 ? "good" : "warn"}>
+          {m.pass === undefined ? "—" : Math.round(m.pass * 100) + "%"}
+        </b>
+        <small>pass</small>
+      </div>
+      <div>
+        <b>{fmtMoney(m.cost)}</b>
+        <small>per run</small>
+      </div>
+      <div>
+        <b>{m.time === undefined ? "—" : m.time.toFixed(1) + "s"}</b>
+        <small>time</small>
+      </div>
+      <div>
+        <b>{fmtTokens(m.tokens)}</b>
+        <small>tokens</small>
+      </div>
+      <p>{m.setup ?? "Run tests to measure"}</p>
+    </div>
+  );
+}
+const NAV: [View, string, typeof PencilLine][] = [
+  ["edit", "Edit", PencilLine],
+  ["review", "Review", ClipboardCheck],
+  ["tests", "Tests", FlaskConical],
+  ["cost", "Tokens & cost", Coins],
+  ["history", "History", HistoryIcon],
+];
+function FileNode({ t, w, depth }: { t: Tree; w: Workspace; depth: number }) {
+  const path = join(w.root, t.rel);
+  if (t.dir) {
+    const key = w.root + "|" + t.rel;
+    const open = !collapsed.has(key);
+    return (
+      <li>
+        <button
+          className="node dir"
+          style={{ paddingLeft: 8 + depth * 14 }}
+          aria-expanded={open}
+          onClick={() => {
+            if (open) collapsed.add(key);
+            else collapsed.delete(key);
+            draw();
+          }}
+        >
+          <ChevronRight className={open ? "open" : ""} />
+          {t.name}/
+        </button>
+        {open && (
+          <ul>
+            {t.children.map((c) => (
+              <FileNode key={c.rel} t={c} w={w} depth={depth + 1} />
+            ))}
+          </ul>
+        )}
+      </li>
+    );
+  }
+  const d = w.docs.find((x) => x.path === path);
+  const active = d && d.id === w.active && w.view === "edit";
+  return (
+    <li>
+      <button
+        className={"node" + (active ? " selected" : "")}
+        style={{ paddingLeft: 22 + depth * 14 }}
+        title={path}
+        onClick={() => void openFile(path).catch(fail)}
+      >
+        <span>{t.name}</span>
+        {d && (dirty(d) || d.created) && <b title="Unsaved changes">●</b>}
+      </button>
+    </li>
+  );
+}
+function Files({ w }: { w: Workspace }) {
+  const entries = [...(trees.get(w.root) ?? [])];
+  for (const d of w.docs)
+    if (d.created) {
+      const rel = relative(w.root, d.path);
+      if (!entries.some((e) => e.rel === rel)) entries.push({ rel, dir: false, size: 0 });
+    }
+  const nodes: Tree[] =
+    w.kind === "prompt"
+      ? [{ name: nameOf(w.root), rel: "", dir: false, children: [] }]
+      : buildTree(entries);
+  return (
+    <div className="files">
+      <div className="files-head">
+        <small>Files</small>
+        {w.kind !== "prompt" && (
+          <button title="New file (Ctrl+N)" aria-label="New file" onClick={() => void command("New File…")}>
+            <FilePlus2 size={16} />
+          </button>
+        )}
+      </div>
+      {naming !== null && (
+        <input
+          autoFocus
+          className="naming"
+          placeholder="references/notes.md"
+          aria-label="New file name"
+          value={naming}
+          onChange={(e) => {
+            naming = e.target.value;
+            draw();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void createFile(naming ?? "");
+          }}
+          onBlur={() => {
+            if (!naming) {
+              naming = null;
+              draw();
+            }
+          }}
+        />
+      )}
+      <ul className="tree">
+        {w.kind === "prompt" ? (
+          <li>
+            <button className={"node" + (w.view === "edit" ? " selected" : "")} onClick={() => void openFile(w.root)}>
+              <span>{nameOf(w.root)}</span>
+              {w.docs.some(dirty) && <b>●</b>}
+            </button>
+          </li>
+        ) : (
+          nodes.map((t) => <FileNode key={t.rel} t={t} w={w} depth={0} />)
+        )}
+      </ul>
+    </div>
+  );
+}
+function Sidebar({ w }: { w: Workspace }) {
+  const n = pending(w);
+  return (
+    <aside className="skill-side">
+      <button className="skill-switch" onClick={openSwitcher} aria-haspopup="dialog" title="Switch skill or prompt (Ctrl+P)">
+        <span>
+          <small>{kindLabel(w.kind)}</small>
+          <strong>{w.name}</strong>
+          <span className="path">{w.root}</span>
+        </span>
+        <kbd>{api.mac ? "⌘P" : "Ctrl+P"}</kbd>
+      </button>
+      <Metrics w={w} />
+      <nav aria-label="Skill views">
+        {NAV.map(([v, label, Icon]) => (
+          <button key={v} className={w.view === v ? "selected" : ""} aria-current={w.view === v} onClick={() => setView(v)}>
+            <Icon size={16} />
+            <span>{label}</span>
+            {v === "edit" && n > 0 && <b className="dot">●</b>}
+          </button>
+        ))}
+      </nav>
+      <Files w={w} />
+      <div className="side-actions">
+        <button className="primary" disabled={!n} onClick={() => void saveAll()}>
+          Save {n ? n + " file" + (n > 1 ? "s" : "") : "all"}
+        </button>
+        <button disabled={!w.docs.some((d) => dirty(d) || d.created || d.conflict)} onClick={() => void discardAll()}>
+          Discard
+        </button>
+      </div>
+    </aside>
+  );
+}
+function Placeholder({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="placeholder">
+      <h2>{title}</h2>
+      <p>{text}</p>
+    </div>
+  );
+}
+function EditView({ w }: { w: Workspace }) {
+  const d = docOf(w);
+  const bar = searching && d && (
     <div className="bar">
       <Search size={17} />
       <input
         autoFocus
         id="find"
         aria-label="Search"
-        placeholder={side ? "Search names and contents" : "Find in document"}
+        placeholder="Find in file"
         value={input}
         onChange={(e) => {
           input = e.target.value;
           draw();
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") submit(e.shiftKey ? -1 : 1);
+          if (e.key === "Enter") {
+            if (q && q === input) highlight(e.shiftKey ? -1 : 1);
+            else {
+              q = input;
+              highlight();
+            }
+          }
         }}
       />
-      {!side && <small>{match}</small>}
+      <small>{match}</small>
       {q && (
         <>
           <button title="Previous match" onClick={() => highlight(-1)}>
@@ -765,29 +1009,131 @@ function App() {
         title="Close search"
         onClick={() => {
           resetSearch();
-          void refresh();
+          draw();
         }}
       >
         <X />
       </button>
     </div>
   );
-  const icon = (cmd: string, content: React.ReactNode) => (
-    <button aria-label={cmd} title={cmd} onClick={() => command(cmd)}>
+  if (!d)
+    return (
+      <Placeholder
+        title={w.name}
+        text={w.kind === "folder" ? "This folder has no SKILL.md yet. Create one with New file, or pick a file on the left." : "Pick a file on the left."}
+      />
+    );
+  return (
+    <main>
+      {bar}
+      {d.conflict && (
+        <div className="notice">
+          {relOf(w, d)} changed or was removed on disk. Your copy is kept.
+          <button onClick={() => void save(d)}>Keep mine</button>
+          <button onClick={() => void discard(d)}>Use the disk version</button>
+        </div>
+      )}
+      <div className="crumbs">
+        <span>{relOf(w, d)}</span>
+        {d.raw ? <small>Source</small> : <small>Rendered</small>}
+      </div>
+      <article>
+        <Editor key={[d.id, d.path, d.raw, version].join("|")} doc={d} />
+      </article>
+    </main>
+  );
+}
+function MainView({ w }: { w: Workspace }) {
+  switch (w.view) {
+    case "review":
+      return <Placeholder title="Review" text="Review for a chosen model arrives with the assistant." />;
+    case "tests":
+      return <Placeholder title="Tests" text="Tests live in this skill's evals folder. The test runner is on its way." />;
+    case "cost":
+      return <Placeholder title="Tokens & cost" text="Token and cost estimates are on their way." />;
+    case "history":
+      return <Placeholder title="History" text="Local history and checkpoints are on their way." />;
+    default:
+      return <EditView w={w} />;
+  }
+}
+function Welcome() {
+  return (
+    <div className="welcome">
+      <div className="hero">
+        <h1>What do you want an AI to do?</h1>
+        <p>Describe it in plain words. The assistant drafts the skill, writes tests for it and shows you what each run costs.</p>
+        <label htmlFor="describe">Describe your skill or prompt</label>
+        <textarea id="describe" placeholder="e.g. Pull the vendor, date and totals out of invoices and receipts as JSON" />
+        <div className="row">
+          <button className="primary" disabled title="Arrives with the assistant">
+            Build a skill
+          </button>
+          <button disabled title="Arrives with the assistant">
+            Build a prompt
+          </button>
+        </div>
+        <hr />
+        <div className="row">
+          <button onClick={() => void pickWorkspace("skill")}>
+            <FolderOpen /> Open skill folder…
+          </button>
+          <button onClick={() => void pickWorkspace("prompt")}>
+            <FileText /> Open prompt file…
+          </button>
+        </div>
+      </div>
+      <div className="recent-col">
+        <small>Recent</small>
+        <Recent onPick={(w) => void openWorkspace(w.root, w.kind)} />
+      </div>
+    </div>
+  );
+}
+function Notes() {
+  if (!notes) return null;
+  return (
+    <div className="modal-back" onClick={() => ((notes = null), draw())}>
+      <div className="notes-dialog" role="dialog" aria-label="What's New" onClick={(e) => e.stopPropagation()}>
+        <div className="notes-body">
+          {notes.text.split(/\r?\n/).map((line, i) =>
+            /^# /.test(line) ? (
+              <h1 key={i}>{line.slice(2)}</h1>
+            ) : /^##+ /.test(line) ? (
+              <h2 key={i}>{line.replace(/^#+ /, "")}</h2>
+            ) : /^[*-] /.test(line) ? (
+              <li key={i}>{line.slice(2)}</li>
+            ) : line.trim() ? (
+              <p key={i}>{line}</p>
+            ) : null,
+          )}
+        </div>
+        <div className="row end">
+          <button className="primary" autoFocus onClick={() => ((notes = null), draw())}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+function App() {
+  const w = ws(),
+    d = current(),
+    prev = s.workspaces.find((x) => x.id === s.previous && x.id !== s.current);
+  document.documentElement.dataset.theme = s.theme;
+  const activeTheme = themes.find((t) => t.id === s.theme);
+  const icon = (cmd: string, content: React.ReactNode, label = cmd) => (
+    <button aria-label={label} title={label} onClick={() => command(cmd)}>
       {content}
     </button>
   );
   const updateButton = update && (
-    <button
-      className="update"
-      aria-label="Update"
-      title="Restart Dr Skilz to install the update"
-      disabled={installing}
-      onClick={installUpdate}
-    >
+    <button className="update" aria-label="Update" title="Restart Dr Skilz to install the update" disabled={installing} onClick={installUpdate}>
       {installing ? "Updating…" : "Update"}
     </button>
   );
+  const editing = !!w && w.view === "edit" && !!d;
   return (
     <div className={"shell " + (s.full && !settings ? "full" : "")}>
       {s.theme === "Imported" && <style>{s.custom}</style>}
@@ -813,12 +1159,12 @@ function App() {
         {settings ? (
           <>
             <button autoFocus title="Close settings" onClick={backToEditor}>
-              <ArrowLeft /> Back to editor
+              <ArrowLeft /> Back
             </button>
             <i />
             <img src="./mark.svg" alt="" />
             <strong>Dr Skilz</strong>
-            <span className="filename" />
+            <span className="filename">Settings</span>
             {updateButton}
           </>
         ) : (
@@ -826,19 +1172,32 @@ function App() {
             <button title="Menu" onClick={() => call("menu")}>
               <Menu />
             </button>
-            {icon("Sidebar", <PanelLeft />)}
+            {w && icon("Sidebar", <PanelLeft />)}
             <img src="./mark.svg" alt="" />
             <strong>Dr Skilz</strong>
-            <span className="filename" title={d.path}>
-              {dirty(d) && <b title="Unsaved changes">● </b>}
-              {title(d)}
+            <span className="filename crumb" title={d?.path || w?.root}>
+              {w ? (
+                <>
+                  {w.name}
+                  {d && w.kind !== "prompt" && w.view === "edit" && <> / {relOf(w, d)}</>}
+                  {w.view !== "edit" && <> / {NAV.find((n) => n[0] === w.view)![1]}</>}
+                  {d && (dirty(d) || d.created) && w.view === "edit" && <b title="Unsaved changes"> ●</b>}
+                </>
+              ) : (
+                "Welcome"
+              )}
             </span>
+            {prev && (
+              <button className="flip" title={"Switch to " + prev.name + " (Ctrl+Tab)"} onClick={previousSkill}>
+                <ArrowLeftRight size={16} /> {prev.name}
+              </button>
+            )}
             {updateButton}
-            {dirty(d) && icon("Save", <Save />)}
-            {(dirty(d) || d.conflict) && icon("Discard Changes", <Undo2 />)}
-            {icon("Toggle Markdown",d.raw ? <BookOpen /> : <CodeXml />)}
+            {editing && (dirty(d!) || d!.created) && icon("Save", <Save />)}
+            {editing && (dirty(d!) || d!.conflict) && icon("Discard Changes", <Undo2 />)}
+            {editing && icon("Toggle Markdown", d!.raw ? <BookOpen /> : <CodeXml />)}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
-            {icon("Settings…", <Settings />)}
+            {icon("Settings…", <Settings />, "Settings")}
           </>
         )}
         {!s.full && (
@@ -850,11 +1209,7 @@ function App() {
             <button title="Maximize" onClick={() => call("max")}>
               <Square size={15} />
             </button>
-            <button
-              className="exit"
-              title="Close window"
-              onClick={() => call("quit")}
-            >
+            <button className="exit" title="Close window" onClick={() => call("quit")}>
               <X />
             </button>
           </>
@@ -874,128 +1229,20 @@ function App() {
         </div>
       )}
       <section hidden={settings}>
-        {side && (
-          <aside>
-            {bar}
-            {q && (
-              <small className="summary">
-                {all.reduce((n, r) => n + r.hits, 0)} matches across{" "}
-                {all.length} files
-              </small>
-            )}
-            <div className="list">
-              {all.map((r) => {
-                const doc = r.doc || s.docs.find((x) => x.path === r.path);
-                const unsaved = !!doc && dirty(doc);
-                const name = doc ? title(doc) : nameOf(r.path);
-                return (
-                  <div
-                    key={doc?.id || r.path}
-                    className={"item" + (unsaved ? " unsaved" : "")}
-                  >
-                  <button
-                    className={"file " + (doc === d ? "selected" : "")}
-                    title={r.path}
-                    onClick={() => (doc ? select(doc) : open([r.path], true))}
-                    onKeyDown={(e) => {
-                      if (e.key === "Delete") {
-                        e.preventDefault();
-                        void remove(r.path, doc);
-                      }
-                    }}
-                  >
-                    <small>
-                      <span>{r.folder}</span>
-                      <time>
-                        {new Date(r.time).toLocaleDateString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                        })}
-                      </time>
-                    </small>
-                    <strong>
-                      <span>
-                        {doc && dirty(doc) && "● "}
-                        {mark(doc ? title(doc) : nameOf(r.path))}
-                      </span>
-                      {!!q && <b>{r.hits}</b>}
-                    </strong>
-                    <div>{mark(r.preview) || "Empty document"}</div>
-                  </button>
-                  {unsaved && (
-                    <button
-                      className="discard"
-                      title={
-                        doc.path
-                          ? "Discard changes to " + title(doc)
-                          : "Discard " + title(doc)
-                      }
-                      aria-label={
-                        doc.path
-                          ? "Discard changes to " + title(doc)
-                          : "Discard " + title(doc)
-                      }
-                      onClick={() => void discard(doc)}
-                    >
-                      <Undo2 />
-                    </button>
-                  )}
-                  {unsaved && (
-                    <button
-                      className="save"
-                      title={"Save " + title(doc)}
-                      aria-label={"Save " + title(doc)}
-                      onClick={() => void saveDoc(doc)}
-                    >
-                      <Save />
-                    </button>
-                  )}
-                  <button
-                    className="remove"
-                    title={"Remove " + name + " from sidebar"}
-                    aria-label={"Remove " + name + " from sidebar"}
-                    onClick={() => void remove(r.path, doc)}
-                  >
-                    <X />
-                  </button>
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
+        {w ? (
+          <>
+            {!s.hidden && <Sidebar w={w} />}
+            <MainView w={w} />
+          </>
+        ) : (
+          <Welcome />
         )}
-        <main>
-          {!side && bar}
-          {d.conflict && (
-            <div className="notice">
-              File changed or removed on disk. Your copy is preserved.
-              <button onClick={() => save(true)}>Save As…</button>
-              <button onClick={() => void discard(d)}>Reload from disk</button>
-            </div>
-          )}
-          <article>
-            <Editor key={[d.id, d.path, d.raw, version].join("|")} doc={d} />
-          </article>
-          {!dirty(d) && !d.path && !d.text && (
-            <footer>
-              {icon("Open File…", "Open file")}
-              {icon(
-                "Open Folder…",
-                <>
-                  <FolderOpen />
-                  Open folder
-                </>,
-              )}
-              {icon(
-                "New",
-                <>
-                  <FilePlus2 />
-                  New
-                </>,
-              )}
-            </footer>
-          )}
-        </main>
+        {switcher && (
+          <>
+            <div className="switch-back" onClick={() => ((switcher = false), draw())} />
+            <Switcher />
+          </>
+        )}
       </section>
       {settings && (
         <SettingsPage
@@ -1010,56 +1257,40 @@ function App() {
           }}
         />
       )}
+      <Notes />
       <ConfirmDialog restore={() => ctl?.focus()} />
     </div>
   );
 }
-async function showNotes(launched: boolean) {
+async function showNotes() {
   const n = await call("notes").catch(() => null);
   if (!n || !n.text) return;
-  const d: Doc = { ...fresh(), text: n.text, base: n.text, notes: n.version };
-  if (launched) {
-    s.docs.push(d);
-    changed();
-  } else {
-    add(d);
-  }
+  notes = n;
+  draw();
 }
 async function start() {
   const data = await call("start");
   s = { ...empty, ...data.s };
-  if (!Array.isArray(s.hide)) s.hide = [];
+  if (!Array.isArray(s.workspaces)) s.workspaces = [];
   s.zoom = clampZoom(s.zoom);
   void call("zoom", s.zoom);
   themes = data.themes ?? [];
   update = !!data.update;
-  if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme))
-    s.theme = "Midnight";
-  if (!s.docs.length) s.docs.push(fresh());
-  if (!current()) s.active = s.docs[0].id;
+  if (s.theme.startsWith("zip-") && !themes.some((t) => t.id === s.theme)) s.theme = "Midnight";
+  if (s.current && !ws()) s.current = "";
   ready = true;
   api.listen(command);
   draw();
-  const launched = data.files.length > 0;
-  if (launched) s.full = false; // never resume full screen on a file launch
-  if (data.folder) await folder(data.folder);
-  else {
-    if (s.full) full(true);
-    if (s.root) void refresh();
-  }
-  if (launched) {
-    await open(data.files);
-    if (data.files.length === 1 && !data.folder) {
-      s.hidden = true;
-      reveal = false;
-    } else s.hidden = false;
-    changed();
-  }
-  void showNotes(launched);
+  const launched = (data.open ?? []) as { root: string; kind: Kind }[];
+  if (launched.length) s.full = false; // never resume full screen on a launch with a file
+  else if (s.full) full(true);
+  for (const o of launched) await openWorkspace(o.root, o.kind);
+  if (!launched.length && ws()) void refreshTree();
+  void showNotes();
   setInterval(checkDisk, 2500);
   window.onfocus = () => {
     void checkDisk();
-    void refresh();
+    void refreshTree();
   };
 }
 start().catch((e) => {
