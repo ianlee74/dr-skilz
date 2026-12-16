@@ -46,7 +46,7 @@ try {
         sessionStorage.session = JSON.stringify(s);
         return window.failPersist ? "disk full" : "";
       },
-      call: async (a, b, c) => {
+      call: async (a, b, c, d) => {
         (window.log ||= []).push(a);
         if (a === "about")
           return { name: "Dr Skilz", version: "1.2.3", electron: "30.0.0", chrome: "124.0", node: "20.0.0" };
@@ -64,7 +64,14 @@ try {
         if (a === "notes") return sessionStorage.notes ? JSON.parse(sessionStorage.notes) : null;
         if (a === "tree") return b.startsWith("/prompts/") ? [] : entries(b);
         if (a === "kind") return b.startsWith("/prompts/") ? "prompt" : "skill";
-        if (a === "pick") return window.pickResult ?? null;
+        if (a === "pick") return b === "location" ? "/skills" : window.pickResult ?? null;
+        if (a === "create") {
+          const [where, name, files] = [b, c, d];
+          window.created = where + "/" + name;
+          for (const [rel, text] of Object.entries(files)) disk[where + "/" + name + "/" + rel] = text;
+          sessionStorage.disk = JSON.stringify(disk);
+          return { root: where + "/" + name, kind: "skill" };
+        }
         if (a === "read") {
           if (!(b in disk)) throw Error("missing " + b);
           return { text: disk[b], time };
@@ -103,6 +110,10 @@ try {
           const reply = (text) => ({ text, model: b.model, usage: { input: 100, output: 20 }, ms: 400, stop: "end_turn" });
           if (q.includes("Write tests for the open skill"))
             return reply("cases:\n  - name: ACME invoice\n    input: Invoice from ACME, total 10\n    expect:\n      includes: [ACME]\n      rubric: Valid JSON\n  - name: Blank\n    input: nothing here\n    expect:\n      includes: [vendor]\ntriggers:\n  - prompt: Pull totals from this invoice\n    should: use\n  - prompt: Write a poem\n    should: skip\n");
+          if (q.includes("Before writing it, ask"))
+            return reply('{"questions":[{"q":"What should it return?","options":["JSON","A table"]},{"q":"Which fields?","options":[]}]}');
+          if (q.includes('{"name": a short kebab-case name'))
+            return reply(JSON.stringify({ name: "Receipt Reader", files: { "SKILL.md": "---\nname: receipt-reader\ndescription: Reads receipts.\n---\n# Receipt reader\n", "evals/cases.yaml": "cases:\n  - name: one\n    input: a receipt\n    expect:\n      rubric: ok\n" } }));
           if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
           if (q.includes("Which one skill")) return reply(/invoice/i.test(q.split('"""')[1]) ? "invoice-extractor" : "none");
           const text = q.includes('"scores"')
@@ -417,6 +428,23 @@ try {
     await p.keyboard.press("Enter");
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/results.json"]?.includes('"passRate": 0.5'));
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    // New skill: describe it, answer the assistant's questions, pick a folder.
+    await p.evaluate(() => window.command("Close Skill"));
+    await p.waitForSelector(".welcome");
+    await p.fill("#describe", "Read the totals off shop receipts");
+    await p.getByRole("button", { name: "Build a skill" }).click();
+    await p.getByText("What should it return?").waitFor();
+    await p.locator(".chips button", { hasText: "JSON" }).click();
+    await p.getByLabel("Which fields?").fill("store, date, total");
+    await p.locator(".interview select").selectOption("claude-haiku-5-5");
+    await p.getByRole("button", { name: "Write the skill and its tests" }).click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("receipt-reader"));
+    const build = await p.evaluate(() => window.lastChat.messages.at(-1).content);
+    assert.match(build, /for Claude Haiku 5\.5[\s\S]*Q: What should it return\?\nA: JSON\n\nQ: Which fields\?\nA: store, date, total/);
+    assert.equal(await p.evaluate(() => window.created), "/skills/receipt-reader");
+    await p.waitForSelector(".ProseMirror");
+    assert.match(await p.locator(".tree").innerText(), /evals\/[\s\S]*SKILL\.md/);
+    assert.match(await p.locator(".assistant select").inputValue(), /claude-haiku-5-5/);
     // Release notes appear once, in a dialog.
     await p.evaluate(() => (sessionStorage.notes = JSON.stringify({ version: "9.9.9", text: "# What's New in Dr Skilz 9.9.9\n\n* Thing" })));
     await p.reload();
