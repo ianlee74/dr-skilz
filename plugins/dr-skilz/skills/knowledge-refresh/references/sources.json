@@ -1,0 +1,106 @@
+{
+  "sources": [
+    {
+      "url": "https://platform.claude.com/docs/en/models/overview",
+      "provider": "anthropic",
+      "covers": "Model ids, context windows, max output, retirements",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "provider": "anthropic",
+      "covers": "Input, output and cache prices",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+      "provider": "anthropic",
+      "covers": "Prompting guidance",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/models",
+      "provider": "openai",
+      "covers": "Model ids, context windows, max output",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/pricing",
+      "provider": "openai",
+      "covers": "Input, output and cached-input prices",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/guides/prompt-engineering",
+      "provider": "openai",
+      "covers": "Prompting guidance",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://ollama.com/library/llama3.2",
+      "provider": "ollama",
+      "covers": "llama3.2 context length and sizes",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "provider": "openai",
+      "covers": "gpt-6.2-sol context window, max output, effort and reasoning",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "provider": "openai",
+      "covers": "gpt-6.3-astra context window, max output, effort and reasoning",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    },
+    {
+      "url": "https://ollama.com/library/qwen3",
+      "provider": "ollama",
+      "covers": "qwen3 context length and sizes",
+      "hash": null,
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": null,
+      "lastChanged": null
+    }
+  ],
+  "suggested": [],
+  "rejected": []
+}

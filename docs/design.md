@@ -28,7 +28,7 @@ Prompts can be any UTF-8 text file. Rich rendering applies to Markdown; other te
 ### Model knowledge
 - One **model profile** per model: prompting guidance (from Anthropic's per-model guidance and the best available OpenAI guidance), pricing, context limits, effort levels, tokenizer. Stored as Markdown + JSON, shipped with the app, updated independently of app releases.
 - New models are added by adding a profile.
-- A **knowledge-refresh skill** (shipped in this repo) finds the latest information for each model and updates the profiles. It's meant to be scheduled externally (for example as a cloud scheduled task or Night Shift pipeline) and to open a PR with its changes.
+- A **knowledge-refresh skill** (shipped in this repo as the `dr-skilz` Claude Code plugin, under `plugins/dr-skilz/`) finds the latest information for each model and updates the profiles. It's meant to be scheduled externally (for example as a cloud scheduled task or Night Shift pipeline) and to open a PR with its changes. It keeps a list of pinned sources with a fingerprint of each, so it rereads only the pages that changed, logs every run, and suggests credible new sources for a maintainer to pin.
 
 ### Editing with the assistant
 Three ways to change text, all available:

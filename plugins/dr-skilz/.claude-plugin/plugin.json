@@ -1,0 +1,9 @@
+{
+  "name": "dr-skilz",
+  "description": "Keeps Dr Skilz's model profiles current from the vendors' documentation",
+  "author": {
+    "name": "Ian Lee"
+  },
+  "repository": "https://github.com/ianlee74/dr-skilz",
+  "license": "MIT"
+}

@@ -21,7 +21,16 @@ Each model Dr Skilz knows about has a profile in [profiles/](profiles/): prices,
 
 Settings → AI providers also lists every chat model your connected providers offer, including new ones without a profile yet. Those can be used as the assistant model; they have no writing guidance and show "price not verified" until a profile adds a price. Claude prices are read from Anthropic's pricing page when Dr Skilz can reach it, and the last prices read are kept when it can't. GPT prices come from the profiles.
 
-The [knowledge-refresh skill](.claude/skills/knowledge-refresh/SKILL.md) checks each model against its vendor's documentation, updates the profiles and opens a pull request. Run it on a schedule, for example as a weekly cloud scheduled task. After editing profiles by hand, run `node scripts/profiles-index.mjs`.
+The [knowledge-refresh skill](plugins/dr-skilz/skills/knowledge-refresh/SKILL.md) checks each model against its vendor's documentation, updates the profiles and opens a pull request. It ships in the `dr-skilz` Claude Code plugin from this repository:
+
+```
+/plugin marketplace add ianlee74/dr-skilz
+/plugin install dr-skilz@dr-skilz
+```
+
+Then run `/dr-skilz:knowledge-refresh` in a checkout of this repository, or on a schedule, for example as a weekly cloud scheduled task. It rereads only the [pinned sources](plugins/dr-skilz/skills/knowledge-refresh/references/sources.json) that changed since the last run, searches for anything they miss, logs each run in [history.md](plugins/dr-skilz/skills/knowledge-refresh/references/history.md), and suggests credible new sources in its pull request. To pin a suggested source, move it from `suggested` to `sources`; to turn one down, move it to `rejected` with a reason.
+
+After editing profiles by hand, run `node scripts/profiles-index.mjs`.
 
 ## Development
 
