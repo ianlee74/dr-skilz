@@ -28,7 +28,7 @@ Make the **Models** list in Settings → AI providers easy to scan. Today each m
 - No new data columns (context window, max output, effort, tokenizer).
 - No collapsing, hiding or moving of unprofiled models into another section or list.
 - No change to the data, `grouped()`, the order of rows, `desktop/catalog.ts` or the Assistant model dropdown.
-- No change to `priceLabel()` or `priceSourceLabel()` text. Both stay exported, and `tests/catalog.test.mjs` keeps asserting their current strings. Making the "Anthropic's pricing page" label provider-aware is left for when OpenAI vendor pricing exists. Today only Claude rows can have `priceFrom: "vendor" | "earlier" | "built-in"` (`desktop/catalog.ts:165-168`).
+- No change to `priceLabel()` or `priceSourceLabel()` text. Both stay exported, and `tests/catalog.test.mjs` keeps asserting their current strings. Making the "Anthropic's pricing page" label provider-aware is left for when OpenAI vendor pricing exists. Today only Claude rows can have `priceFrom: "vendor" | "earlier" | "built-in"`. I checked this in `desktop/catalog.ts:158-186`: `vendor` needs `claude && page`, the `earlier` cache only stores `vendor`/`earlier` prices, and the built-in copy is looked up only when `claude`.
 - No `<table>` element. The list stays a `<ul>` so its role and accessible name ("<Group> models") stay the same.
 
 ## Behaviour
@@ -58,7 +58,7 @@ For each group from `grouped(rows)` (unchanged):
       — note:     <span className="model-price note">Free | Not verified</span>   (spans both price columns)
       <span className="model-details muted">
         {source && <span>{source}</span>}                         // priceSourceLabel(r), unchanged text
-        {free && !source && <span>Runs on this computer</span>}
+        {free && <span>Runs on this computer</span>}                // always for free rows, as today
         {!unprofiled && r.updated && <span>Profile updated {r.updated}</span>}
       </span>
     </li>
@@ -99,12 +99,16 @@ For each group from `grouped(rows)` (unchanged):
 `tests/renderer.mjs` (around lines 373–389). Replace the two exact-text regexes and add:
 1. Text order and content: the region's `innerText` matches
    - `/Claude Opus 5\.5\s+\$4\s*in\s+\$20\s*out\s+from Anthropic's pricing page, 2026-12-16\s+Profile updated 2026-11-03/`
-   - `/OpenAI[\s\S]*GPT-6 Sol\s+Not verified\s+Profile updated 2026-12-16[\s\S]*gpt-7\s*no profile\s+Not verified/`
+   - `/Claude Haiku 5\.5\s+\$0\.10\s*in\s+\$0\.50\s*out\s+from the profile\s+Profile updated 2026-11-03/`
+   - `/OpenAI[\s\S]*GPT-6 Sol\s+Not verified\s+Profile updated 2026-12-16[\s\S]*gpt-7\s*no profile\s+Not verified/i`
 
-   This proves the order is unchanged: profiled first, then unprofiled.
+   The `/i` is needed because `innerText` returns the uppercase-transformed group heading (`OPENAI`). This proves the order is unchanged: profiled first, then unprofiled.
 2. Accessible names unchanged: `getByRole("region", { name: "Models" })` and `getByRole("list", { name: "OpenAI models" })` still resolve, and `getByText("no profile")` is still found in the OpenAI list.
-3. Alignment: the bounding box of the first `.model-price` in a Claude row and in an OpenAI row share the same right edge (±1px). The header "In" cell's right edge matches too. The `.model-details` cells of two rows share the same left edge (±1px).
-4. Unprofiled marking: the `li` holding `gpt-7` has class `unprofiled`, and its computed `border-top-width` is not `0px` (the divider).
+3. Alignment, using the fixture: Claude Opus 5.5 and Claude Haiku 5.5 are priced, and both OpenAI rows are unpriced.
+   - The right edges of the *last* `.model-price` in every row (Opus, Haiku, GPT-6 Sol, gpt-7), and of the Claude and OpenAI headers' "Out" cells, are equal (±1px). This covers both priced cells and spanning note cells, across groups.
+   - The right edges of the *first* `.model-price` in the two priced Claude rows and of the Claude header's "In" cell are equal (±1px).
+   - The left edges of the `.model-details` cells of Opus, Haiku and GPT-6 Sol are equal (±1px).
+4. Unprofiled marking: the `li` holding `gpt-7` has class `unprofiled`. Its computed `margin-top` is `6px`, while the GPT-6 Sol `li` has `0px`. This proves the divider rule specific to unprofiled rows, not just the generic row divider.
 5. Themes: for each of `Sage`, `Paper`, `Graphite`, `Midnight`, `Espresso`, set `document.documentElement.dataset.theme`, then assert that the computed `color` of a `.model-details` cell equals the computed `color` of a probe element styled `color: var(--muted)`, and that a priced `.model-price` equals a probe styled `color: var(--ink)`. Use probes because `getPropertyValue('--muted')` returns the raw hex, while `color` resolves to `rgb()`. This proves the colours come from theme variables. Restore the original theme afterwards.
 6. The existing dropdown checks (optgroups, `gpt-7 (no profile)` selectable) and the "Check for new models and profiles" button and status text assertion stay as they are and pass.
 
@@ -117,6 +121,6 @@ Manual check: open Settings → AI providers in each of the five themes at full 
 ## Risks
 - **CSS specificity collision** with the generic `.profile-list li` flex rule, which other profile lists use. Scope every new rule to `.profile-list.models` / `.model-row` so the other lists don't change. Low risk.
 - **Renderer test brittleness**: `innerText` of grid cells depends on Chromium's block-ification of grid items. The regexes use `\s*` / `\s+` between cells to tolerate newline-versus-space differences.
-- **Narrow widths**: the fixed 4.5rem price columns could crowd the name at small window sizes. The media-query fallback moves details to their own line. Check it by hand.
+- **Narrow widths**: the fixed 4.5rem price columns could crowd the name at small window sizes. The media-query fallback moves details to their own line. The 760px breakpoint is on the viewport, but the list sits in `.settings-content` (beside the sidebar, max 850px), so tune the value while building. A container query on `.settings-content` is an acceptable alternative. Check it by hand.
 - **Header row is `aria-hidden`**: screen-reader users rely on the `sr-only` suffixes. If those are left out, prices read as bare numbers. Test 1 covers this, because the suffixes appear in `innerText`.
 - **Taste**: the owner may prefer a different look (cards, a real table, collapsed unprofiled models). The defaults are recorded in `intent.md` and can be changed in review without touching data or logic.

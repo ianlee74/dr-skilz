@@ -5,7 +5,7 @@
    Check: add the `priceCells` test to `tests/catalog.test.mjs` (priced, fractional, unverified, free). Run `npm test`: all tests pass, including the existing `priceLabel`/`priceSourceLabel` assertions.
 
 2. **Restructure the rows**: `src/settings.tsx` (`ModelsSection`, around lines 390–419).
-   Import `priceCells`. Wrap each group in `div.model-group-block` and add the `aria-hidden` header row (Model / In / Out / Details). Render each `li.model-row` (plus `unprofiled` when `r.profiled === false`) with name, price cells (or one `note` cell spanning both) and the details cell, as in spec.md. Add the sentence about price units to the end of the intro paragraph. Don't touch `grouped()`, the status lines or the button.
+   Change the import at `src/settings.tsx:15` to `priceCells, priceSourceLabel` and drop `priceLabel`, which is no longer used there. Wrap each group in `div.model-group-block` and add the `aria-hidden` header row (Model / In / Out / Details). Render each `li.model-row` (plus `unprofiled` when `r.profiled === false`) with name, price cells (or one `note` cell spanning both) and the details cell, as in spec.md. Add the sentence about price units to the end of the intro paragraph. Don't touch `grouped()`, the status lines or the button.
    Check: `npx tsc --noEmit` (or `npm run build`) passes.
 
 3. **Style the grid**: `src/style.css` (around lines 2069–2104).
@@ -13,7 +13,7 @@
    Check: `npm run build`. Run `npm start`, open Settings → AI providers and switch through Sage, Paper, Graphite, Midnight and Espresso at full width and at ~700px. Columns line up, the unprofiled divider shows, and no other profile list changed.
 
 4. **Update the renderer tests**: `tests/renderer.mjs` (around lines 373–389).
-   Replace the two old regexes with the new text-order regexes. Add the alignment, unprofiled-class/divider and five-theme colour assertions from spec.md "Tests that prove it" 1–5. Keep the dropdown and refresh-button assertions.
+   Replace the two old regexes with the new text-order regexes (keep `/i` on the OpenAI one). Add the alignment (last price cell for the Out column, first price cell only for priced rows), unprofiled class/`margin-top`, and five-theme colour assertions from spec.md "Tests that prove it" 1–5. Keep the dropdown and refresh-button assertions.
    Check: `npm run build && npm run test:renderer` passes.
 
 5. **User docs**: `README.md` line 22.

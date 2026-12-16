@@ -19,7 +19,7 @@ Nothing lines up between rows, so prices are hard to compare. Profiled and unpro
 1. **What is "messy"?** All of it: the dense ` · `-joined line, the lack of alignment, and the length and visual weight of the list.
 2. **Show more data (context window, max output, effort)?** No. Rows show what they show now: name, price, price source, profile date. New columns are a non-goal.
 3. **Collapse or move unprofiled models?** No. They stay in their provider's group, after the profiled models as now, and stay visible. They are visually de-emphasised: a divider before the first one, a muted name and the existing "no profile" badge. They stay selectable in the Assistant model dropdown.
-4. **Fix the "Anthropic's pricing page" label for OpenAI models?** Not needed. `desktop/catalog.ts` sets `priceFrom: "vendor"` only for Claude prices read from Anthropic's page, so OpenAI models never get that label today. The label text stays as it is. Making it provider-aware is left for whenever OpenAI vendor pricing is added.
+4. **Fix the "Anthropic's pricing page" label for OpenAI models?** Not needed. `desktop/catalog.ts` sets `priceFrom: "vendor"` only for Claude prices read from Anthropic's page, so OpenAI models never get that label today (checked in `desktop/catalog.ts:158-186`). The label text stays as it is. Making it provider-aware is left for whenever OpenAI vendor pricing is added.
 5. **Table, cards or rows?** A table-like grid of rows with aligned columns: model, input price, output price, details (price source and profile date as secondary text). It stays a list (`<ul>`) so the accessible names don't change.
 
 ## Acceptance
