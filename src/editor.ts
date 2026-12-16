@@ -7,8 +7,24 @@ export type Options = {
   change: (s: string) => void;
   raw: () => void;
   link: (s: string) => void;
+  /** The user clicked a review mark. */
+  pick?: (id: string) => void;
+  /** Scroll, resize, document or layout change: review mark positions may have moved. */
+  moved?: () => void;
 };
+/** A review comment to highlight: its quote is markdown source. */
+export type Mark = { id: string; quote: string; severity: "high" | "medium" | "low"; active: boolean };
+/** Where a located mark is on screen, in client (viewport) pixels. */
+export type Anchor = { id: string; top: number; bottom: number };
 export type Controller = {
+  /** Replaces every review mark; [] clears them. */
+  marks: (list: Mark[]) => void;
+  /** The marks that were located and are laid out; unlocated ones are left out. */
+  anchors: () => Anchor[];
+  /** Scrolls a mark to the middle without moving focus or the selection. */
+  reveal: (id: string) => void;
+  /** Reads, or sets, the scroll offset of the editor's own scroll container. */
+  scroll: (top?: number) => number;
   focus: () => void;
   configure: (options: Pick<Options, "lines" | "wrap" | "spell">) => void;
   destroy: () => void;
