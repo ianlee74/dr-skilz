@@ -2,17 +2,24 @@
 
 Dr Skilz, "the doctor of AI skills", is a desktop editor for writing AI skills and prompts on Windows and macOS. It helps anyone, technical or not, write a skill or prompt that gets the result they want **consistently**, at the **lowest cost and time**, and it teaches why as it goes.
 
-> **Status: early.** Dr Skilz is a fork of [Markus](https://github.com/ianlee74/markus), a frameless Markdown editor. Today it is that editor under its new name; the skill features are being built milestone by milestone. See [docs/design.md](docs/design.md) for the design, the mockups and the build plan.
+Dr Skilz is a fork of [Markus](https://github.com/ianlee74/markus), a frameless Markdown editor. See [docs/design.md](docs/design.md) for the design and the mockups.
 
-## What it will do
+## What it does
 
-- **One skill at a time.** Open a skill folder (`SKILL.md` with `scripts/`, `references/` and `evals/`) or a single prompt file. Switch between recent skills with Ctrl+P.
-- **An expert assistant** that knows each Claude and OpenAI model's preferences. It suggests edits inline, writes snippets you can apply, and explains why a sentence should be reworded or removed.
-- **Review for a chosen model**, with inline comments, a scorecard, or a full rewrite as a diff.
-- **Tokens and cost** for every loading stage and model setup, with a monthly projection.
-- **Tests** that live in the skill's `evals/` folder. Each test runs several times against each model setup (model, version, effort level), with a judge model for rubric scoring and trigger tests for when a skill should load.
-- **Local history** with labelled checkpoints and test scores, kept out of your source folder until you commit.
-- **Your choice of AI:** your own API key, your Claude or ChatGPT subscription, or a local model through Ollama.
+- **One skill at a time.** Open a skill folder (`SKILL.md` with `scripts/`, `references/` and `evals/`) or a single prompt file. Switch between recent skills with Ctrl+P and flip back with Ctrl+Tab.
+- **Build a new skill by answering a few questions.** Describe what you want; the assistant asks what it needs to know, then writes the skill and its tests.
+- **An expert assistant** that knows each model's preferences. It suggests rewrites with a reason for each, writes snippets you can insert or apply, and answers questions about the open file or the selection.
+- **Review for a chosen model:** a scorecard, comments you can apply, or a full rewrite as a diff.
+- **Tokens and cost:** what the model reads and when, and the cost per run on every model.
+- **Tests** in the skill's `evals/` folder. Each case runs several times on each model and effort level you pick, with must-include and must-avoid checks, rubrics scored by a judge model, and trigger tests. Claude runs can run the skill's scripts in a temporary copy of the folder.
+- **Local history** with checkpoints, compare and undo, kept out of your source folder until you commit.
+- **Your choice of AI:** your own Anthropic or OpenAI API key, or a local model through Ollama. Keys stay in your system's secure storage. Claude and ChatGPT subscriptions are planned once the vendors' terms are reviewed.
+
+## Model profiles
+
+Each model Dr Skilz knows about has a profile in [profiles/](profiles/): prices, limits, effort levels and prompting guidance. Installed copies download newer profiles from `main` once a day (or from Settings → AI providers), so profile updates don't need a release.
+
+The [knowledge-refresh skill](.claude/skills/knowledge-refresh/SKILL.md) checks each model against its vendor's documentation, updates the profiles and opens a pull request. Run it on a schedule, for example as a weekly cloud scheduled task. After editing profiles by hand, run `node scripts/profiles-index.mjs`.
 
 ## Development
 

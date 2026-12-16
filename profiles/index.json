@@ -1,0 +1,26 @@
+[
+  {
+    "id": "claude-fable-5-2",
+    "updated": "2026-11-03"
+  },
+  {
+    "id": "claude-haiku-5-5",
+    "updated": "2026-11-03"
+  },
+  {
+    "id": "claude-opus-5-5",
+    "updated": "2026-11-03"
+  },
+  {
+    "id": "claude-sonnet-5-5",
+    "updated": "2026-11-03"
+  },
+  {
+    "id": "gpt-5",
+    "updated": "2026-12-16"
+  },
+  {
+    "id": "llama3.2",
+    "updated": "2026-12-16"
+  }
+]
