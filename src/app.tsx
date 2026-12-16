@@ -63,6 +63,25 @@ import { cost, money, type Profile } from "./profiles";
 import { reviewPrompt, parseReview, overall, type Review } from "./review";
 import { estimate, sections, skillParts, perRun } from "./tokens";
 import {
+  parseSuite,
+  setConfigs,
+  appendCase,
+  grade,
+  judgePrompt,
+  parseJudge,
+  runResult,
+  summarize,
+  triggerPrompt,
+  picked as pickedSkill,
+  frontmatter,
+  mergeDraft,
+  TEMPLATE,
+  DRAFT,
+  type Config,
+  type ConfigResult,
+  type RunResult,
+} from "./evals";
+import {
   systemPrompt,
   messagesFor,
   segments,
@@ -147,6 +166,14 @@ let asking = false,
   question = "",
   assistantEdit = 0;
 const reviews = new Map<string, { review: Review; meta: string; text: string; target: string }>();
+const testResults = new Map<string, { at: number; results: ConfigResult[]; written?: number }>();
+const suiteCache = new Map<string, string>();
+// Text being written, so quick successive changes build on each other.
+const suitePending = new Map<string, string>();
+const scriptsOk = new Set<string>();
+let testing: { done: number; total: number; stop: boolean } | null = null,
+  testError = "",
+  drafting = false;
 const exact = new Map<string, { tokens: number; model: string; text: string }>();
 let typicalIn = 500,
   typicalOut = 400,
@@ -368,6 +395,7 @@ const plural = (n: number, word: string) => n + " " + word + (n === 1 ? "" : "s"
 async function commit() {
   const w = ws();
   if (!w || isAsking()) return;
+  await writeResults(w);
   const list = w.docs.filter((d) => dirty(d) || d.created);
   if (!list.length) return;
   const h = historyOf(w);
@@ -538,6 +566,7 @@ function setView(v: View) {
   resetSearch();
   changed();
   if (v === "history" || v === "cost") void refreshCurrent();
+  if (v === "tests") void refreshSuite(w);
 }
 function openSwitcher() {
   switcher = !switcher;
@@ -1082,8 +1111,11 @@ async function refreshCurrent() {
   currentFiles = await snapshotFiles(w);
   draw();
 }
+const evalsRel = (w: Workspace) => (w.kind === "prompt" ? nameOf(w.root) + ".evals.yaml" : "evals/cases.yaml");
+const pathOf = (w: Workspace, rel: string) =>
+  w.kind === "prompt" ? (rel === evalsRel(w) ? w.root + ".evals.yaml" : w.root) : join(w.root, rel);
 async function setFileText(w: Workspace, rel: string, text: string | null, label: string, author: "you" | "assistant" = "you") {
-  const path = w.kind === "prompt" ? w.root : join(w.root, rel);
+  const path = pathOf(w, rel);
   let d = w.docs.find((x) => x.path === path);
   if (text === null) {
     if (!d?.created) return;
@@ -1836,6 +1868,450 @@ function CostView({ w }: { w: Workspace }) {
     </div>
   );
 }
+// Tests --------------------------------------------------------------------
+async function refreshSuite(w: Workspace) {
+  const p = pathOf(w, evalsRel(w));
+  const open = w.docs.find((d) => d.path === p);
+  if (open) suiteCache.set(w.id, open.text);
+  else suiteCache.set(w.id, (await call("read", p).catch(() => null))?.text ?? "");
+  draw();
+}
+function suiteText(w: Workspace) {
+  if (suitePending.has(w.id)) return suitePending.get(w.id)!;
+  const open = w.docs.find((d) => d.path === pathOf(w, evalsRel(w)));
+  return open ? open.text : suiteCache.get(w.id) ?? "";
+}
+async function writeSuite(w: Workspace, text: string, label: string, author: "you" | "assistant" = "you") {
+  suitePending.set(w.id, text);
+  draw();
+  try {
+    await setFileText(w, evalsRel(w), text, label, author);
+  } finally {
+    if (suitePending.get(w.id) === text) suitePending.delete(w.id);
+  }
+  suiteCache.set(w.id, text);
+  persist();
+  changed();
+}
+async function openSuite(w: Workspace) {
+  if (!suiteText(w)) await writeSuite(w, TEMPLATE, "created tests");
+  await openFile(pathOf(w, evalsRel(w)));
+}
+async function draftTests(w: Workspace) {
+  const d = w.docs.find((x) => relOf(w, x) === (w.kind === "prompt" ? nameOf(w.root) : "SKILL.md")) ?? docOf(w);
+  if (!d || drafting) return;
+  drafting = true;
+  testError = "";
+  draw();
+  try {
+    const r = await askModel(w, d, DRAFT, []);
+    await writeSuite(w, mergeDraft(suiteText(w), r.text), "drafted tests", "assistant");
+  } catch (e) {
+    testError = errorText(e);
+  } finally {
+    drafting = false;
+    draw();
+  }
+}
+function setMetrics(w: Workspace, results: ConfigResult[], runs: number) {
+  const pick = results.find((r) => r.config.model === (w.target ?? s.assistantModel)) ?? results[0];
+  if (!pick) return;
+  const sm = summarize(pick);
+  const prof = profileOf(pick.config.model);
+  w.metrics = {
+    pass: sm.pass,
+    cost: sm.cost ?? undefined,
+    time: sm.time,
+    tokens: sm.tokens,
+    setup: `${prof?.name ?? pick.config.model}${pick.config.effort ? " · " + pick.config.effort : ""} · ${runs} runs`,
+  };
+}
+async function writeResults(w: Workspace) {
+  const t = testResults.get(w.id);
+  if (!t || t.written === t.at || w.kind === "prompt") return;
+  const out = {
+    ranAt: new Date(t.at).toISOString(),
+    configs: t.results.map((r) => {
+      const sm = summarize(r);
+      return {
+        model: r.config.model,
+        effort: r.config.effort ?? null,
+        passRate: sm.pass,
+        triggerPassRate: sm.triggerPass,
+        avgSeconds: Math.round(sm.time * 100) / 100,
+        avgTokens: sm.tokens,
+        avgCostUSD: sm.cost,
+        cases: r.cases.map((c) => ({ name: c.name, passed: c.runs.filter((x) => x.ok).length, runs: c.runs.length })),
+      };
+    }),
+  };
+  await setFileText(w, "evals/results.json", JSON.stringify(out, null, 2) + "\n", "test results");
+  t.written = t.at;
+}
+async function runTests(w: Workspace) {
+  if (testing) return;
+  testError = "";
+  let suite;
+  try {
+    suite = parseSuite(suiteText(w));
+  } catch (e) {
+    testError = errorText(e);
+    return draw();
+  }
+  if (!suite.cases.length && !suite.triggers.length) {
+    testError = "Add at least one test case first.";
+    return draw();
+  }
+  const configs = suite.configs.length ? suite.configs : [{ model: w.target ?? s.assistantModel }];
+  const missing = configs.filter((c) => !profileOf(c.model) || !ready_providers.includes(profileOf(c.model)!.provider));
+  if (missing.length) {
+    testError = `Set up a provider for ${missing.map((c) => profileOf(c.model)?.name ?? c.model).join(", ")} in Settings first.`;
+    return draw();
+  }
+  const files = await snapshotFiles(w);
+  delete files[evalsRel(w)];
+  let scripts = false;
+  if (w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/"))) {
+    if (scriptsOk.has(w.id)) scripts = true;
+    else {
+      const choice = await confirm({
+        title: "Let tests run this skill's scripts?",
+        detail:
+          "During tests the model can run the scripts in scripts/ on this computer, in a temporary copy of the skill folder, with a 30-second limit and no API keys in their environment. This isn't a security sandbox: only allow scripts you trust.",
+        focus: 2,
+        buttons: [{ label: "Cancel" }, { label: "Run without scripts" }, { label: "Allow scripts", kind: "primary" }],
+      });
+      if (choice === 0) return;
+      scripts = choice === 2;
+      if (scripts) scriptsOk.add(w.id);
+    }
+  }
+  const judge = profileOf(s.assistantModel);
+  const fm = frontmatter(files["SKILL.md"] ?? "");
+  const triggers = w.kind === "prompt" || !fm.description ? [] : suite.triggers;
+  const results: ConfigResult[] = configs.map((config) => ({
+    config,
+    cases: suite.cases.map((c) => ({ name: c.name, runs: [] as RunResult[] })),
+    triggers: triggers.map((t) => ({ prompt: t.prompt, should: t.should, picks: [] as boolean[] })),
+  }));
+  const jobs: (() => Promise<void>)[] = [];
+  results.forEach((res, ci) => {
+    const prof = profileOf(res.config.model)!;
+    suite.cases.forEach((c, k) => {
+      for (let i = 0; i < suite.runs; i++)
+        jobs.push(async () => {
+          try {
+            const r = await call("runCase", {
+              root: w.root,
+              kind: w.kind,
+              provider: prof.provider,
+              model: prof.id,
+              effort: res.config.effort,
+              input: c.input,
+              files,
+              scripts,
+            });
+            const checks = grade(r.text, c.expect);
+            if (c.expect.rubric && judge) {
+              const j = await call("chat", {
+                provider: judge.provider,
+                model: judge.id,
+                maxTokens: 2000,
+                messages: [{ role: "user", content: judgePrompt(c.expect.rubric, c.input, r.text) }],
+              }).catch((e: unknown) => ({ text: "", error: errorText(e) }));
+              checks.push(j.error ? { ok: false, label: "Rubric: couldn't be judged (" + j.error + ")" } : parseJudge(j.text));
+            }
+            res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools));
+          } catch (e) {
+            res.cases[k].runs.push({ ok: false, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: errorText(e) });
+          }
+        });
+    });
+    triggers.forEach((t, k) => {
+      for (let i = 0; i < suite.runs; i++)
+        jobs.push(async () => {
+          const r = await call("chat", {
+            provider: prof.provider,
+            model: prof.id,
+            effort: res.config.effort,
+            maxTokens: 2000,
+            messages: [{ role: "user", content: triggerPrompt(fm, t.prompt, ci * 31 + k * 7 + i) }],
+          }).catch(() => ({ text: "" }));
+          res.triggers[k].picks.push(pickedSkill(r.text, fm.name));
+        });
+    });
+  });
+  testing = { done: 0, total: jobs.length, stop: false };
+  draw();
+  const queue = [...jobs];
+  await Promise.all(
+    Array.from({ length: 3 }, async () => {
+      while (queue.length && !testing?.stop) {
+        await queue.shift()!();
+        if (testing) testing.done++;
+        draw();
+      }
+    }),
+  );
+  const stopped = testing?.stop;
+  testing = null;
+  testResults.set(w.id, { at: Date.now(), results });
+  if (!stopped) setMetrics(w, results, suite.runs);
+  persist();
+  changed();
+}
+const pct = (n: number | null | undefined) => (n == null ? "—" : Math.round(n * 100) + "%");
+function TestsView({ w }: { w: Workspace }) {
+  const text = suiteText(w);
+  let suite: ReturnType<typeof parseSuite> | null = null,
+    problem = "";
+  try {
+    suite = parseSuite(text);
+  } catch (e) {
+    problem = errorText(e);
+  }
+  const t = testResults.get(w.id);
+  const configs: Config[] = suite?.configs.length ? suite.configs : [{ model: w.target ?? s.assistantModel }];
+  const update = (next: Config[], runs = suite?.runs ?? 3) => void writeSuite(w, setConfigs(text || TEMPLATE, next, runs), "changed test settings");
+  const skillDoc = w.docs.find((d) => relOf(w, d) === "SKILL.md");
+  const triggersOn = w.kind !== "prompt" && (!skillDoc || !!frontmatter(skillDoc.text).description);
+  const count = suite ? configs.length * (suite.cases.length + (triggersOn ? suite.triggers.length : 0)) * suite.runs : 0;
+  const summaries = t?.results.map((r) => ({ r, sm: summarize(r) })) ?? [];
+  const top = Math.max(0, ...summaries.map((x) => x.sm.pass));
+  const best = summaries
+    .filter((x) => x.sm.pass >= top && x.sm.cost != null)
+    .sort((a, b) => a.sm.cost! - b.sm.cost!)[0];
+  return (
+    <div className="view tests">
+      <h2>Tests</h2>
+      <p className="lede">
+        Each case is a sample request and what a good answer looks like. Cases run several times on each model, so you can
+        see how consistent, fast and cheap the {w.kind === "prompt" ? "prompt" : "skill"} is. Tests live in {evalsRel(w)}.
+      </p>
+      {!text ? (
+        <div className="empty-tests">
+          <p>No tests yet.</p>
+          <div className="row">
+            <button className="primary" disabled={drafting} onClick={() => void draftTests(w)}>
+              {drafting ? "Drafting…" : "Draft tests with the assistant"}
+            </button>
+            <button onClick={() => void openSuite(w)}>Start from a template</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {problem && <p className="bad">{problem}</p>}
+          <h3>Run on</h3>
+          <ul className="configs">
+            {configs.map((c, i) => {
+              const prof = profileOf(c.model);
+              return (
+                <li key={i}>
+                  <select
+                    aria-label={"Model " + (i + 1)}
+                    value={c.model}
+                    onChange={(e) => update(configs.map((x, j) => (j === i ? { model: e.target.value } : x)))}
+                  >
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  {prof && prof.effort?.length > 0 && (
+                    <select
+                      aria-label={"Effort " + (i + 1)}
+                      value={c.effort ?? ""}
+                      onChange={(e) => update(configs.map((x, j) => (j === i ? { ...x, effort: e.target.value || undefined } : x)))}
+                    >
+                      <option value="">default effort ({prof.defaultEffort})</option>
+                      {prof.effort.map((e) => (
+                        <option key={e} value={e}>
+                          {e} effort
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {prof && !ready_providers.includes(prof.provider) && <small className="warn">needs setup</small>}
+                  {configs.length > 1 && (
+                    <button aria-label="Remove" title="Remove" onClick={() => update(configs.filter((_, j) => j !== i))}>
+                      <X size={14} />
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <div className="row">
+            <button onClick={() => update([...configs, { model: configs.at(-1)!.model }])}>
+              <Plus size={14} /> Add a model to compare
+            </button>
+            <label className="field inline">
+              <span>Runs per case</span>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                aria-label="Runs per case"
+                value={suite?.runs ?? 3}
+                onChange={(e) => update(configs, Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+              />
+            </label>
+          </div>
+          <h3>Cases</h3>
+          <ul className="case-list">
+            {suite?.cases.map((c, i) => (
+              <li key={i}>
+                <strong>{c.name}</strong>
+                <span className="muted">{c.input.split("\n")[0].slice(0, 90)}</span>
+                <small className="muted">
+                  {[
+                    c.expect.equals !== undefined && "exact answer",
+                    c.expect.includes?.length && `${c.expect.includes.length} must include`,
+                    c.expect.excludes?.length && `${c.expect.excludes.length} must avoid`,
+                    c.expect.rubric && "rubric",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "no checks"}
+                </small>
+              </li>
+            ))}
+            {w.kind !== "prompt" && suite && suite.triggers.length > 0 && (
+              <li>
+                <strong>Trigger tests</strong>
+                {!triggersOn ? (
+                  <span className="warn">Need a description in SKILL.md's frontmatter to run.</span>
+                ) : (
+                <span className="muted">
+                  {suite.triggers.filter((x) => x.should === "use").length} should use the skill,{" "}
+                  {suite.triggers.filter((x) => x.should === "skip").length} should skip it
+                </span>
+                )}
+              </li>
+            )}
+          </ul>
+          <div className="row">
+            <button onClick={() => void openSuite(w)}>Edit tests</button>
+            <button
+              onClick={() =>
+                void writeSuite(
+                  w,
+                  appendCase(text, { name: "New case", input: "A realistic request", expect: { rubric: "What a good answer does" } }),
+                  "added a test case",
+                ).then(() => openSuite(w))
+              }
+            >
+              Add case
+            </button>
+            <button disabled={drafting} onClick={() => void draftTests(w)}>
+              {drafting ? "Drafting…" : "Redraft with the assistant"}
+            </button>
+          </div>
+          <div className="run-bar">
+            {testing ? (
+              <>
+                <progress value={testing.done} max={testing.total} />
+                <span>
+                  {testing.done} of {testing.total}
+                </span>
+                <button onClick={() => testing && ((testing.stop = true), draw())}>Stop</button>
+              </>
+            ) : (
+              <button className="primary" disabled={!count} onClick={() => void runTests(w)}>
+                Run {count} test{count === 1 ? "" : "s"}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {testError && <p className="bad">{testError}</p>}
+      {t && (
+        <>
+          <h3>Results</h3>
+          <table className="results">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Pass rate</th>
+                <th>Triggers</th>
+                <th>Time</th>
+                <th>Tokens</th>
+                <th>Cost per run</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summaries.map(({ r, sm }, i) => (
+                <tr key={i} className={best?.r === r ? "best" : ""}>
+                  <td>
+                    {profileOf(r.config.model)?.name ?? r.config.model}
+                    {r.config.effort && <small className="muted"> · {r.config.effort}</small>}
+                    {best?.r === r && summaries.length > 1 && <small className="good"> · best value</small>}
+                  </td>
+                  <td className={"n " + (sm.pass >= 0.9 ? "good" : sm.pass >= 0.6 ? "warn" : "bad")}>{pct(sm.pass)}</td>
+                  <td className="n">{pct(sm.triggerPass)}</td>
+                  <td className="n">{sm.time.toFixed(1)}s</td>
+                  <td className="n">{fmtTokens(sm.tokens)}</td>
+                  <td className="n">{money(sm.cost)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="hint">Judging rubrics uses the assistant's model; that cost isn't counted in the cost per run.</p>
+          {t.results.map((r, i) => (
+            <details key={i} open={t.results.length === 1}>
+              <summary>
+                {profileOf(r.config.model)?.name ?? r.config.model}
+                {r.config.effort ? " · " + r.config.effort : ""}
+              </summary>
+              <ul className="case-results">
+                {r.cases.map((c) => {
+                  const failed = c.runs.find((x) => !x.ok);
+                  return (
+                    <li key={c.name}>
+                      <span className="dots" aria-label={`${c.runs.filter((x) => x.ok).length} of ${c.runs.length} passed`}>
+                        {c.runs.map((x, j) => (
+                          <i key={j} className={x.ok ? "good" : "bad"} />
+                        ))}
+                      </span>
+                      <strong>{c.name}</strong>
+                      {failed && (
+                        <div className="why">
+                          {failed.error ? (
+                            <p className="bad">{failed.error}</p>
+                          ) : (
+                            failed.checks
+                              .filter((k) => !k.ok)
+                              .map((k, j) => (
+                                <p key={j} className="bad">
+                                  ✗ {k.label}
+                                </p>
+                              ))
+                          )}
+                          {failed.tools?.length ? <small className="muted">Tools used: {failed.tools.join(", ")}</small> : null}
+                          {failed.text && <pre>{failed.text.slice(0, 2000)}</pre>}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+                {r.triggers.map((tr) => (
+                  <li key={tr.prompt}>
+                    <span className="dots">
+                      {tr.picks.map((p, j) => (
+                        <i key={j} className={p === (tr.should === "use") ? "good" : "bad"} />
+                      ))}
+                    </span>
+                    <strong>{tr.should === "use" ? "Should use" : "Should skip"}:</strong> <span className="muted">{tr.prompt}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
 function Placeholder({ title, text }: { title: string; text: string }) {
   return (
     <div className="placeholder">
@@ -1923,7 +2399,7 @@ function MainView({ w }: { w: Workspace }) {
     case "review":
       return <ReviewView w={w} />;
     case "tests":
-      return <Placeholder title="Tests" text="Tests live in this skill's evals folder. The test runner is on its way." />;
+      return <TestsView w={w} />;
     case "cost":
       return <CostView w={w} />;
     case "history":

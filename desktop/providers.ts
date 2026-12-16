@@ -149,6 +149,56 @@ export class Providers {
     const r = await this.anthropic().messages.countTokens({ model, messages: [{ role: "user", content: text || " " }] });
     return r.input_tokens;
   }
+  /**
+   * Runs a request with tools on the Anthropic API, executing each tool call
+   * with `run` until the model answers or `maxTurns` is reached.
+   */
+  async agent(
+    req: ChatRequest,
+    tools: Anthropic.Beta.BetaTool[],
+    run: (name: string, input: Record<string, unknown>) => Promise<string>,
+    maxTurns = 8,
+  ): Promise<ChatResult & { tools: string[] }> {
+    const start = Date.now();
+    const client = this.anthropic();
+    const messages: Anthropic.Beta.BetaMessageParam[] = req.messages.map((m) => ({ role: m.role, content: m.content }));
+    const usage: Usage = { input: 0, output: 0, cacheRead: 0 };
+    const calls: string[] = [];
+    const fallback = FALLBACK_MODELS.has(req.model);
+    for (let turn = 0; ; turn++) {
+      const r = await client.beta.messages.create({
+        model: req.model,
+        max_tokens: req.maxTokens ?? 16000,
+        ...(req.system ? { system: req.system } : {}),
+        ...(req.effort ? { output_config: { effort: req.effort } } : {}),
+        ...(fallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
+        tools: turn < maxTurns ? tools : [],
+        messages,
+      });
+      usage.input += r.usage.input_tokens;
+      usage.output += r.usage.output_tokens;
+      usage.cacheRead! += r.usage.cache_read_input_tokens ?? 0;
+      if (r.stop_reason === "refusal")
+        throw Error("The model declined this request" + (r.stop_details?.explanation ? ": " + r.stop_details.explanation : "."));
+      const uses = r.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+      if (r.stop_reason !== "tool_use" || !uses.length) {
+        const text = r.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+        return { text, model: r.model, usage, ms: Date.now() - start, stop: r.stop_reason ?? "", tools: calls };
+      }
+      messages.push({ role: "assistant", content: r.content });
+      const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+      for (const u of uses) {
+        const input = (u.input ?? {}) as Record<string, unknown>;
+        calls.push(u.name + (typeof input.path === "string" ? " " + input.path : ""));
+        try {
+          results.push({ type: "tool_result", tool_use_id: u.id, content: await run(u.name, input) });
+        } catch (e) {
+          results.push({ type: "tool_result", tool_use_id: u.id, content: (e as Error).message, is_error: true });
+        }
+      }
+      messages.push({ role: "user", content: results });
+    }
+  }
   async chat(req: ChatRequest): Promise<ChatResult> {
     const start = Date.now();
     const done = (r: Omit<ChatResult, "ms">): ChatResult => ({ ...r, ms: Date.now() - start });
