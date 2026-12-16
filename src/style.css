@@ -117,6 +117,17 @@ header button {
   -webkit-app-region: no-drag;
   color: var(--accent);
 }
+header button.on {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+header button.on:hover {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
 header img {
   width: 24px;
   height: 24px;
@@ -1463,13 +1474,46 @@ kbd {
 }
 /* Assistant ---------------------------------------------------------------- */
 .assistant {
-  width: 360px;
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--line);
   background: var(--panel);
   min-height: 0;
+}
+.assistant-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.assistant-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.assistant-resize:hover::after,
+.assistant-resize:focus-visible::after,
+body.resizing .assistant-resize::after {
+  background: var(--accent);
+}
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.resizing * {
+  cursor: col-resize !important;
 }
 .assistant-head {
   display: flex;
@@ -2033,6 +2077,30 @@ kbd {
   justify-content: space-between;
   gap: 10px;
   padding: 3px 0;
+}
+.profile-list.models li {
+  flex-direction: column;
+  gap: 1px;
+}
+.profile-list.models li > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.profile-list.models small {
+  font-size: 12px;
+}
+.model-group {
+  margin: 10px 0 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.badge.muted {
+  font-size: 10.5px;
+  padding: 0 6px;
 }
 .dots i.err {
   background: var(--muted);

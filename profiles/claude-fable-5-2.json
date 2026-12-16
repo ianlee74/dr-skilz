@@ -4,12 +4,12 @@
   "family": "Fable",
   "defaultEffort": "high",
   "pricing": {
-    "input": 8.0,
-    "output": 40.0,
+    "input": 8,
+    "output": 40,
     "cacheRead": 0.2,
-    "verified": "2026-11-03"
+    "verified": "2026-12-16"
   },
-  "thinking": "Always on. Start at high effort; higher levels help unevenly.",
+  "thinking": "Always on (adaptive) and can't be turned off. Effort defaults to high; higher levels help unevenly.",
   "provider": "anthropic",
   "contextWindow": 1000000,
   "maxOutput": 128000,
@@ -21,6 +21,6 @@
     "max"
   ],
   "tokenizer": "Claude (Opus 4.7 and later)",
-  "source": "Anthropic model and pricing documentation",
-  "updated": "2026-11-03"
+  "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
+  "updated": "2026-12-16T12:00Z"
 }

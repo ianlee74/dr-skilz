@@ -1,0 +1,20 @@
+{
+  "id": "qwen3",
+  "name": "Qwen3 (Ollama)",
+  "family": "Qwen",
+  "provider": "ollama",
+  "defaultEffort": null,
+  "effort": [],
+  "contextWindow": 40000,
+  "maxOutput": null,
+  "tokenizer": "Qwen",
+  "pricing": {
+    "input": 0,
+    "output": 0,
+    "verified": "2026-12-16",
+    "note": "Runs on your computer, so there's no per-token cost."
+  },
+  "thinking": "Has thinking and non-thinking modes.",
+  "source": "Ollama library page (ollama.com/library/qwen3); context is for the default 8B tag (4B, 30B and 235B tags have 256K)",
+  "updated": "2026-12-16T12:00Z"
+}

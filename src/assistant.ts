@@ -1,12 +1,18 @@
 import type { Profile } from "./profiles";
 export type Turn = { role: "user" | "assistant"; content: string };
 export type Context = {
-  kind: "skill" | "prompt" | "folder";
-  name: string;
-  files: string[];
-  rel: string;
-  text: string;
+  kind?: "skill" | "prompt" | "folder";
+  name?: string;
+  files?: string[];
+  /** The open file, when there is one. */
+  rel?: string;
+  /** The open file's text, only when it is sent. */
+  text?: string;
   selection?: string;
+  /** The page on screen ("Review", "Tests", "Settings"...); absent on Edit. */
+  page?: string;
+  /** The visible text of that page. */
+  screen?: string;
 };
 export type Segment = { type: "text"; body: string } | { type: "code"; lang: string; file?: string; body: string };
 export type Suggestion = { quote: string; kind: "reword" | "remove"; why: string; rewrite?: string };
@@ -15,7 +21,9 @@ const ROLE = `You are the assistant inside Dr Skilz, an editor for AI skills and
 
 The person you help may not be technical. Explain in plain words, briefly, and say why a change helps (consistency, fewer tokens, less confusion). Do as much of the work for them as you can.
 
-When you propose text they can use, put it in a fenced code block. To replace a whole file, open the fence with \`\`\`file:<path> using the path shown in the context, and include the complete new file. Use an ordinary fence for a snippet to insert.`;
+When you propose text they can use, put it in a fenced code block. To replace a whole file, open the fence with \`\`\`file:<path> using the path shown in the context, and include the complete new file. Use an ordinary fence for a snippet to insert.
+
+The context may include the page the person is looking at ("On screen"). Answer questions about that page from its text. If no file is open, don't propose file replacements.`;
 
 export function systemPrompt(target?: Profile) {
   if (!target) return ROLE;
@@ -26,20 +34,25 @@ The skill will run on ${target.name}. Advice for writing for it:
 ${target.guide.trim()}`;
 }
 /** The working state the assistant sees with each question. */
-export function contextBlock(c: Context, limit = 60_000) {
-  const text = c.text.length > limit ? c.text.slice(0, limit) + "\n[file truncated]" : c.text;
-  return [
-    `<${c.kind} name="${c.name}">`,
-    c.files.length ? `Files:\n${c.files.map((f) => "- " + f).join("\n")}` : "",
-    `Open file: ${c.rel}`,
-    "```",
-    text,
-    "```",
-    c.selection ? `Selected text:\n"""\n${c.selection}\n"""` : "",
-    `</${c.kind}>`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+export function contextBlock(c: Context, limit = 60_000, screenLimit = 20_000) {
+  const workspace = !!c.kind && c.name !== undefined;
+  const tag = workspace ? c.kind! : "app";
+  const out: string[] = [workspace ? `<${tag} name="${c.name}">` : `<${tag}>`];
+  if (!workspace) out.push("No skill or prompt is open.");
+  if (c.files?.length) out.push(`Files:\n${c.files.map((f) => "- " + f).join("\n")}`);
+  if (c.rel) out.push(`Open file: ${c.rel}`);
+  if (c.rel && c.text !== undefined) {
+    const text = c.text.length > limit ? c.text.slice(0, limit) + "\n[file truncated]" : c.text;
+    out.push("```", text, "```");
+  }
+  if (c.selection) out.push(`Selected text:\n"""\n${c.selection}\n"""`);
+  if (c.page) {
+    const s = c.screen ?? "";
+    const screen = s.length > screenLimit ? s.slice(0, screenLimit) + "\n[screen truncated]" : s;
+    out.push(`On screen: ${c.page}`, '"""', screen, '"""');
+  }
+  out.push(`</${tag}>`);
+  return out.filter(Boolean).join("\n");
 }
 /** Builds the messages for a request: history plus the latest question with fresh context. */
 export function messagesFor(history: Turn[], question: string, c: Context): Turn[] {

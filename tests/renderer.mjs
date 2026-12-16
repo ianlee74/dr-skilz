@@ -105,6 +105,22 @@ try {
             ],
             problems: [],
           };
+        if (a === "catalog" || a === "refreshCatalog") {
+          (window.catalogCalls ||= []).push([a, b]);
+          return {
+            models: [
+              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 4, output: 20, verified: "2026-12-16" }, priceFrom: "vendor", updated: "2026-11-03", offeredBy: ["anthropic"] },
+              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", effort: ["low", "medium", "high"], defaultEffort: "medium", pricing: { input: 0.1, output: 0.5, verified: null }, priceFrom: "profile", updated: "2026-11-03" },
+              { id: "gpt-6-sol", name: "GPT-6 Sol", provider: "openai", guide: "Be direct.", effort: [], defaultEffort: null, pricing: { input: null, output: null, verified: null }, updated: "2026-12-16", offeredBy: ["codex"] },
+              { id: "gpt-7", name: "gpt-7", provider: "openai", guide: "", effort: [], defaultEffort: null, pricing: { input: null, output: null, verified: null }, updated: "", profiled: false, offeredBy: ["codex"] },
+            ],
+            problems: a === "refreshCatalog" && b ? ["OpenAI API"] : [],
+            stale: a === "refreshCatalog" && b ? "2026-12-15" : null,
+            at: 0,
+            codexOnly: ["gpt-6-sol", "gpt-7"],
+            claudeCodeOnly: [],
+          };
+        }
         if (a === "chat" && b.provider === "codex") return { text: "OK", model: "Codex default", usage: { input: 1, output: 1 }, ms: 2100, stop: "end_turn" };
         if (a === "chat") {
           window.lastChat = b;
@@ -352,18 +368,69 @@ try {
     await codex.getByRole("checkbox").check();
     await p.waitForFunction(() => sessionStorage.prefer === "1");
     assert.ok(await codex.getByRole("checkbox").isChecked());
-    const prof = p.getByRole("region", { name: "Model profiles" });
-    assert.match(await prof.innerText(), /Claude Opus 5\.5\s+updated 2026-11-03 · price checked 2026-11-03[\s\S]*price not verified/);
-    await prof.getByRole("button", { name: "Check for updated profiles" }).click();
-    await prof.getByText("Updated: claude-opus-5-5").waitFor();
+    // Saving a key and changing the preference ask for a fresh model list.
+    assert.ok(await p.evaluate(() => window.catalogCalls.filter(([a, force]) => a === "refreshCatalog" && force).length >= 2));
+    const prof = p.getByRole("region", { name: "Models" });
+    const models = await prof.innerText();
+    assert.match(models, /Claude Opus 5\.5\s+\$4 in · \$20 out per million tokens · from Anthropic's pricing page, 2026-12-16 · profile updated 2026-11-03/);
+    assert.match(models, /OpenAI[\s\S]*GPT-6 Sol\s+price not verified · profile updated 2026-12-16[\s\S]*gpt-7\s*no profile\s+price not verified/i);
+    const openaiRows = prof.getByRole("list", { name: "OpenAI models" });
+    await openaiRows.getByText("no profile").waitFor();
+    // The assistant dropdown lists every model, grouped, and an unprofiled one can be chosen.
+    const pickModel = p.getByLabel("Assistant model");
+    assert.deepEqual(await pickModel.locator("optgroup").evaluateAll((g) => g.map((x) => x.label)), ["Claude", "OpenAI"]);
+    const gpt7 = pickModel.locator("option", { hasText: "gpt-7 (no profile)" });
+    assert.equal(await gpt7.isDisabled(), false, "Codex is ready");
+    await pickModel.selectOption("gpt-7");
+    await p.waitForFunction(() => window.session.assistantModel === "gpt-7");
+    await pickModel.selectOption("claude-opus-5-5");
+    await p.waitForFunction(() => window.session.assistantModel === "claude-opus-5-5");
+    await prof.getByRole("button", { name: "Check for new models and profiles" }).click();
+    await prof.getByText("Updated profiles: claude-opus-5-5. 4 models listed. Couldn't reach OpenAI API. Showing the last list from 2026-12-15.").waitFor();
     await p.getByRole("tab", { name: "About", exact: true }).click();
     await p.getByText("Version 1.2.3").waitFor();
     await p.getByRole("button", { name: "Check for updates" }).click();
     await p.locator('[role="status"]').filter({ hasText: "Dr Skilz is up to date." }).waitFor();
     await p.keyboard.press("Escape");
     await p.waitForSelector(".ProseMirror");
-    // Assistant: suggestions with reasons, accept one; snippets insert or replace a file.
+    // The title-bar button shows and hides the assistant.
     const panel = p.getByRole("complementary", { name: "Assistant" });
+    const toggle = p.locator('header [aria-label="Assistant"]');
+    assert.ok(await toggle.isVisible());
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    await toggle.click();
+    await panel.waitFor({ state: "detached" });
+    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    await p.waitForFunction(() => window.session.assistant === false);
+    await toggle.click();
+    await panel.waitFor();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    // Its left edge resizes it, with the keyboard or the mouse, and the width is kept.
+    const handle = p.locator('[aria-label="Resize assistant"]');
+    const panelWidth = async () => Math.round((await panel.boundingBox()).width);
+    assert.equal(await panelWidth(), 360);
+    assert.equal(await handle.getAttribute("aria-valuemin"), "280");
+    assert.equal(await handle.getAttribute("aria-valuemax"), "768");
+    assert.equal(await handle.getAttribute("aria-valuenow"), "360");
+    await handle.focus();
+    await p.keyboard.press("ArrowLeft");
+    await p.keyboard.press("ArrowLeft");
+    assert.equal(await panelWidth(), 400);
+    await p.waitForFunction(() => window.session.assistantWidth === 400);
+    await handle.dblclick();
+    await p.waitForFunction(() => window.session.assistantWidth === 360);
+    assert.equal(await panelWidth(), 360);
+    const hb = await handle.boundingBox();
+    await p.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+    await p.mouse.down();
+    // Far past the left edge: the panel stops at 60% of the 1280px window.
+    await p.mouse.move(0, hb.y + hb.height / 2, { steps: 5 });
+    await p.mouse.up();
+    assert.equal(await panelWidth(), Math.floor(1280 * 0.6));
+    await p.waitForFunction(() => window.session.assistantWidth === 768);
+    await handle.dblclick();
+    await p.waitForFunction(() => window.session.assistantWidth === 360);
+    // Assistant: suggestions with reasons, accept one; snippets insert or replace a file.
     assert.equal(await panel.locator(".assistant-note").count(), 0, "provider is set up");
     await p.locator(".node", { hasText: "SKILL.md" }).click();
     await panel.getByRole("button", { name: "Suggest improvements" }).click();
@@ -448,6 +515,45 @@ try {
     if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
     assert.match(await p.locator(".case-results").first().innerText(), /✗ Includes “vendor”[\s\S]*Tools used: read_file references\/fields\.md/);
     assert.match(await p.locator(".metrics").innerText(), /50%[\s\S]*\$0\.000[12][\s\S]*1\.2s[\s\S]*1\.1k[\s\S]*Claude Haiku 5\.5 · low · 2 runs/);
+    // The assistant answers about the page on screen, not just the open file.
+    const lastAsk = () => p.evaluate(() => window.lastChat.messages.at(-1).content);
+    await panel.getByLabel("Ask the assistant").fill("How many cases are there?");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.lastChat.messages.at(-1).content.endsWith("How many cases are there?"));
+    const onTests = await lastAsk();
+    assert.match(onTests, /On screen: Tests[\s\S]*How many cases are there\?$/);
+    assert.match(onTests, /ACME invoice/);
+    // A select sends only its chosen option, never the whole list.
+    assert.match(onTests, /Model 1: Claude Haiku 5\.5/);
+    assert.match(onTests, /Effort 1: low effort/);
+    assert.doesNotMatch(onTests, /high effort/);
+    assert.doesNotMatch(onTests, /```/, "the file text isn't sent on Tests");
+    await panel.locator(".thinking").waitFor({ state: "detached" });
+    // On Settings the panel stays, sees the Settings page, and never a typed key.
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("heading", { name: "Settings" }).waitFor();
+    await panel.waitFor();
+    assert.ok(await toggle.isVisible());
+    await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+    await p.getByRole("region", { name: "Anthropic API" }).getByLabel("Anthropic API key").fill("sk-test-secret");
+    assert.equal(await panel.locator(".assistant-note button").count(), 0);
+    await panel.getByLabel("Ask the assistant").fill("Which providers are ready?");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.lastChat.messages.at(-1).content.endsWith("Which providers are ready?"));
+    const onSettings = await lastAsk();
+    assert.match(onSettings, /On screen: Settings/);
+    assert.match(onSettings, /AI providers/);
+    assert.match(onSettings, /Anthropic API/);
+    assert.doesNotMatch(onSettings, /sk-test-secret/);
+    assert.doesNotMatch(onSettings, /Each case is a sample request/);
+    await panel.locator(".thinking").waitFor({ state: "detached" });
+    // The shortcut toggles the panel on Settings too.
+    await p.keyboard.press("ControlOrMeta+Shift+A");
+    await panel.waitFor({ state: "detached" });
+    await p.keyboard.press("ControlOrMeta+Shift+A");
+    await panel.waitFor();
+    await p.keyboard.press("Escape");
+    await p.locator(".view.tests").waitFor();
     // Commit writes the tests and their results into evals/.
     await p.click(".side-actions .primary");
     await p.waitForSelector("dialog.confirm[open]");
@@ -458,6 +564,21 @@ try {
     // New skill: describe it, answer the assistant's questions, pick a folder.
     await p.evaluate(() => window.command("Close Skill"));
     await p.waitForSelector(".welcome");
+    // On Welcome the assistant answers about the page; file actions are off.
+    assert.ok(await panel.getByLabel("Ask the assistant").isEnabled());
+    assert.ok(await panel.getByRole("button", { name: "Suggest improvements" }).isDisabled());
+    assert.ok(await panel.getByRole("button", { name: "Explain" }).isDisabled());
+    assert.equal(await panel.getByLabel("Model this skill is written for").count(), 0);
+    await panel.getByText("Ask how to get started, or anything about what you see here.").waitFor();
+    await panel.getByLabel("Ask the assistant").fill("Where do I start?");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.lastChat.messages.at(-1).content.endsWith("Where do I start?"));
+    const onWelcome = await lastAsk();
+    assert.ok(onWelcome.startsWith("<app>"));
+    assert.match(onWelcome, /On screen: Welcome/);
+    assert.match(onWelcome, /What do you want an AI to do\?/);
+    await panel.locator(".msg.assistant").last().waitFor();
+    assert.equal(await panel.getByRole("button", { name: "Insert" }).count(), 0, "no file actions without a workspace");
     await p.fill("#describe", "Read the totals off shop receipts");
     await p.getByRole("button", { name: "Build a skill" }).click();
     await p.getByText("What should it return?").waitFor();
@@ -480,6 +601,36 @@ try {
     await p.keyboard.press("Escape");
     await p.click(".notes-dialog button.primary");
     await p.waitForSelector(".notes-dialog", { state: "detached" });
+    // A model without a profile runs the assistant; its cost shows as unknown.
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+    await p.getByLabel("Assistant model").selectOption("gpt-7");
+    await p.waitForFunction(() => window.session?.assistantModel === "gpt-7");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".ProseMirror");
+    const side = p.getByRole("complementary", { name: "Assistant" });
+    assert.equal(await side.locator(".assistant-note").count(), 0, "Codex runs gpt-7");
+    await side.getByLabel("Ask the assistant").fill("Anything to fix?");
+    await p.keyboard.press("Enter");
+    await side.locator(".msg.assistant", { hasText: "gpt-7 · 1.5s · price unknown" }).waitFor();
+    assert.deepEqual(await p.evaluate(() => [window.lastChat.provider, window.lastChat.model]), ["openai", "gpt-7"]);
+    // A chosen model that no provider lists any more stays selected, marked as not available.
+    await p.evaluate(() => {
+      delete sessionStorage.notes;
+      const saved = JSON.parse(sessionStorage.session);
+      sessionStorage.session = JSON.stringify({ ...saved, assistantModel: "gpt-retired" });
+      // Keep the page from saving its own session over this one as it unloads.
+      window.drskilz.persist = () => "";
+    });
+    await p.reload();
+    await p.waitForSelector(".ProseMirror");
+    await p.getByRole("complementary", { name: "Assistant" }).getByText("The assistant's model, gpt-retired, isn't available now.").waitFor();
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+    const stale = p.getByLabel("Assistant model");
+    await stale.locator("option", { hasText: "gpt-retired (not available now)" }).waitFor({ state: "attached" });
+    assert.equal(await stale.inputValue(), "gpt-retired");
+    await p.keyboard.press("Escape");
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
     console.log("Renderer passed");
   } catch (e) {

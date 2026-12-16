@@ -8,7 +8,7 @@ Dr Skilz is a fork of [Markus](https://github.com/ianlee74/markus), a frameless 
 
 - **One skill at a time.** Open a skill folder (`SKILL.md` with `scripts/`, `references/` and `evals/`) or a single prompt file. Switch between recent skills with Ctrl+P and flip back with Ctrl+Tab.
 - **Build a new skill by answering a few questions.** Describe what you want; the assistant asks what it needs to know, then writes the skill and its tests.
-- **An expert assistant** that knows each model's preferences. It suggests rewrites with a reason for each, writes snippets you can insert or apply, and answers questions about the open file or the selection.
+- **An expert assistant** that knows each model's preferences. It suggests rewrites with a reason for each, writes snippets you can insert or apply, and answers questions about the open file, the selection, or whatever page you're on (review, tests, costs, history or settings). Show or hide it from the title bar (Ctrl+Shift+A) and drag its edge to make it wider.
 - **Review for a chosen model:** a scorecard, comments you can apply, or a full rewrite as a diff.
 - **Tokens and cost:** what the model reads and when, and the cost per run on every model.
 - **Tests** in the skill's `evals/` folder. Each case runs several times on each model and effort level you pick, with must-include and must-avoid checks, rubrics scored by a judge model, and trigger tests. Claude runs can run the skill's scripts in a temporary copy of the folder.
@@ -18,6 +18,8 @@ Dr Skilz is a fork of [Markus](https://github.com/ianlee74/markus), a frameless 
 ## Model profiles
 
 Each model Dr Skilz knows about has a profile in [profiles/](profiles/): prices, limits, effort levels and prompting guidance. Installed copies download newer profiles from `main` once a day (or from Settings → AI providers), so profile updates don't need a release.
+
+Settings → AI providers also lists every chat model your connected providers offer, including new ones without a profile yet. Those can be used as the assistant model; they have no writing guidance and show "price not verified" until a profile adds a price. Claude prices are read from Anthropic's pricing page when Dr Skilz can reach it, and the last prices read are kept when it can't. GPT prices come from the profiles.
 
 The [knowledge-refresh skill](plugins/dr-skilz/skills/knowledge-refresh/SKILL.md) checks each model against its vendor's documentation, updates the profiles and opens a pull request. It ships in the `dr-skilz` Claude Code plugin from this repository:
 

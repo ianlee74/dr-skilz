@@ -4,10 +4,10 @@
   "family": "Opus",
   "defaultEffort": "medium",
   "pricing": {
-    "input": 4.0,
-    "output": 20.0,
+    "input": 4,
+    "output": 20,
     "cacheRead": 0.2,
-    "verified": "2026-11-03"
+    "verified": "2026-12-16"
   },
   "thinking": "Always on. Depth is set by effort, which defaults to medium.",
   "provider": "anthropic",
@@ -21,6 +21,6 @@
     "max"
   ],
   "tokenizer": "Claude (Opus 4.7 and later)",
-  "source": "Anthropic model and pricing documentation",
-  "updated": "2026-11-03"
+  "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
+  "updated": "2026-12-16T12:00Z"
 }

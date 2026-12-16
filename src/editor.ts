@@ -19,6 +19,11 @@ export type Controller = {
   search: (q: string, step: number) => string;
   ready: () => Promise<unknown>;
 };
+/** True while the user is typing in some other field, which an editor shouldn't take focus from. */
+export function typingElsewhere() {
+  const a = document.activeElement as HTMLElement | null;
+  return !!a && (a.matches("input, textarea, select") || a.isContentEditable);
+}
 export const tasks: Record<string, string> = {
   Heading: "## …",
   Bold: "**…**",

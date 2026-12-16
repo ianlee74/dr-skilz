@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import fs from "node:fs";
 import { atomic } from "./files.ts";
-import { findCli, spawnCli, claudeCode, codex, codexModels, type Cli, type CliRun, type Spawner } from "./cli.ts";
+import { findCli, spawnCli, claudeCode, codex, codexModelList, type Cli, type CliRun, type Spawner } from "./cli.ts";
 
 export type ProviderId = "anthropic" | "openai" | "ollama" | "claude-code" | "codex";
 export type Message = { role: "user" | "assistant"; content: string };
@@ -40,9 +40,13 @@ export type CliTools = { find: (name: Cli) => string | null; spawn: Spawner };
 export const DEFAULT_OLLAMA = "http://localhost:11434";
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
   anthropic: "claude-opus-5-5",
-  openai: "gpt-5",
+  openai: "gpt-6.2-sol",
   ollama: "llama3.2",
 };
+/** A model a provider lists: its id and, when the provider gives one, its name. */
+export type ListedModel = { id: string; name?: string };
+/** The models Claude Code runs (it has no list to read). */
+export const CLAUDE_CODE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 const SUBSCRIPTION = { anthropic: "claude-code", openai: "codex" } as const;
 // Models that accept server-side refusal fallbacks.
 const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"]);
@@ -67,11 +71,20 @@ export class Providers {
   private hasKey(p: "anthropic" | "openai") {
     return !!this.key(p) || !!process.env[p === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"];
   }
-  /** Which provider actually runs a request: a subscription when it's preferred, or when there's no API key. */
-  route(p: ProviderId): ProviderId {
+  /** Model ids that only a subscription offers (the API doesn't list them). */
+  private subOnly: Record<"claude-code" | "codex", Set<string>> = { "claude-code": new Set(), codex: new Set() };
+  setSubscriptionOnly(ids: { codex: string[]; "claude-code": string[] }) {
+    this.subOnly = { codex: new Set(ids.codex ?? []), "claude-code": new Set(ids["claude-code"] ?? []) };
+  }
+  /**
+   * Which provider actually runs a request: a subscription when it's preferred, when there's no
+   * API key, or when the model is one only the subscription offers.
+   */
+  route(p: ProviderId, model?: string): ProviderId {
     if (p !== "anthropic" && p !== "openai") return p;
     const sub = SUBSCRIPTION[p];
     if (!this.cli.find(sub === "claude-code" ? "claude" : "codex")) return p;
+    if (model && this.subOnly[sub].has(model)) return sub;
     return this.load().prefer?.[p] || !this.hasKey(p) ? sub : p;
   }
   /** Runs a request through Claude Code or Codex, optionally letting it read files in `run.cwd`. */
@@ -176,21 +189,29 @@ export class Providers {
     return k;
   }
   async models(id: ProviderId): Promise<string[]> {
+    return (await this.modelList(id)).map((m) => m.id);
+  }
+  /**
+   * The models a provider offers now, with the name it gives them. OpenAI's list is cut to chat
+   * models (see `openaiChatModels`); Codex's skips hidden models. `timeoutMs` bounds each read.
+   */
+  async modelList(id: ProviderId, timeoutMs = 120_000): Promise<ListedModel[]> {
     if (id === "anthropic") {
-      const out: string[] = [];
-      for await (const m of this.anthropic().models.list()) out.push(m.id);
+      const out: ListedModel[] = [];
+      const client = this.anthropic();
+      for await (const m of client.models.list({}, { timeout: timeoutMs })) out.push({ id: m.id, name: m.display_name });
       return out;
     }
     if (id === "openai") {
-      const r = await this.json("https://api.openai.com/v1/models", { headers: { Authorization: "Bearer " + this.openaiKey() } });
-      return (r.data ?? []).map((m: { id: string }) => m.id).sort();
+      const r = await this.json("https://api.openai.com/v1/models", { headers: { Authorization: "Bearer " + this.openaiKey() } }, timeoutMs);
+      return openaiChatModels(r).map((m) => ({ id: m }));
     }
     if (id === "ollama") {
-      const r = await this.json(this.ollamaUrl() + "/api/tags");
-      return (r.models ?? []).map((m: { name: string }) => m.name);
+      const r = await this.json(this.ollamaUrl() + "/api/tags", undefined, timeoutMs);
+      return (r.models ?? []).map((m: { name: string }) => ({ id: m.name }));
     }
-    if (id === "claude-code") return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
-    return codexModels();
+    if (id === "claude-code") return CLAUDE_CODE_MODELS.map((m) => ({ id: m }));
+    return codexModelList();
   }
   /** Exact input-token count from Anthropic's free counting endpoint. */
   async countTokens(model: string, text: string): Promise<number> {
@@ -250,7 +271,7 @@ export class Providers {
     }
   }
   async chat(req: ChatRequest): Promise<ChatResult> {
-    const via = this.route(req.provider);
+    const via = this.route(req.provider, req.model);
     if (via === "claude-code" || via === "codex") return this.viaCli(via, req);
     const start = Date.now();
     const done = (r: Omit<ChatResult, "ms">): ChatResult => ({ ...r, ms: Date.now() - start });
@@ -295,10 +316,10 @@ export class Providers {
     }
     throw Error("Unknown provider " + req.provider);
   }
-  private async json(url: string, init?: RequestInit) {
+  private async json(url: string, init?: RequestInit, timeoutMs = 120_000) {
     let res: Response;
     try {
-      res = await this.fetcher(url, { ...init, signal: AbortSignal.timeout(120_000) });
+      res = await this.fetcher(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) {
       throw Error(url.startsWith(this.ollamaUrl()) ? `Can't reach Ollama at ${this.ollamaUrl()}. Is it running?` : String(e));
     }
@@ -306,6 +327,28 @@ export class Providers {
     if (!res.ok) throw Error(body?.error?.message ?? body?.error ?? `Request failed (${res.status}).`);
     return body;
   }
+}
+/** Models that aren't for chat: embeddings, speech, moderation, realtime and legacy completions (night-shift's rule). */
+const NOT_TEXT = /embedding|tts|whisper|transcribe|moderation|audio|realtime|search-preview|davinci|babbage/i;
+/**
+ * The chat models in an OpenAI `/v1/models` answer: GPT, ChatGPT, Codex and o-series ids, without
+ * speech, image or other non-text models, and without dated snapshots of a model that is listed
+ * itself. Newest first by `created`, then by id.
+ */
+export function openaiChatModels(body: any): string[] {
+  const rows: { id: string; created: number }[] = (Array.isArray(body?.data) ? body.data : [])
+    .filter((m: any) => m && typeof m.id === "string")
+    .map((m: any) => ({ id: m.id, created: typeof m.created === "number" ? m.created : 0 }))
+    .filter((m: { id: string }) => /^(gpt-|chatgpt-|codex-|o\d)/i.test(m.id) && !NOT_TEXT.test(m.id) && !/image|dall-e/i.test(m.id));
+  const ids = new Set(rows.map((m) => m.id));
+  const snapshotOf = (id: string) => /^(.+?)-(\d{4}-\d{2}-\d{2}|\d{4})$/.exec(id)?.[1];
+  return rows
+    .filter((m) => {
+      const base = snapshotOf(m.id);
+      return !base || !ids.has(base);
+    })
+    .sort((a, b) => b.created - a.created || a.id.localeCompare(b.id))
+    .map((m) => m.id);
 }
 export function parseOpenAI(r: any): Omit<ChatResult, "ms"> {
   const c = r.choices?.[0];

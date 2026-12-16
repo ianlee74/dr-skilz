@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { atomic, restore, snapshot, read, tree } from "./files";
 import { Providers, type ProviderId } from "./providers.ts";
 import { loadProfiles, refreshProfiles } from "./profiles.ts";
+import { loadCatalog, refreshCatalog, type Catalog } from "./catalog.ts";
 import { runCase } from "./runner.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
@@ -38,6 +39,32 @@ const profileDirs = () => [
   app.isPackaged ? path.join(process.resourcesPath, "profiles") : path.join(app.getAppPath(), "profiles"),
   path.join(app.getPath("userData"), "profiles"),
 ];
+const modelsCache = path.join(app.getPath("userData"), "models-cache.json");
+/** Tells the router which models only a subscription offers. */
+function useCatalog(c: Catalog) {
+  providers.setSubscriptionOnly({ codex: c.codexOnly, "claude-code": c.claudeCodeOnly });
+  return c;
+}
+// One catalog refresh at a time: a second caller gets the one in flight. A forced refresh asked for
+// while an unforced one runs follows it, so a new key's models aren't missed.
+let catalogRefresh: { run: Promise<Catalog>; force: boolean } | null = null;
+function refreshModels(force: boolean): Promise<Catalog> {
+  if (catalogRefresh && (catalogRefresh.force || !force)) return catalogRefresh.run;
+  const before = catalogRefresh?.run.catch(() => null) ?? Promise.resolve(null);
+  const job = {
+    force,
+    run: before
+      .then(() =>
+        refreshCatalog({ profiles: loadProfiles(profileDirs()).profiles, providers, cacheFile: modelsCache, fetcher: (u, i) => net.fetch(String(u), i), force }),
+      )
+      .then(useCatalog)
+      .finally(() => {
+        if (catalogRefresh === job) catalogRefresh = null;
+      }),
+  };
+  catalogRefresh = job;
+  return job.run;
+}
 // The folder last chosen for a new skill or prompt; creation is allowed only there.
 let location = "";
 const historyDir = path.join(app.getPath("userData"), "history");
@@ -387,6 +414,10 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       atomic(stamp, new Date().toISOString());
       return r;
     }
+    case "catalog":
+      return useCatalog(loadCatalog(loadProfiles(profileDirs()).profiles, modelsCache));
+    case "refreshCatalog":
+      return refreshModels(!!a);
     case "providers":
       return providers.status();
     case "setKey":
@@ -576,6 +607,11 @@ else {
       themeResponse(themes, request.url),
     );
     receive(process.argv.slice(app.isPackaged ? 1 : 2));
+    try {
+      useCatalog(loadCatalog(loadProfiles(profileDirs()).profiles, modelsCache));
+    } catch (e) {
+      console.error(e);
+    }
     protocol.handle("markasset", async (req) => {
       const u = new URL(req.url),
         dir = assetRoots.get(u.hostname);

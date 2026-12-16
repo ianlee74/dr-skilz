@@ -1,0 +1,16 @@
+# 0013: GPT models not listed (#13)
+
+**Built.** Settings → AI providers now lists every chat model the connected providers offer, not only the ones with a profile file. A main-process model catalog (`desktop/catalog.ts`) merges the profiles, each provider's live list (OpenAI `/v1/models`, Anthropic `models.list()`, Codex's `models_cache.json`, Claude Code's fixed list, Ollama `/api/tags`), Anthropic's pricing page (`desktop/price-pages.ts`, ported from night-shift) and the last catalog it built (`userData/models-cache.json`). The `catalog` IPC call answers from the cache; `refreshCatalog(force)` reads the network at most once an hour unless forced. "Model profiles" became "Models", grouped Claude/OpenAI/Ollama with price and source per row. The assistant dropdown lists the catalog, marking "(no profile)" and "(not available now)". `profileOf` in `src/app.tsx` resolves catalog rows, so an unprofiled model works as the assistant (cost shows "price unknown").
+
+**Decisions.**
+- **Prices are never invented.** Order: Anthropic's page read now; then the earlier page read or the profile price, whichever has the later `verified` date (so a newer profile isn't hidden by an old read); then night-shift's dated built-in Anthropic copy; then "free" for local Ollama; otherwise "price not verified".
+- **GPT prices come only from profiles.** Turned down: a built-in OpenAI price table (no verified source in either project) and reading OpenAI's pricing page (possible follow-up). Every GPT model shows "price not verified" until a profile adds one.
+- **Unprofiled models are in-memory rows**, never written as profile files. Turned down: generating generic profiles.
+- **"Owned" means "has a profile".** `owned_by` isn't used. The OpenAI list keeps `gpt-`/`chatgpt-`/`codex-`/`o<digit>` ids and drops night-shift's `NOT_TEXT` models, image models and dated snapshots of listed bases. It is sorted newest first.
+- **Codex keeps reading the cache file** and skips `visibility: "hide"` and sorts by `priority`. A real cache file was checked and has these fields. Turned down: running `codex debug models`, which would start a process.
+- **Claude dated ids fold into their base id;** Ollama `:latest` matches its profile. Rows are keyed `provider/id`.
+- **Routing:** an id that only Codex (or Claude Code) offers goes to the subscription even when an API key is saved, because the API would reject it.
+- **Resilience:** sources are read with `Promise.allSettled` and 15 s timeouts (3 s for Ollama). A failed source keeps its cached list and is named in a "Couldn't reach …" line. A corrupt cache is ignored. There are no network reads under `DRSKILZ_TEST_HOME` or `DRSKILZ_NO_NETWORK_MODELS=1`. Only one refresh runs at a time.
+- **Kept narrow:** review, interview and test pickers and the Tokens table still list profiled models only, because unpriced snapshots there add noise.
+
+**Departures from the spec.** The catalog takes the app's providers object, not raw CLI tools, so hidden Codex models are tested in `cli.test`. Saving a key or preference refreshes all sources. Failed sources stay in the cache so the problem line survives the hourly rule. Known limit: if an API list fails with no cached copy, subscription-listed ids count as subscription-only.

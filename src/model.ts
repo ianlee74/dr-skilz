@@ -27,6 +27,8 @@ export type Session = {
   assistant: boolean;
   /** Profile id of the model the assistant runs on. */
   assistantModel: string;
+  /** Width of the assistant panel in pixels. */
+  assistantWidth: number;
   full: boolean;
   spell: boolean;
   autosave: boolean;
@@ -40,6 +42,14 @@ export function clampZoom(z: unknown): number {
   const n = typeof z === "number" && Number.isFinite(z) ? Math.round(z) : 0;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
 }
+export const ASSISTANT_MIN = 280,
+  ASSISTANT_DEFAULT = 360;
+/** Keeps the assistant panel between 280px and 60% of the window. */
+export function clampAssistantWidth(px: unknown, windowWidth: number): number {
+  const n = typeof px === "number" && Number.isFinite(px) ? Math.round(px) : ASSISTANT_DEFAULT;
+  const max = Math.max(ASSISTANT_MIN, Math.floor(windowWidth * 0.6));
+  return Math.min(max, Math.max(ASSISTANT_MIN, n));
+}
 export const empty: Session = {
   workspaces: [],
   current: "",
@@ -49,6 +59,7 @@ export const empty: Session = {
   hidden: false,
   assistant: true,
   assistantModel: "claude-opus-5-5",
+  assistantWidth: 360,
   full: false,
   spell: true,
   autosave: true,

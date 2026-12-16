@@ -68,6 +68,29 @@ test("Ollama address is validated and used", async (t) => {
   }).p;
   await assert.rejects(down.models("ollama"), /Is it running/);
 });
+test("a model only Codex offers runs through Codex even with an OpenAI key", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-subonly-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let installed = true;
+  const cli = { find: (n) => (installed && n === "codex" ? "/bin/codex" : null), spawn: async () => ({ code: 0, out: "", err: "" }) };
+  const p = new Providers(path.join(dir, "p.json"), vault, fetch, cli);
+  p.setKey("openai", "sk-test");
+  p.setSubscriptionOnly({ codex: ["gpt-6-luna"], "claude-code": [] });
+  assert.equal(p.route("openai", "gpt-6-luna"), "codex");
+  assert.equal(p.route("openai", "gpt-5"), "openai");
+  assert.equal(p.route("openai"), "openai");
+  installed = false;
+  assert.equal(p.route("openai", "gpt-6-luna"), "openai");
+});
+test("Test connection counts only OpenAI's chat models", async (t) => {
+  const fetcher = async (url) => {
+    assert.match(url, /\/v1\/models$/);
+    return new Response(JSON.stringify({ data: [{ id: "gpt-5", created: 1 }, { id: "gpt-7", created: 2 }, { id: "whisper-1", created: 3 }, { id: "text-embedding-3-small", created: 4 }] }));
+  };
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("openai", "sk-test");
+  assert.deepEqual(await p.models("openai"), ["gpt-7", "gpt-5"]);
+});
 test("OpenAI responses are parsed", () => {
   const r = parseOpenAI({ model: "gpt-5", choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 3 } });
   assert.deepEqual(r, { text: "ok", model: "gpt-5", stop: "stop", usage: { input: 10, output: 3, cacheRead: 0 } });
