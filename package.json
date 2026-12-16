@@ -101,6 +101,12 @@
         "owner": "ianlee74",
         "repo": "dr-skilz"
       }
+    ],
+    "extraResources": [
+      {
+        "from": "profiles",
+        "to": "profiles"
+      }
     ]
   }
 }

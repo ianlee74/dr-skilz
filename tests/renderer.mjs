@@ -77,8 +77,8 @@ try {
         }
         if (a === "base") return "markasset://test/";
         if (a === "providers" || a === "setKey" || a === "setOllama") {
-          if (a === "setKey") window.savedKey = b + ":" + (c ? "set" : "removed");
-          const hint = a === "setKey" && c ? "…" + c.slice(-4) : undefined;
+          if (a === "setKey") sessionStorage.apikey = c ? "…" + c.slice(-4) : "";
+          const hint = sessionStorage.apikey || undefined;
           return [
             { id: "anthropic", name: "Anthropic API", kind: "api", configured: !!hint, keyHint: hint },
             { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, url: "http://localhost:11434" },
@@ -88,6 +88,27 @@ try {
         if (a === "models") {
           if (b === "ollama") throw Error("Can't reach Ollama at http://localhost:11434. Is it running?");
           return ["claude-opus-5-5", "claude-sonnet-5-5"];
+        }
+        if (a === "profiles")
+          return {
+            profiles: [
+              { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", guide: "Say what you want.", pricing: { input: 4, output: 20 } },
+              { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", guide: "Be explicit.", pricing: { input: 0.1, output: 0.5 } },
+            ],
+            problems: [],
+          };
+        if (a === "chat") {
+          window.lastChat = b;
+          const q = b.messages.at(-1).content;
+          const text = q.includes("JSON array")
+            ? JSON.stringify([
+                { quote: "Read the file, then return the fields as JSON.", kind: "reword", why: "Name the fields so every run returns the same keys.", rewrite: "Return vendor, date and total as JSON." },
+                { quote: "Not in the file.", kind: "remove", why: "Gone." },
+              ])
+            : q.includes("fewer tokens")
+              ? "Here's a shorter version:\n```file:references/fields.md\n# Fields\n\nvendor, date\n```"
+              : "You can add this:\n```md\nAlways answer in English.\n```";
+          return { text, model: b.model, usage: { input: 1000, output: 200 }, ms: 1500, stop: "end_turn" };
         }
         if (a === "history") {
           const h = JSON.parse(sessionStorage.histories || "{}");
@@ -283,6 +304,38 @@ try {
     await p.locator('[role="status"]').filter({ hasText: "Dr Skilz is up to date." }).waitFor();
     await p.keyboard.press("Escape");
     await p.waitForSelector(".ProseMirror");
+    // Assistant: suggestions with reasons, accept one; snippets insert or replace a file.
+    const panel = p.getByRole("complementary", { name: "Assistant" });
+    assert.equal(await panel.locator(".assistant-note").count(), 0, "provider is set up");
+    await p.locator(".node", { hasText: "SKILL.md" }).click();
+    await panel.getByRole("button", { name: "Suggest improvements" }).click();
+    await panel.locator(".card").first().waitFor();
+    assert.equal(await panel.locator(".card").count(), 2);
+    if (process.env.ASSISTANT_SCREENSHOT) await p.screenshot({ path: process.env.ASSISTANT_SCREENSHOT });
+    assert.match(await panel.locator(".msg.assistant").last().innerText(), /found 2 things[\s\S]*Claude Opus 5\.5 · 1\.5s · \$0\.0080/);
+    assert.match(await p.evaluate(() => window.lastChat.system), /run on Claude Opus 5\.5/);
+    await panel.locator(".card", { hasText: "Reword" }).getByRole("button", { name: "Use rewrite" }).click();
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.includes("Return vendor, date and total as JSON."),
+    );
+    await p.locator("header .crumb b").waitFor();
+    await panel.locator(".card", { hasText: "Remove" }).getByRole("button", { name: "Remove it" }).click();
+    await panel.getByText("This text changed since the suggestion was made.").waitFor();
+    // The target model changes the guidance the assistant follows.
+    await panel.getByLabel("Model this skill is written for").selectOption("claude-haiku-5-5");
+    await panel.getByLabel("Ask the assistant").fill("Should it answer in English?");
+    await p.keyboard.press("Enter");
+    await panel.locator(".snippet").waitFor();
+    assert.match(await p.evaluate(() => window.lastChat.system), /run on Claude Haiku 5\.5[\s\S]*Be explicit/);
+    assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /Open file: SKILL\.md[\s\S]*Should it answer in English\?$/);
+    await panel.getByRole("button", { name: "Make it shorter" }).click();
+    await panel.getByRole("button", { name: "Replace references/fields.md" }).click();
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("fields.md"))?.text === "# Fields\n\nvendor, date\n",
+    );
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+replaced by the assistant/);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Release notes appear once, in a dialog.
     await p.evaluate(() => (sessionStorage.notes = JSON.stringify({ version: "9.9.9", text: "# What's New in Dr Skilz 9.9.9\n\n* Thing" })));
     await p.reload();

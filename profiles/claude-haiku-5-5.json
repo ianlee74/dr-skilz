@@ -1,0 +1,26 @@
+{
+  "id": "claude-haiku-5-5",
+  "name": "Claude Haiku 5.5",
+  "family": "Haiku",
+  "defaultEffort": "medium",
+  "pricing": {
+    "input": 0.1,
+    "output": 0.5,
+    "verified": "2026-11-03",
+    "note": "Prompts over 100K tokens cost $0.50 in and $2.50 out per million."
+  },
+  "thinking": "On by default. Effort defaults to medium.",
+  "provider": "anthropic",
+  "contextWindow": 1000000,
+  "maxOutput": 128000,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "tokenizer": "Claude (Opus 4.7 and later)",
+  "source": "Anthropic model and pricing documentation",
+  "updated": "2026-11-03"
+}

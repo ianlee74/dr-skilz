@@ -225,15 +225,19 @@ export async function mount(
       void editor.destroy();
     },
     ready: () => visual.ready(),
-    insert(s) {
+    insert(s, literal) {
       const { from, to } = view.state.selection;
       editor.action(
         insert(
-          s.replace("…", () => view.state.doc.textBetween(from, to) || "text"),
+          literal ? s : s.replace("…", () => view.state.doc.textBetween(from, to) || "text"),
           !s.includes("\n"),
         ),
       );
       view.focus();
+    },
+    selection() {
+      const { from, to } = view.state.selection;
+      return view.state.doc.textBetween(from, to, "\n");
     },
     search(q, step) {
       CSS.highlights.clear();

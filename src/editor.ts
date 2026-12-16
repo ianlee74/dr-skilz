@@ -12,7 +12,10 @@ export type Controller = {
   focus: () => void;
   configure: (options: Pick<Options, "lines" | "wrap" | "spell">) => void;
   destroy: () => void;
-  insert: (s: string) => void;
+  /** Inserts at the cursor. Unless literal, "…" stands for the selected text. */
+  insert: (s: string, literal?: boolean) => void;
+  /** The selected text, or "". */
+  selection: () => string;
   search: (q: string, step: number) => string;
   ready: () => Promise<unknown>;
 };

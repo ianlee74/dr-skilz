@@ -1461,3 +1461,187 @@ kbd {
 .muted {
   color: var(--muted);
 }
+/* Assistant ---------------------------------------------------------------- */
+.assistant {
+  width: 360px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  min-height: 0;
+}
+.assistant-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.assistant-head .lucide {
+  color: var(--accent);
+}
+.assistant-head .target {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.assistant-head small,
+.assistant .msg small,
+.snippet-bar small,
+.card > small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.assistant select,
+.field select {
+  background: var(--bar);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12.5px;
+}
+.field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 12px;
+}
+.assistant-note {
+  margin: 10px 12px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.assistant-note button,
+.quick button,
+.card .row button:not(.primary),
+.snippet-bar button {
+  border: 1px solid var(--line);
+  padding: 4px 9px;
+  font-size: 12.5px;
+}
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 4px;
+}
+.chat-log {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scrollbar-color: var(--line) transparent;
+}
+.msg {
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.msg p {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+}
+.msg.user {
+  align-self: flex-end;
+  max-width: 85%;
+  background: var(--sel);
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+.msg.user p {
+  margin: 0;
+}
+.msg.error {
+  color: var(--bad);
+}
+.msg.thinking {
+  color: var(--muted);
+  font-style: italic;
+}
+.snippet {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 6px 0;
+  overflow: hidden;
+}
+.snippet-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 6px 4px 10px;
+  background: var(--bar);
+}
+.snippet-bar small {
+  flex: 1;
+}
+.snippet pre,
+.card pre {
+  margin: 0;
+  padding: 8px 10px;
+  font: 12px/1.45 var(--mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
+}
+.card {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.card.remove {
+  border-left-color: var(--bad);
+}
+.card blockquote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+.card p {
+  margin: 0;
+}
+.card pre {
+  background: var(--bar);
+  border-radius: 6px;
+}
+.ask {
+  display: flex;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  align-items: flex-end;
+}
+.ask textarea {
+  flex: 1;
+  resize: none;
+  height: 60px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bar);
+  font: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+.ask textarea:focus {
+  border-color: var(--accent);
+}
+.ask .primary {
+  padding: 8px 10px;
+}

@@ -48,7 +48,7 @@ await launch([dir], async (p, app) => {
   assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
   await p.locator(".node", { hasText: "fields.md" }).waitFor();
   await p.keyboard.press(mod + "+,");
-  await p.selectOption("select", "Paper");
+  await p.selectOption(".settings select", "Paper");
   await p.click('[title="Close settings"]');
   await p.waitForSelector(".shiki.github-light");
   await p.screenshot({ path: path.join(home, "screen.png") });
@@ -89,7 +89,10 @@ await launch([dir], async (p, app) => {
 await launch([], async (p, app) => {
   assert.equal(await p.locator("html").getAttribute("data-theme"), "Paper");
   await p.waitForSelector(".cm-content");
-  assert.match(await p.locator(".cm-content").innerText(), /Recovery/);
+  // CodeMirror renders only visible lines, so go to the end first.
+  await p.locator(".cm-content").focus();
+  await p.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+  await p.locator(".cm-content", { hasText: "Recovery" }).waitFor();
   const zoomLevel = () =>
     app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].webContents.getZoomLevel(),
