@@ -2084,6 +2084,7 @@ body.resizing * {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) 4.5rem 4.5rem minmax(0, 1.6fr);
   column-gap: 12px;
+  row-gap: 2px;
   align-items: baseline;
   padding: 5px 8px;
 }
@@ -2148,7 +2149,11 @@ body.resizing * {
   white-space: nowrap;
   border: 0;
 }
-@media (max-width: 760px) {
+/* Narrow lists (a small window, or the assistant panel open): the list's own width decides, not the window's. */
+.model-group-block {
+  container-type: inline-size;
+}
+@container (max-width: 500px) {
   .model-row,
   .profile-list.models li.model-row {
     grid-template-columns: minmax(0, 1fr) 4.5rem 4.5rem;
@@ -2158,6 +2163,20 @@ body.resizing * {
   }
   .model-head > span:nth-child(4) {
     display: none;
+  }
+}
+@container (max-width: 300px) {
+  .model-name {
+    grid-column: 1 / -1;
+  }
+  .model-name + .model-price {
+    grid-column-start: 2;
+  }
+  .model-name + .model-price.note {
+    grid-column: 2 / span 2;
+  }
+  .model-head > span:first-child {
+    visibility: hidden;
   }
 }
 .model-group {

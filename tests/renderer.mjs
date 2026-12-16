@@ -437,6 +437,17 @@ try {
       assert.equal(c.price, c.ink, t + ": prices use --ink");
     }
     assert.ok(new Set(Object.values(themeColours).map((c) => c.ink)).size > 1, "themes change the colours");
+    // When the list is narrow (here: a smaller window with the assistant open), details move under the name.
+    await p.setViewportSize({ width: 1100, height: 800 });
+    const narrow = await prof.evaluate((sec) => {
+      const li = sec.querySelector("li.model-row");
+      const name = li.querySelector(".model-name").getBoundingClientRect();
+      const details = li.querySelector(".model-details").getBoundingClientRect();
+      return { nameWidth: name.width, sameLeft: Math.abs(name.left - details.left) <= 1, below: details.top >= name.bottom - 1 };
+    });
+    await p.setViewportSize({ width: 1280, height: 800 });
+    assert.ok(narrow.nameWidth > 120, "names keep room: " + narrow.nameWidth);
+    assert.ok(narrow.sameLeft && narrow.below, "details sit under the name: " + JSON.stringify(narrow));
     // The assistant dropdown lists every model, grouped, and an unprofiled one can be chosen.
     const pickModel = p.getByLabel("Assistant model");
     assert.deepEqual(await pickModel.locator("optgroup").evaluateAll((g) => g.map((x) => x.label)), ["Claude", "OpenAI"]);
