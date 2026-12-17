@@ -24,7 +24,9 @@ async function launch(args, run) {
   });
   try {
     const page = await app.firstWindow({ timeout: 8000 });
-    page.setDefaultTimeout(6000);
+    // macOS CI runners draw slowly: a click waits for two steady frames and a screenshot
+    // took 1-4 s there (100 fresh runners), so 6 s left too little headroom.
+    page.setDefaultTimeout(15000);
     page.on("console", (m) => {
       if (m.type() === "error") console.log(m.text().slice(0, 300));
     });
@@ -33,8 +35,21 @@ async function launch(args, run) {
       await page.waitForSelector(".ProseMirror,.cm-content");
       console.log("editor ready", Math.round(performance.now() - start), "ms");
       await run(page, app);
+      console.log("launch passed", Math.round(performance.now() - start), "ms");
     } catch (e) {
       console.log((await page.locator("body").innerText()).slice(0, 600));
+      // Say whether the window was still drawing when the step gave up.
+      const state = await Promise.all([
+        app.evaluate(({ BrowserWindow }) => {
+          const w = BrowserWindow.getAllWindows()[0];
+          return { visible: w.isVisible(), focused: w.isFocused(), minimized: w.isMinimized() };
+        }),
+        page.evaluate(() => Promise.race([
+          new Promise((r) => requestAnimationFrame(() => r({ page: document.visibilityState, frame: true }))),
+          new Promise((r) => setTimeout(() => r({ page: document.visibilityState, frame: false }), 1000)),
+        ])),
+      ]).catch((x) => [String(x)]);
+      console.log("failed after", Math.round(performance.now() - start), "ms; window", JSON.stringify(state));
       throw e;
     }
   } finally {
@@ -59,7 +74,9 @@ await launch([dir], async (p, app) => {
   await p.selectOption(".settings select", "Paper");
   await p.click('[title="Close settings"]');
   await p.waitForSelector(".shiki.github-light");
-  await p.screenshot({ path: path.join(home, "screen.png") });
+  const shot = performance.now();
+  await p.screenshot({ path: path.join(home, "screen.png"), timeout: 30000 });
+  console.log("screenshot", Math.round(performance.now() - shot), "ms");
   console.log(home);
   await p.click(".ProseMirror h1");
   await p.keyboard.press(
