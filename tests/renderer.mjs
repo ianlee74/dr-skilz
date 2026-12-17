@@ -766,12 +766,27 @@ try {
     assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*desc-when/);
     await p.locator(".checklist summary").click();
     assert.match(await p.locator(".checklist li.bad").innerText(), /✗\s*Clarity\s*The file says what the result should be/);
+    // Score history (#33): the first review is one row with no change, and there's no chart yet.
+    const history = p.locator(".view.review .score-history");
+    const historyRows = history.locator(".history-list tbody tr");
+    await history.waitFor();
+    assert.equal(await history.locator("h3").textContent(), "Score history");
+    assert.equal(await historyRows.count(), 1);
+    assert.match(await historyRows.first().innerText(), /4\.7\s+—\s+Claude Haiku 5\.5/);
+    await history.getByText("One review so far. Review again after changing the file to see the trend.").waitFor();
+    assert.equal(await history.locator("svg").count(), 0, "no chart for one review");
+    assert.deepEqual(await history.locator(".history-list th").allInnerTexts(), ["When", "Score", "Change", "Written for", "Reviewed by"]);
+    assert.ok(
+      await history.evaluate((h) => h.compareDocumentPosition(document.querySelector(".comments-head")) & Node.DOCUMENT_POSITION_FOLLOWING),
+      "the score history sits above the comments",
+    );
     // Reviewing the same text again sends nothing and gives the same result.
     const lastSent = await p.evaluate(() => JSON.stringify(window.lastChat));
     await p.getByRole("button", { name: "Review again" }).click();
     await p.getByText("no changes since the last review, so nothing was sent").waitFor();
     assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), lastSent);
     assert.equal(await p.locator(".scorecard .overall b").innerText(), "4.7");
+    assert.equal(await historyRows.count(), 1, "a review of unchanged text adds no history");
     // Review comments are listed with their status and shown beside the text in the editor.
     const skillText = () =>
       p.evaluate(() => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text);
@@ -843,6 +858,25 @@ try {
     await p.getByText("The file changed since this review.").waitFor();
     assert.equal(await p.getByText("The file changed since this review.").evaluate((el) => getComputedStyle(el).marginTop), "10px", "the stale warning keeps its gap");
     assert.match(await reviewRow.innerText(), /Accepted/);
+    // Reviewing after an accepted fix adds a point, newest first, and the charts appear.
+    let rowsBefore = await historyRows.count();
+    await p.getByRole("button", { name: "Review again" }).click();
+    await historyRows.nth(rowsBefore).waitFor();
+    assert.equal(await historyRows.count(), rowsBefore + 1);
+    assert.match(await historyRows.first().locator(".change").innerText(), /^(\+\d\.\d|0\.0)$/, "accepting a fix doesn't lower the score");
+    let overallChart = history.getByRole("img", { name: `Overall score over ${rowsBefore + 1} reviews` });
+    assert.equal(await overallChart.locator("circle").count(), rowsBefore + 1, "a dot per review");
+    assert.deepEqual(await history.locator(".history-areas figcaption").allInnerTexts().then((t) => t.map((x) => x.replace(/\s*\d\.\d$/, ""))), [
+      "Clarity",
+      "Consistency",
+      "Token efficiency",
+      "Description",
+      "Fit for target",
+    ]);
+    assert.equal(await history.locator(".history-areas svg[role=img]").count(), 5);
+    assert.equal(await history.getByText("One review so far.", { exact: false }).count(), 0);
+    const linesBefore = await overallChart.locator("polyline").count();
+    assert.equal(await overallChart.locator(".setup-break").count(), 0);
     // In Source mode too: review again, find the mark, see the dots in a narrow pane, reject and restore.
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     await p.waitForSelector(".ProseMirror");
@@ -850,10 +884,21 @@ try {
     await p.waitForSelector(".cm-content");
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     // A review for another target model starts fresh.
+    rowsBefore = await historyRows.count();
     await p.locator(".view.review").getByLabel("Written for").selectOption("claude-opus-5-5");
     await p.getByRole("button", { name: "Review again" }).click();
     const titleRow = reviewRow.filter({ hasText: "Name what it extracts in the title." });
     await titleRow.waitFor();
+    // In the score history it's a new setup: no change figure, and the chart's line breaks at a marker.
+    assert.equal(await historyRows.count(), rowsBefore + 1);
+    assert.match(await historyRows.first().innerText(), /—\s+Claude Opus 5\.5\s+Claude/);
+    assert.equal(await historyRows.first().locator(".change").getAttribute("title"), "New setup, not compared");
+    overallChart = history.getByRole("img", { name: `Overall score over ${rowsBefore + 1} reviews` });
+    assert.equal(await overallChart.locator(".setup-break").count(), 1);
+    assert.match(await overallChart.locator(".setup-break title").textContent(), /^New setup: written for Claude Opus 5\.5, reviewed by .+, checklist \d+$/);
+    assert.equal(await overallChart.locator("polyline").count(), linesBefore + 1);
+    assert.equal(await overallChart.locator("circle").count(), rowsBefore + 1);
+    if (process.env.REVIEW_SCREENSHOT) await history.screenshot({ path: process.env.REVIEW_SCREENSHOT.replace(/(\.\w+)$/, "-history$1") });
     await p.locator(".view.review").getByLabel("Written for").selectOption("claude-haiku-5-5");
     assert.match(await titleRow.innerText(), /Worth fixing[\s\S]*Open/);
     await titleRow.getByRole("button", { name: "Show in editor" }).click();
@@ -904,15 +949,51 @@ try {
     assert.equal(await p.locator("#write .review-mark.medium").innerText(), "Invoice extractor");
     // A comment on the frontmatter marks the whole block.
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    rowsBefore = await historyRows.count();
     await p.locator(".view.review").getByLabel("Written for").selectOption("gpt-6-sol");
     await p.getByRole("button", { name: "Review again" }).click();
     await reviewRow.filter({ hasText: "Say when not to use it." }).waitFor();
+    assert.equal(await historyRows.count(), rowsBefore + 1);
+    assert.match(await historyRows.first().innerText(), /—\s+GPT-6 Sol/);
     await p.locator(".view.review").getByLabel("Written for").selectOption("claude-haiku-5-5");
     await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
     await p.locator("#write .frontmatter.review-block.low").waitFor();
     await bubble.waitFor();
     assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Reject", "Discuss"], "no rewrite, no Accept");
     await p.setViewportSize({ width: 1280, height: 800 });
+    // The score history is kept in local storage, keyed by workspace and file, and survives a reload.
+    const reviewed = await p.evaluate(() =>
+      Object.entries(JSON.parse(localStorage["dr-skilz.reviewHistory"])).find(([k]) => k.endsWith("invoice-extractor|SKILL.md"))?.[1],
+    );
+    assert.ok(reviewed, "the history is stored under the workspace's SKILL.md");
+    assert.equal(reviewed.length, rowsBefore + 1);
+    for (const e of reviewed) {
+      assert.equal(typeof e.at, "number");
+      assert.ok(e.target && e.model, "each entry records its target and reviewer");
+      assert.equal(typeof e.rubric, "number");
+    }
+    await p.waitForTimeout(1200);
+    await p.reload();
+    await p.waitForSelector(".skill-switch");
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await history.waitFor();
+    assert.equal(await historyRows.count(), reviewed.length);
+    // A long history lists the newest 10, with a button for the rest.
+    await p.evaluate((e) => {
+      const all = JSON.parse(localStorage["dr-skilz.reviewHistory"]);
+      const key = Object.keys(all).find((k) => k.endsWith("invoice-extractor|SKILL.md"));
+      all[key] = Array.from({ length: 12 }, (_, i) => ({ ...e, at: e.at + i * 60000, overall: 3 + i / 10, text: "t" + i, target: i < 8 ? e.target : "Claude Opus 5.5" }));
+      localStorage["dr-skilz.reviewHistory"] = JSON.stringify(all);
+    }, reviewed[0]);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await history.getByRole("img", { name: "Overall score over 12 reviews" }).waitFor();
+    assert.equal(await historyRows.count(), 10);
+    assert.match(await historyRows.first().innerText(), /4\.1\s+\+0\.1/);
+    await history.getByRole("button", { name: "Show all 12 reviews" }).click();
+    assert.equal(await historyRows.count(), 12);
+    await history.getByRole("button", { name: "Show fewer" }).click();
+    assert.equal(await historyRows.count(), 10);
     // Tokens & cost: what loads when, cost across models, exact count.
     await p.locator(".skill-side nav button", { hasText: "Tokens & cost" }).click();
     await p.locator(".parts").getByText("Only if the model opens it").first().waitFor();
