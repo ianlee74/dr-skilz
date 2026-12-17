@@ -1793,6 +1793,98 @@ body.resizing * {
 .comments-head h3 {
   margin-right: 8px;
 }
+.review .score-history {
+  max-width: 900px;
+  margin: 16px 0 8px;
+}
+.review .score-history h3 {
+  margin: 0 0 8px;
+}
+.review .score-history > p {
+  margin: 0 0 8px;
+}
+.review .score-history .history-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.review .score-history .history-chart .grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.review .score-history .history-chart .axis {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.review .score-history .history-chart .line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.review .score-history .history-chart .setup-break {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.review .score-history .history-chart .dot {
+  stroke: var(--paper);
+  stroke-width: 1;
+}
+.review .score-history .history-chart .dot.good {
+  fill: var(--good);
+}
+.review .score-history .history-chart .dot.warn {
+  fill: var(--warn);
+}
+.review .score-history .history-chart .dot.bad {
+  fill: var(--bad);
+}
+.review .score-history .history-dates {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 2px 0 12px;
+}
+.review .score-history .history-areas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+.review .score-history .history-areas figure {
+  margin: 0;
+}
+.review .score-history .history-areas figcaption {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.review .score-history .history-areas figcaption b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.review .score-history .history-list {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  width: 100%;
+}
+.review .score-history .history-list th,
+.review .score-history .history-list td {
+  text-align: left;
+  padding: 3px 12px 3px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.review .score-history .history-list th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.review .score-history > button {
+  margin-top: 8px;
+}
 .comments .card > .row {
   flex-wrap: nowrap;
 }

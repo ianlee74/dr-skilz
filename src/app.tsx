@@ -70,6 +70,7 @@ import {
   applyComment,
   isSkillFile,
   CHECKS,
+  AREAS,
   RUBRIC,
   overall,
   commentStatus,
@@ -82,6 +83,7 @@ import {
   type CommentStatus,
 } from "./review";
 import { estimate, sections, skillParts, perRun } from "./tokens";
+import { addEntry, changeOf, chart, entryOf, sameSetup, HISTORY_FILES, type HistoryEntry } from "./scores";
 import { questionsPrompt, parseQuestions, buildPrompt, parseBuilt, type Question } from "./interview";
 import {
   parseSuite,
@@ -252,7 +254,9 @@ let typicalIn = 500,
   typicalOut = 400,
   counting = false;
 let reviewing = false,
-  reviewError = "";
+  reviewError = "",
+  /** Whether the score history lists every review instead of the newest 10. */
+  historyAll = false;
 const MODEL_ORDER = ["anthropic", "openai", "ollama"];
 const apiOf = (p: string) => (p === "claude-code" ? "anthropic" : p === "codex" ? "openai" : p);
 /** A model by id: a profiled row first, then by provider (anthropic, openai, ollama). */
@@ -1913,6 +1917,35 @@ function saveReview(w: Workspace, d: Doc, x: SavedReview) {
     // Storage full: the review still works, it just isn't kept.
   }
 }
+/** The scores of every finished review of each file, oldest first, kept apart from the last full review. */
+const HISTORY_KEY = "dr-skilz.reviewHistory";
+function scoreHistory(): Record<string, HistoryEntry[]> {
+  try {
+    const all = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "{}");
+    return all && typeof all === "object" && !Array.isArray(all) ? all : {};
+  } catch {
+    return {};
+  }
+}
+/** The file's score history (historyOf is the workspace's version history). */
+function scoresOf(w: Workspace, d: Doc): HistoryEntry[] {
+  const list = scoreHistory()[reviewKey(w, d)];
+  return Array.isArray(list) ? list : [];
+}
+function recordReview(w: Workspace, d: Doc, e: HistoryEntry) {
+  const all = scoreHistory();
+  const key = reviewKey(w, d);
+  const before = Array.isArray(all[key]) ? all[key] : [];
+  const list = addEntry(before, e);
+  if (list === before) return;
+  delete all[key];
+  const keep = Object.entries({ [key]: list, ...all }).slice(0, HISTORY_FILES);
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    // Storage full: the review still shows, it just isn't added to the history.
+  }
+}
 /** The review to show for a doc: this session's, or the one kept from an earlier session. */
 function reviewOf(w: Workspace, d: Doc) {
   const r = reviews.get(d.id);
@@ -1959,6 +1992,8 @@ async function runReview() {
     const saved = { text, target: targetName, model, review: r.review, meta };
     reviews.set(d.id, { ...saved, states: r.review.comments.map(() => "open") });
     saveReview(w, d, saved);
+    // Every finished review counts, even one after accepted fixes that sent nothing; addEntry skips exact repeats.
+    recordReview(w, d, entryOf(r.review, { at: Date.now(), target: targetName, model, text }));
     showComments = true;
     if (active?.doc === d.id) active = null;
   } catch (e) {
@@ -2307,10 +2342,131 @@ function acceptAll(w: Workspace, d: Doc) {
   persist();
   changed();
 }
+const reviewedAt = (at: number) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const toneOf = (v: number) => (v >= 4 ? "good" : v >= 3 ? "warn" : "bad");
+/** A 1–5 line chart of one value across the score history: a line per same-setup run, a dot per review. */
+function HistoryChart({ list, pick, label, height, axis }: { list: HistoryEntry[]; pick: (e: HistoryEntry) => number | null | undefined; label: string; height: number; axis?: boolean }) {
+  const width = axis ? 600 : 200,
+    pad = axis ? 14 : 8;
+  const c = chart(list, pick, { width, height, pad });
+  const yOf = (v: number) => pad + ((5 - v) / 4) * (height - 2 * pad);
+  return (
+    <svg className="history-chart" role="img" aria-label={label} viewBox={`0 0 ${width} ${height}`}>
+      {[1, 2, 3, 4, 5].map((v) => (
+        <g key={v}>
+          <line className="grid" x1={pad} x2={width - pad} y1={yOf(v)} y2={yOf(v)} />
+          {axis && v % 2 === 1 && (
+            <text className="axis" x={2} y={yOf(v) + 4}>
+              {v}
+            </text>
+          )}
+        </g>
+      ))}
+      {c.breaks.map((b) => {
+        const e = list[b.i];
+        return (
+          <line key={"b" + b.i} className="setup-break" x1={b.x} x2={b.x} y1={pad / 2} y2={height - pad / 2}>
+            <title>{`New setup: written for ${e.target}, reviewed by ${e.model}, checklist ${e.rubric}`}</title>
+          </line>
+        );
+      })}
+      {c.lines.map((points, k) => (
+        <polyline key={k} className="line" points={points} />
+      ))}
+      {c.dots.map((dot) => (
+        <circle key={dot.i} className={"dot " + toneOf(dot.v)} cx={dot.x} cy={dot.y} r={axis ? 4 : 3}>
+          <title>{`${reviewedAt(list[dot.i].at)} · ${dot.v.toFixed(1)}`}</title>
+        </circle>
+      ))}
+    </svg>
+  );
+}
+const HISTORY_ROWS = 10;
+/** Every earlier review of the file: charts of the overall and area scores, and a list with each change. */
+function ScoreHistory({ list }: { list: HistoryEntry[] }) {
+  const n = list.length;
+  const rows = list.map((e, i) => ({ e, i })).reverse();
+  const shown = historyAll ? rows : rows.slice(0, HISTORY_ROWS);
+  const areas = AREAS.filter((a) => list.some((e) => e.scores[a] != null));
+  return (
+    <section className="score-history">
+      <h3>Score history</h3>
+      {n === 1 ? (
+        <p className="muted">One review so far. Review again after changing the file to see the trend.</p>
+      ) : (
+        <>
+          <HistoryChart list={list} pick={(e) => e.overall} label={`Overall score over ${n} reviews`} height={140} axis />
+          <div className="history-dates">
+            <small>{reviewedAt(list[0].at)}</small>
+            <small>{reviewedAt(list[n - 1].at)}</small>
+          </div>
+          <div className="history-areas">
+            {areas.map((a) => {
+              const latest = [...list].reverse().find((e) => e.scores[a] != null)?.scores[a];
+              return (
+                <figure key={a}>
+                  <figcaption>
+                    {a} <b>{latest?.toFixed(1)}</b>
+                  </figcaption>
+                  <HistoryChart list={list} pick={(e) => e.scores[a]} label={`${a} score over ${n} reviews`} height={70} />
+                </figure>
+              );
+            })}
+          </div>
+        </>
+      )}
+      <table className="history-list">
+        <thead>
+          <tr>
+            <th>When</th>
+            <th>Score</th>
+            <th>Change</th>
+            <th>Written for</th>
+            <th>Reviewed by</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map(({ e, i }) => {
+            const c = changeOf(list, i);
+            const newSetup = i > 0 && !sameSetup(list[i - 1], e);
+            return (
+              <tr key={i}>
+                <td>{reviewedAt(e.at)}</td>
+                <td className={e.overall == null ? "" : toneOf(e.overall)}>{e.overall?.toFixed(1) ?? "—"}</td>
+                {c == null ? (
+                  <td className="change" title={newSetup ? "New setup, not compared" : undefined}>
+                    —
+                  </td>
+                ) : (
+                  <td className={"change " + (c > 0 ? "good" : c < 0 ? "bad" : "muted")}>
+                    {c > 0 ? "+" + c.toFixed(1) : c < 0 ? "−" + (-c).toFixed(1) : "0.0"}
+                  </td>
+                )}
+                <td>{e.target}</td>
+                <td>{e.model}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {n > HISTORY_ROWS && (
+        <button
+          onClick={() => {
+            historyAll = !historyAll;
+            draw();
+          }}
+        >
+          {historyAll ? "Show fewer" : `Show all ${n} reviews`}
+        </button>
+      )}
+    </section>
+  );
+}
 function ReviewView({ w }: { w: Workspace }) {
   const d = docOf(w);
   if (!d) return <Placeholder title="Review" text="Open a file to review it." />;
   const r = reviewOf(w, d);
+  const history = scoresOf(w, d);
   const model = profileOf(s.assistantModel);
   const stale = r && r.text !== d.text;
   const score = r && overall(r.review);
@@ -2346,6 +2502,7 @@ function ReviewView({ w }: { w: Workspace }) {
         </button>
       </div>
       {reviewError && <p className="bad">{reviewError}</p>}
+      {!r && history.length > 0 && <ScoreHistory list={history} />}
       {r && (
         <>
           {stale && <p className="warn">The file changed since this review.</p>}
@@ -2372,6 +2529,7 @@ function ReviewView({ w }: { w: Workspace }) {
           </div>
           {r.review.summary && <p>{r.review.summary}</p>}
           <small className="muted">{r.meta}</small>
+          {history.length > 0 && <ScoreHistory list={history} />}
           {r.review.comments.length > 0 && (
             <>
               <div className="row comments-head">
