@@ -6,7 +6,7 @@ import { Decoration, type DecorationSet } from "@codemirror/view";
 import { Compartment, StateEffect, StateField, Text, type EditorState } from "@codemirror/state";
 import { SearchCursor } from "@codemirror/search";
 import { markdownHighlight } from "./highlight";
-import { typingElsewhere, type Anchor, type Controller, type Mark, type Options } from "./editor";
+import { typingElsewhere, type Anchor, type Controller, type Mark, type Options, type Span } from "./editor";
 import { findSource } from "./review";
 /** Review marks, kept apart from search results so neither clears the other. */
 function reviewMarks(state: EditorState, list: Mark[]): DecorationSet {
@@ -23,6 +23,24 @@ function reviewMarks(state: EditorState, list: Mark[]): DecorationSet {
         id: m.id,
       }).range(at.from + bom, at.to + bom),
     );
+  }
+  return Decoration.set(ranges, true);
+}
+type Placed = { id: string; from: number; to: number; active: boolean };
+/** Line spans from 1-based line numbers, clamped to the document; positions are each line's start. */
+function placeSpans(doc: Text, list: Span[]): Placed[] {
+  const at = (n: number) => doc.line(Math.max(1, Math.min(doc.lines, Math.round(n) || 1))).from;
+  return list.map((s) => {
+    const from = at(s.line);
+    return { id: s.id, from, to: Math.max(from, at(s.endLine)), active: s.active };
+  });
+}
+function spanDecorations(state: EditorState, list: Placed[]): DecorationSet {
+  const ranges = [];
+  for (const s of list) {
+    const cls = "eval-span" + (s.active ? " active" : "");
+    for (let n = state.doc.lineAt(s.from).number, last = state.doc.lineAt(s.to).number; n <= last; n++)
+      ranges.push(Decoration.line({ class: cls }).range(state.doc.line(n).from));
   }
   return Decoration.set(ranges, true);
 }
@@ -61,6 +79,25 @@ export function mount(parent: HTMLElement, o: Options): Controller {
     },
     provide: (f) => EditorView.decorations.from(f),
   });
+  // Test-note spans, kept apart from review marks and search results.
+  const setSpans = StateEffect.define<Span[]>();
+  const spanField = StateField.define<{ list: Placed[]; deco: DecorationSet }>({
+    create: () => ({ list: [], deco: Decoration.none }),
+    update(v, tr) {
+      for (const e of tr.effects)
+        if (e.is(setSpans)) {
+          const list = placeSpans(tr.state.doc, e.value);
+          return { list, deco: spanDecorations(tr.state, list) };
+        }
+      if (!tr.docChanged || !v.list.length) return v;
+      const list = v.list.map((s) => {
+        const from = tr.state.doc.lineAt(tr.changes.mapPos(s.from, -1)).from;
+        return { ...s, from, to: Math.max(from, tr.state.doc.lineAt(tr.changes.mapPos(s.to, -1)).from) };
+      });
+      return { list, deco: spanDecorations(tr.state, list) };
+    },
+    provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  });
   let index = 0;
   const numbers = new Compartment(),
     wrapping = new Compartment();
@@ -75,13 +112,14 @@ export function mount(parent: HTMLElement, o: Options): Controller {
       markdownHighlight,
       marks,
       review,
+      spanField,
       highlightActiveLine(),
       numbers.of(o.lines ? lineNumbers() : []),
       wrapping.of(o.wrap ? EditorView.lineWrapping : []),
       EditorView.updateListener.of((u) => {
         if (u.docChanged)
           o.change(u.state.doc.toString().replaceAll("\n", newline));
-        if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some((t) => t.effects.some((e) => e.is(setReview))))
+        if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some((t) => t.effects.some((e) => e.is(setReview) || e.is(setSpans))))
           o.moved?.();
       }),
       EditorView.domEventHandlers({
@@ -104,8 +142,23 @@ export function mount(parent: HTMLElement, o: Options): Controller {
     });
     return out;
   }
+  /** Client pixels for a range, falling back to the line block when it is outside the viewport. */
+  function place(id: string, start: number, end: number): Anchor {
+    const { from, to } = view.viewport;
+    const a = start >= from && start <= to ? view.coordsAtPos(start, 1) : null;
+    const b = end >= from && end <= to ? view.coordsAtPos(end, -1) : null;
+    const top = a ? a.top : view.lineBlockAt(start).top + view.documentTop;
+    const bottom = b ? b.bottom : view.lineBlockAt(end).bottom + view.documentTop;
+    return { id, top, bottom: Math.max(top, bottom) };
+  }
   return {
     focus: () => view.focus(),
+    spans(list) {
+      view.dispatch({ effects: setSpans.of(list) });
+    },
+    spanAnchors() {
+      return view.state.field(spanField).list.map((s) => place(s.id, s.from, view.state.doc.lineAt(s.to).to));
+    },
     configure({ lines, wrap }) {
       view.dispatch({
         effects: [
@@ -124,14 +177,7 @@ export function mount(parent: HTMLElement, o: Options): Controller {
     },
     anchors() {
       const out: Anchor[] = [];
-      for (const r of located()) {
-        const { from, to } = view.viewport;
-        const a = r.from >= from && r.from <= to ? view.coordsAtPos(r.from, 1) : null;
-        const b = r.to >= from && r.to <= to ? view.coordsAtPos(r.to, -1) : null;
-        const top = a ? a.top : view.lineBlockAt(r.from).top + view.documentTop;
-        const bottom = b ? b.bottom : view.lineBlockAt(r.to).bottom + view.documentTop;
-        out.push({ id: r.id, top, bottom: Math.max(top, bottom) });
-      }
+      for (const r of located()) out.push(place(r.id, r.from, r.to));
       return out;
     },
     reveal(id) {

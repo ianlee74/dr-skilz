@@ -905,6 +905,8 @@ try {
     const sourceMark = p.locator(".cm-content .review-mark");
     await sourceMark.first().waitFor();
     assert.equal((await sourceMark.allInnerTexts()).join(""), "# Invoice extractor");
+    assert.equal(await p.locator(".crumbs").getByRole("button", { name: /^Notes \(/ }).count(), 0, "no test notes on SKILL.md");
+    assert.equal(await p.getByRole("complementary", { name: "Test notes" }).count(), 0);
     await bubble.waitFor();
     assert.match(await bubble.innerText(), /Worth fixing[\s\S]*Name what it extracts/);
     await lineUp(sourceMark, () => bubble, "Source bubble");
@@ -1088,9 +1090,136 @@ try {
     // Run: a suite with web_fetch, a mock-only tool and a case with its own mocks.
     await p.getByRole("button", { name: "Edit tests" }).click();
     await p.waitForSelector(".cm-content");
-    await p.click(".cm-content");
-    await p.keyboard.press("ControlOrMeta+a");
-    await p.keyboard.insertText(
+    // Test notes: a plain-English note beside each case and trigger, written by code as you type.
+    const typeSuite = async (text) => {
+      await p.click(".cm-content");
+      await p.keyboard.press("ControlOrMeta+a");
+      await p.keyboard.insertText(text);
+    };
+    const notesYaml = (includes) =>
+      [
+        "runs: 2",
+        "cases:",
+        "  - name: Refund request",
+        "    input: I bought it 3 days ago, can I get my money back?",
+        "    mocks:",
+        "      - tool: lookup_order",
+        "        error: Order not found",
+        "    expect:",
+        `      includes: [${includes}]`,
+        "      rubric: Apologises once.",
+        "  - name: Empty",
+        '    input: ""',
+        "triggers:",
+        "  - prompt: Can I return my shoes?",
+        "    should: use",
+        "  - prompt: What's the weather?",
+        "    should: skip",
+        "",
+      ].join("\n");
+    await p.setViewportSize({ width: 1600, height: 900 });
+    await typeSuite(notesYaml("refund"));
+    const notesMargin = p.getByRole("complementary", { name: "Test notes" });
+    const noteBubbles = notesMargin.locator(".bubbles .bubble.note");
+    await noteBubbles.filter({ hasText: "Refund request" }).waitFor();
+    await p.waitForFunction(() => document.querySelectorAll(".review-margin.notes .bubbles .bubble.note").length === 4);
+    const notesToggle = p.locator(".crumbs").getByRole("button", { name: /^Notes \(/ });
+    assert.equal(await notesToggle.innerText(), "Notes (4)");
+    assert.equal(await notesToggle.getAttribute("aria-pressed"), "true");
+    assert.match(await notesMargin.locator(".review-head").innerText(), /Notes · 2 cases, 2 triggers[\s\S]*Each case runs 2 times on claude-haiku-5-5\.[\s\S]*Text checks ignore case and extra spaces\.[\s\S]*Tools and mocks run on the Anthropic API only\./);
+    const caseLine = (name) => p.locator(".cm-line", { hasText: "- name: " + name });
+    await p.waitForTimeout(150);
+    const [refundLine, firstBubble, notesBox, panelNow, headBox] = await Promise.all([
+      caseLine("Refund request").boundingBox(),
+      noteBubbles.first().boundingBox(),
+      notesMargin.boundingBox(),
+      panel.boundingBox(),
+      notesMargin.locator(".review-head").boundingBox(),
+    ]);
+    // The first case sits under the head's height, so its note sits just below the head, visible, not under it.
+    assert.ok(firstBubble.y >= headBox.y + headBox.height, "the first note isn't under the head");
+    assert.ok(firstBubble.y - Math.max(refundLine.y, headBox.y + headBox.height) <= 12, `the first note is as close to its case as the head allows: ${firstBubble.y} vs ${refundLine.y}`);
+    assert.ok(
+      await noteBubbles.first().evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }),
+      "the first note is visible",
+    );
+    assert.ok(notesBox.x + notesBox.width <= panelNow.x + 1, "the notes margin stays clear of the assistant");
+    if (process.env.NOTES_SCREENSHOT) await p.screenshot({ path: process.env.NOTES_SCREENSHOT });
+    const boxes = (await Promise.all((await noteBubbles.all()).map((b) => b.boundingBox()))).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i - 1].y + boxes[i - 1].height <= boxes[i].y + 1, "notes don't overlap");
+    assert.match(await noteBubbles.first().innerText(), /Refund request[\s\S]*Sends “I bought it 3 days ago, can I get my money back\?”\. Passes when the answer contains “refund” and a judge model agrees with the rubric “Apologises once\.”\./);
+    // A collapsed note shows a count of its warnings; clicked, it shows them and Explain, level with its case.
+    const emptyBubble = noteBubbles.filter({ hasText: "Empty" });
+    assert.match(await emptyBubble.locator(".badge").innerText(), /⚠ 2/);
+    await emptyBubble.click();
+    await emptyBubble.getByRole("button", { name: "Explain" }).waitFor();
+    assert.match(await emptyBubble.innerText(), /⚠ No checks: this case always passes\.[\s\S]*⚠ The input is empty/);
+    await p.waitForTimeout(150);
+    const [emptyLine, emptyBox] = await Promise.all([caseLine("Empty").boundingBox(), emptyBubble.boundingBox()]);
+    assert.ok(Math.abs(emptyBox.y - emptyLine.y) <= 4, `the active note is level with its case: ${emptyBox.y} vs ${emptyLine.y}`);
+    assert.equal(await p.locator(".cm-line.eval-span.active").count(), 2, "the case's lines are highlighted");
+    await lineUp(caseLine("Empty"), () => emptyBubble, "Active note");
+    if (process.env.NOTES_SCREENSHOT) await p.screenshot({ path: process.env.NOTES_SCREENSHOT.replace(/(\.\w+)$/, "-active$1") });
+    // Explain opens the assistant and fills in the question with the case's lines, without sending.
+    const chatBeforeExplain = await p.evaluate(() => JSON.stringify(window.lastChat));
+    await toggle.click();
+    await panel.waitFor({ state: "detached" });
+    // Clicking elsewhere collapsed the note; open it again.
+    await emptyBubble.getByRole("button", { name: "Explain" }).waitFor({ state: "detached" });
+    await emptyBubble.click();
+    await emptyBubble.getByRole("button", { name: "Explain" }).click();
+    await panel.waitFor();
+    await p.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Ask the assistant");
+    assert.equal(
+      await panel.getByLabel("Ask the assistant").inputValue(),
+      'Explain this test case from evals/cases.yaml and how I could make it better:\n\n```yaml\n  - name: Empty\n    input: ""\n```\n\n',
+    );
+    assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), chatBeforeExplain, "nothing was sent");
+    await panel.getByLabel("Ask the assistant").fill("");
+    // Notes follow edits.
+    await typeSuite(notesYaml("refund, 7 days"));
+    await noteBubbles.first().filter({ hasText: "“7 days”" }).waitFor({ timeout: 1000 });
+    // Invalid YAML: the error instead of notes, until it's fixed.
+    await typeSuite(notesYaml("refund") + 'oops: "unclosed\n');
+    await notesMargin.getByText(/^cases\.yaml:/).waitFor();
+    await notesMargin.getByText("Notes come back when the file is valid YAML.").waitFor();
+    assert.equal(await noteBubbles.count(), 0);
+    assert.equal(await notesToggle.innerText(), "Notes (!)");
+    await typeSuite(notesYaml("refund"));
+    await p.waitForFunction(() => document.querySelectorAll(".review-margin.notes .bubbles .bubble.note").length === 4);
+    // Hide, and the toggle brings them back.
+    await notesMargin.getByRole("button", { name: "Hide" }).click();
+    await notesMargin.waitFor({ state: "detached" });
+    assert.equal(await notesToggle.getAttribute("aria-pressed"), "false");
+    await notesToggle.click();
+    await noteBubbles.first().waitFor();
+    // At the default size the margin is a gutter of dots; a dot opens its note.
+    await p.setViewportSize({ width: 1280, height: 800 });
+    const noteDots = notesMargin.locator(".review-dot.note");
+    await p.waitForFunction(() => document.querySelectorAll(".review-margin.notes .review-dot.note").length === 4);
+    assert.ok((await notesMargin.boundingBox()).width < 40, "the notes margin collapses to a gutter");
+    assert.match(await noteDots.nth(1).getAttribute("aria-label"), /^Empty: Sends/);
+    await noteDots.nth(1).click();
+    const notePopover = p.locator(".review-popover.note .bubble.note");
+    await notePopover.waitFor();
+    assert.match(await notePopover.innerText(), /Empty[\s\S]*⚠ No checks/);
+    if (process.env.NOTES_SCREENSHOT) await p.screenshot({ path: process.env.NOTES_SCREENSHOT.replace(/(\.\w+)$/, "-narrow$1") });
+    const popBox = await notePopover.boundingBox();
+    assert.ok(popBox.x + popBox.width <= (await panel.boundingBox()).x, "the note popover stays clear of the assistant");
+    await p.locator(".crumbs span").first().click();
+    await notePopover.waitFor({ state: "detached" });
+    // With invalid YAML the gutter has only the head button, which shows the error.
+    await typeSuite(notesYaml("refund") + 'oops: "unclosed\n');
+    const notesInfo = notesMargin.getByRole("button", { name: "Notes info" });
+    await p.waitForFunction(() => document.querySelector('.review-margin.notes [aria-label="Notes info"]')?.textContent === "!");
+    assert.equal(await noteDots.count(), 0);
+    await notesInfo.click();
+    await p.locator(".review-popover.note.head").getByText(/^cases\.yaml:/).waitFor();
+    await p.keyboard.press("Escape");
+    await typeSuite(
       [
         "runs: 2",
         "configs:",

@@ -23,6 +23,8 @@ The person you help may not be technical. Explain in plain words, briefly, and s
 
 When you propose text they can use, put it in a fenced code block. To replace a whole file, open the fence with \`\`\`file:<path> using the path shown in the context, and include the complete new file. Use an ordinary fence for a snippet to insert.
 
+You also know the test format (evals/cases.yaml, or <prompt>.evals.yaml). Each case has an input and expect checks: equals (the whole answer), includes and excludes (substrings), all ignoring case and extra spaces, and a rubric that a judge model grades pass or fail. Each case runs "runs" times per config. Mocks give fixed tool results: case mocks are checked before suite mocks, the first match wins, and match is a subset of the tool's input. Triggers check that the description makes a model use the skill (should: use) or skip it (should: skip). Advise realistic inputs a user would send; includes only for text a correct answer must contain word for word; a rubric over equals unless there is exactly one right answer; tricky and edge inputs, not just typical ones; and a balance of use and skip triggers, with skip prompts close to the skill's topic. When explaining a case, say what it sends, how it is graded and how to make it stronger.
+
 The context may include the page the person is looking at ("On screen"). Answer questions about that page from its text. If no file is open, don't propose file replacements.`;
 
 export function systemPrompt(target?: Profile) {
