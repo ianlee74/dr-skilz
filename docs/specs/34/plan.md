@@ -11,8 +11,9 @@ Build the steps in this order. Each step should leave `npm test` passing.
 2. **explainSuite with line ranges** (`src/evals.ts`, `tests/evals.test.mjs`)
    - Call `parseSuite` and return `{ error }` if it throws.
    - Otherwise, walk `parseDocument(text, { lineCounter })` over `cases.items` and `triggers.items` to set `line`/`endLine`, `id` (`note:case:<i>`, `note:trigger:<i>`) and `title`.
+   - Add the `head` sentences: runs and setups (taking the `model` option), the text-check rule, and the Anthropic-only note.
    - Add the suite warnings: triggers all use, triggers all skip, and suite-level `toolNotes`.
-   - Check: the unit tests for the template lines, CRLF, BOM, duplicate names, an empty file, invalid YAML and a structural mocks error pass.
+   - Check: the unit tests for the template lines, the head, CRLF, BOM, duplicate names, an empty file, invalid YAML and a structural mocks error pass.
 
 3. **Editor spans** (`src/editor.ts`, `src/raw.ts`, `src/rich.ts`)
    - Add the `Span` type and `spans`/`spanAnchors` to `Controller`.
@@ -24,7 +25,11 @@ Build the steps in this order. Each step should leave `npm test` passing.
    - Add `isEvalsDoc(w, d)`, a memoised `notesFor(w, d)` (which passes SKILL.md's `frontmatter`), the `showNotes` and `activeNote` state, and `anchoredNotes`.
    - Extend `applyMarks`/`scheduleMarks` to push spans.
    - Add the **Notes (N)** / **Notes (!)** crumbs toggle.
-   - Add a `NotesMargin` component inside `ReviewPane`, with wide bubbles, a narrow gutter of dots plus a popover, the head with Hide and suite warnings, the invalid-YAML head and the Rendered-mode head.
+   - Add a `NotesMargin` component inside `ReviewPane`, with:
+     - wide bubbles, collapsed to 2 lines plus a `⚠ N` badge unless active
+     - a narrow gutter of dots with the `Notes info` head button and popovers
+     - the head with Hide, the head sentences and the suite warnings
+     - the invalid-YAML head and the Rendered-mode head
    - Make the review margin take precedence while it shows.
    - Extend `layout()` to place note bubbles and dots from `spanAnchors()`. Leave the review branch as it is.
    - Add the outside-click handling for `.bubble.note` / `.review-dot.note`.
@@ -46,7 +51,7 @@ Build the steps in this order. Each step should leave `npm test` passing.
      - invalid YAML, then the fix
      - Explain prefilling without sending
      - Hide and the toggle
-     - narrow dots and the popover at the default size
+     - narrow dots and the popover at the default size, plus the head button's `!` popover for invalid YAML
      - no notes on SKILL.md
    - Check: `npm run build && npm run test:renderer` passes, with the existing review margin tests unchanged.
 
