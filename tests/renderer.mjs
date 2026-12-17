@@ -135,21 +135,25 @@ try {
           if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
           if (q.includes("Which one skill") && q.includes("Write a poem") && b.model === "claude-opus-5-5") throw new Error("Rate limited");
           if (q.includes("Which one skill")) return reply(/invoice/i.test(q.split('"""')[1]) ? "invoice-extractor" : "none");
-          const text = q.includes('"scores"')
+          // The review: a judge that fails checks by what the file says, verifiers that accept every fix, and no repairs.
+          const text = q.startsWith("<skill") && q.includes("Check the open file")
             ? JSON.stringify({
-                summary: "Clear goal, but the output format is loose.",
-                scores: [
-                  { area: "Clarity", score: 4, note: "Easy to follow." },
-                  { area: "Consistency", score: 2, note: "Field names vary." },
+                checks: [
+                  ...(q.includes("Return vendor, date and total as JSON.")
+                    ? [{ id: "clear-output", pass: false, issues: [{ quote: "Return vendor, date and total as JSON.", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }] }]
+                    : []),
+                  ...(q.includes("one JSON object") && q.includes("written for Claude Opus 5.5")
+                    ? [{ id: "fit-positive", pass: false, issues: [{ quote: "# Invoice extractor", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }] }]
+                    : []),
+                  ...(q.includes("one JSON object") && q.includes("written for GPT-6 Sol")
+                    ? [{ id: "tok-references", pass: false, issues: [{ quote: "description: Extracts vendor, date and totals from invoices.", comment: "Say when not to use it." }] }]
+                    : []),
                 ],
-                comments:
-                  (window.reviewCalls = (window.reviewCalls || 0) + 1) === 1
-                    ? [{ quote: "Return vendor, date and total as JSON.", severity: "high", comment: "Say what shape the JSON has.", rewrite: "Return vendor, date and total as one JSON object." }]
-                    : window.reviewCalls === 2
-                      ? [{ quote: "# Invoice extractor", severity: "medium", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }]
-                      : [{ quote: "description: Extracts vendor, date and totals from invoices.", severity: "low", comment: "Say when not to use it." }],
-                rewrite: "---\nname: invoice-extractor\ndescription: Extracts invoice fields.\n---\n# Invoice extractor\n\nReturn JSON.\n",
               })
+            : q.includes("These edits are proposed")
+            ? JSON.stringify({ edits: [...q.matchAll(/Edit (\d+), for/g)].map((m) => ({ n: Number(m[1]), fixes: true, breaks: [] })) })
+            : q.includes("has these problems")
+            ? JSON.stringify({ fixes: [] })
             : q.includes("JSON array")
             ? JSON.stringify([
                 { quote: "Read the file, then return the fields as JSON.", kind: "reword", why: "Name the fields so every run returns the same keys.", rewrite: "Return vendor, date and total as JSON." },
@@ -538,15 +542,23 @@ try {
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
     assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+replaced by the assistant/);
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
-    // Review: scorecard, comments that apply, and a full rewrite as a diff.
+    // Review: a scorecard worked out from the checklist, and comments whose fixes were checked.
     await p.locator(".node", { hasText: "SKILL.md" }).click();
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await p.getByRole("button", { name: "Review SKILL.md" }).click();
     await p.locator(".scorecard").waitFor();
-    assert.equal(await p.locator(".scorecard .overall b").innerText(), "3");
-    assert.match(await p.locator(".scorecard").innerText(), /out of 5 for Claude Haiku 5\.5[\s\S]*Consistency/);
-    assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*Description \(when to use it\)/);
-    assert.match(await p.locator(".review .diff").innerText(), /\+ Return JSON\./);
+    // One of three Clarity checks fails: Clarity 3.7, the other four areas 5, overall 4.7.
+    assert.equal(await p.locator(".scorecard .overall b").innerText(), "4.7");
+    assert.match(await p.locator(".scorecard").innerText(), /out of 5 for Claude Haiku 5\.5[\s\S]*Clarity[\s\S]*3\.7 · 2 of 3 checks pass[\s\S]*Consistency/);
+    assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*desc-when/);
+    await p.locator(".checklist summary").click();
+    assert.match(await p.locator(".checklist li.bad").innerText(), /✗\s*Clarity\s*The file says what the result should be/);
+    // Reviewing the same text again sends nothing and gives the same result.
+    const sent = await p.evaluate(() => JSON.stringify(window.lastChat));
+    await p.getByRole("button", { name: "Review again" }).click();
+    await p.getByText("no changes since the last review, so nothing was sent").waitFor();
+    assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), sent);
+    assert.equal(await p.locator(".scorecard .overall b").innerText(), "4.7");
     // Review comments are listed with their status and shown beside the text in the editor.
     const skillText = () =>
       p.evaluate(() => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text);
@@ -603,10 +615,14 @@ try {
     await p.keyboard.press("ControlOrMeta+/");
     await p.waitForSelector(".cm-content");
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    // A review for another target model starts fresh.
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-opus-5-5");
     await p.getByRole("button", { name: "Review again" }).click();
-    await reviewRow.filter({ hasText: "Name what it extracts in the title." }).waitFor();
-    assert.match(await reviewRow.innerText(), /Worth fixing[\s\S]*Open/);
-    await reviewRow.getByRole("button", { name: "Show in editor" }).click();
+    const titleRow = reviewRow.filter({ hasText: "Name what it extracts in the title." });
+    await titleRow.waitFor();
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-haiku-5-5");
+    assert.match(await titleRow.innerText(), /Worth fixing[\s\S]*Open/);
+    await titleRow.getByRole("button", { name: "Show in editor" }).click();
     const sourceMark = p.locator(".cm-content .review-mark");
     await sourceMark.first().waitFor();
     assert.equal((await sourceMark.allInnerTexts()).join(""), "# Invoice extractor");
@@ -640,9 +656,9 @@ try {
     await margin.waitFor({ state: "detached" });
     assert.equal(await skillText(), beforeReject);
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
-    assert.match(await reviewRow.innerText(), /Rejected/);
-    await reviewRow.getByRole("button", { name: "Restore" }).click();
-    assert.match(await reviewRow.innerText(), /Open/);
+    assert.match(await titleRow.innerText(), /Rejected/);
+    await titleRow.getByRole("button", { name: "Restore" }).click();
+    assert.match(await titleRow.innerText(), /Open/);
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     await sourceMark.first().waitFor();
     await p.keyboard.press("ControlOrMeta+/");
@@ -652,18 +668,15 @@ try {
     assert.equal(await p.locator("#write .review-mark.medium").innerText(), "Invoice extractor");
     // A comment on the frontmatter marks the whole block.
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.locator(".view.review").getByLabel("Written for").selectOption("gpt-6-sol");
     await p.getByRole("button", { name: "Review again" }).click();
     await reviewRow.filter({ hasText: "Say when not to use it." }).waitFor();
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-haiku-5-5");
     await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
     await p.locator("#write .frontmatter.review-block.low").waitFor();
     await bubble.waitFor();
     assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Reject", "Discuss"], "no rewrite, no Accept");
     await p.setViewportSize({ width: 1280, height: 800 });
-    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
-    await p.getByRole("button", { name: "Use this rewrite" }).click();
-    await p.waitForFunction(() =>
-      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.endsWith("# Invoice extractor\n\nReturn JSON.\n"),
-    );
     // Tokens & cost: what loads when, cost across models, exact count.
     await p.locator(".skill-side nav button", { hasText: "Tokens & cost" }).click();
     await p.locator(".parts").getByText("Only if the model opens it").first().waitFor();
