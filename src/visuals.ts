@@ -1,5 +1,6 @@
 import type { NodeViewConstructor } from "@milkdown/kit/prose/view";
 import type { Options } from "./editor";
+import { copyText, COPIED_MS } from "./copy";
 let sequence = 0;
 export function previews(o: Options) {
   const pending = new Set<Promise<void>>();
@@ -84,12 +85,24 @@ export function previews(o: Options) {
           copy = document.createElement("button");
         head.textContent = lang;
         copy.textContent = "Copy";
-        copy.onclick = () => navigator.clipboard.writeText(code);
+        let flashTimer = 0;
+        // Keep the click away from ProseMirror's selection and the fence's double-click-to-edit.
+        copy.onmousedown = (e) => e.preventDefault();
+        copy.ondblclick = (e) => e.stopPropagation();
+        copy.onclick = async (e) => {
+          e.stopPropagation();
+          if (!(await copyText(code))) return;
+          copy.textContent = "Copied";
+          clearTimeout(flashTimer);
+          flashTimer = window.setTimeout(() => {
+            if (copy.isConnected) copy.textContent = "Copy";
+          }, COPIED_MS);
+        };
         head.append(copy);
         dom.append(head);
       }
       dom.append(body);
-      return run(dom, async () => {
+      const view = run(dom, async () => {
         const light =
           getComputedStyle(document.documentElement).colorScheme === "light";
         if (lang === "mermaid") {
@@ -111,6 +124,11 @@ export function previews(o: Options) {
           });
         }
       });
+      // Events on the Copy button are the button's, not the editor's.
+      return {
+        ...view,
+        stopEvent: (e: Event) => e.target instanceof HTMLButtonElement,
+      };
     },
   };
   return { views, ready: () => Promise.all([...pending]) };

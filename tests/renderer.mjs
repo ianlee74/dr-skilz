@@ -48,12 +48,17 @@ try {
       },
       call: async (a, b, c, d) => {
         (window.log ||= []).push(a);
+        if (a === "copy") {
+          if (window.failCopy) throw new Error("NotAllowedError: Write permission denied.");
+          window.copied = b;
+          return true;
+        }
         if (a === "about")
           return { name: "Dr Skilz", version: "1.2.3", electron: "30.0.0", chrome: "124.0", node: "20.0.0" };
         if (a === "update") return window.updateStatus || "current";
-        if (a === "zoom") {
-          (window.zooms ||= []).push(b);
-          return b;
+        if (a === "export") {
+          window.exported = { cmd: b, name: c, html: d };
+          return null;
         }
         if (a === "start")
           return {
@@ -166,10 +171,39 @@ try {
         }
         if (a === "countTokens") return 321;
         if (a === "refreshProfiles") return b ? { updated: ["claude-opus-5-5"], problems: [] } : null;
+        if (a === "route") return window.routeAs || "anthropic";
         if (a === "runCase") {
           (window.runs ||= []).push(b);
+          // The Run page's requests (typed there) mention the status page; tests send the cases' inputs.
+          if (b.input.includes("status page")) {
+            if (window.routeAs === "claude-code") return { text: "Answer from Claude Code.", model: b.model, usage: { input: 10, output: 5 }, ms: 900, stop: "end_turn" };
+            const mocked = b.mode === "mocked";
+            return {
+              text: "Status: All systems normal.",
+              model: b.model,
+              usage: { input: 2000, output: 300 },
+              ms: 2400,
+              stop: "end_turn",
+              tools: [
+                { name: "read_file", input: { path: "references/fields.md" }, output: "# Fields\n\nvendor, date, total", mocked: false },
+                { name: "web_fetch", input: { url: "https://status.example.com" }, output: mocked ? "All systems normal." : "[HTTP 200]\nAll systems normal.", mocked },
+              ],
+              ...(mocked ? { warnings: ['No mock for web_fetch ({"url":"https://other.example.com"})'] } : {}),
+            };
+          }
           const text = b.input.includes("ACME") ? '{"vendor":"ACME","total":10}' : "Sorry, no invoice.";
-          return { text, model: b.model, usage: { input: 1000, output: 100 }, ms: 1200, stop: "end_turn", tools: ["read_file references/fields.md"] };
+          return {
+            text,
+            model: b.model,
+            usage: { input: 1000, output: 100 },
+            ms: 1200,
+            stop: "end_turn",
+            tools: [
+              { name: "read_file", input: { path: "references/fields.md" }, output: "# Fields", mocked: false },
+              { name: "web_fetch", input: { url: "https://status.example.com" }, output: "All systems normal.", mocked: true },
+            ],
+            ...(text.startsWith("Sorry") ? { warnings: ['No mock for web_fetch ({"url":"https://status.example.com"})'] } : {}),
+          };
         }
         if (a === "history") {
           const h = JSON.parse(sessionStorage.histories || "{}");
@@ -191,6 +225,15 @@ try {
     await p.waitForSelector(".katex");
     await p.waitForSelector(".fence svg");
     await p.waitForSelector(".shiki");
+    // The code block's Copy button copies its code through main, without leaving Rendered mode (#26).
+    const fenceCopy = p.locator(".ProseMirror .fence button", { hasText: "Copy" });
+    assert.equal(await fenceCopy.count(), 1, "only the js fence has a Copy button; mermaid has none");
+    await fenceCopy.click();
+    await p.waitForFunction(() => window.copied === "const total = 1");
+    assert.equal(await p.locator(".ProseMirror .fence button").innerText(), "Copied");
+    assert.equal(await p.locator(".cm-content").count(), 0, "still in Rendered mode");
+    assert.equal(await p.locator(".notice").count(), 0);
+    await p.locator(".ProseMirror .fence button", { hasText: /^Copy$/ }).waitFor({ timeout: 2500 });
     assert.match(await p.locator(".frontmatter").innerText(), /description/);
     assert.match(await p.locator("header .crumb").innerText(), /invoice-extractor \/ SKILL\.md/);
     assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
@@ -200,7 +243,7 @@ try {
     assert.match(tree, /references\//);
     assert.ok(tree.indexOf("evals/") < tree.indexOf("SKILL.md"), "folders first");
     // Nav switches views.
-    for (const name of ["Review", "Tests", "Tokens & cost", "History"]) {
+    for (const name of ["Run", "Review", "Tests", "Tokens & cost", "History"]) {
       await p.locator(".skill-side nav button", { hasText: name }).click();
       await p.waitForSelector(".placeholder, .view");
     }
@@ -244,6 +287,139 @@ try {
     await p.waitForFunction(() => window.session?.zoom === 1);
     await p.keyboard.press("ControlOrMeta+0");
     await p.waitForFunction(() => window.session?.zoom === 0);
+    // Zoom scales only the document, through CSS: no page zoom is asked for.
+    await p.setViewportSize({ width: 1600, height: 900 });
+    const chrome = () =>
+      p.evaluate(() =>
+        ["header", ".skill-side", ".crumbs", 'aside.assistant[aria-label="Assistant"]'].map((sel) => {
+          const b = document.querySelector(sel).getBoundingClientRect();
+          return sel + ":" + [b.x, b.y, b.width, b.height].map(Math.round).join(",");
+        }),
+      );
+    const zoomed = () =>
+      p.evaluate(() => ({
+        level: window.session.zoom,
+        varZoom: document.querySelector("article").style.getPropertyValue("--zoom"),
+        css: Number(getComputedStyle(document.querySelector("article > #write, article > #source")).zoom),
+      }));
+    const before = await chrome();
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    let z = await zoomed();
+    assert.equal(z.varZoom, "1.44");
+    assert.ok(Math.abs(z.css - 1.44) < 1e-3, "#write is zoomed: " + z.css);
+    assert.deepEqual(await chrome(), before, "the title bar, sidebar, crumbs and assistant stay at 100%");
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.waitForFunction(() => window.session?.zoom === 0);
+    z = await zoomed();
+    assert.equal(z.varZoom, "1");
+    assert.equal(z.css, 1);
+    assert.equal(await p.evaluate(() => window.log.includes("zoom")), false, "no page zoom IPC");
+    // Ctrl/⌘+wheel steps the level over the document only.
+    const ctrlWheel = async (x, y, dy) => {
+      await p.mouse.move(x, y);
+      await p.keyboard.down(mac ? "Meta" : "Control");
+      await p.mouse.wheel(0, dy);
+      await p.keyboard.up(mac ? "Meta" : "Control");
+      await p.waitForTimeout(100);
+    };
+    const mac = await p.evaluate(() => window.drskilz.mac);
+    const art = await p.locator("article").boundingBox();
+    await ctrlWheel(art.x + art.width / 2, art.y + 200, -120);
+    await p.waitForFunction(() => window.session?.zoom === 1);
+    const sideBox = await p.locator(".skill-side").boundingBox();
+    await ctrlWheel(sideBox.x + sideBox.width / 2, sideBox.y + sideBox.height / 2, -120);
+    const asstBox = await p.locator('aside.assistant[aria-label="Assistant"]').boundingBox();
+    await ctrlWheel(asstBox.x + asstBox.width / 2, asstBox.y + asstBox.height / 2, -120);
+    assert.equal(await p.evaluate(() => window.session.zoom), 1, "wheel outside the document zooms nothing");
+    await p.keyboard.press("ControlOrMeta+,");
+    await p.getByRole("heading", { name: "Settings" }).waitFor();
+    await ctrlWheel(800, 450, -120);
+    assert.equal(await p.evaluate(() => window.session.zoom), 1, "wheel with Settings open zooms nothing");
+    // The keys still change the stored level with Settings open; it applies back in the editor.
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    assert.equal(await p.locator("article").isVisible(), false, "no zoomed document shows on Settings");
+    await p.keyboard.press("ControlOrMeta+-");
+    await p.waitForFunction(() => window.session?.zoom === 1);
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".ProseMirror");
+    // At +4 the column keeps its 640px floor (or the article width if that's narrower).
+    for (let i = 0; i < 4; i++) await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 4);
+    const col = await p.evaluate(() => ({
+      write: document.querySelector("#write").getBoundingClientRect().width,
+      article: document.querySelector("article").clientWidth,
+    }));
+    assert.ok(col.write >= Math.min(640, col.article) - 1, "640px floor at +4: " + JSON.stringify(col));
+    assert.ok(col.write <= col.article + 1, "the column fits the article at +4: " + JSON.stringify(col));
+    assert.ok(col.write <= Math.max(0.75 * col.article, 640) + 2, "the floor is 640 visual px, not more: " + JSON.stringify(col));
+    // Clicking a word puts the caret inside it at +4 and −3, in both modes.
+    const clickWord = async (word) => {
+      const at = await p.evaluate((word) => {
+        const host = document.querySelector("article > #write, article > #source");
+        const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+        for (let n; (n = walk.nextNode()); ) {
+          const i = n.data.indexOf(word);
+          if (i < 0) continue;
+          n.parentElement.scrollIntoView({ block: "center" });
+          const r = document.createRange();
+          r.setStart(n, i + 1);
+          r.setEnd(n, i + word.length - 1);
+          const b = r.getBoundingClientRect();
+          return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+        }
+      }, word);
+      await p.waitForTimeout(50);
+      await p.mouse.click(at.x, at.y);
+      await p.waitForTimeout(80);
+      return p.evaluate((word) => {
+        const sel = getSelection();
+        const text = sel.anchorNode?.textContent ?? "";
+        const i = text.indexOf(word);
+        return { ok: i >= 0 && sel.anchorOffset > i && sel.anchorOffset < i + word.length, text: text.slice(0, 80), offset: sel.anchorOffset };
+      }, word);
+    };
+    for (const level of [4, -3]) {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      let hit = await clickWord("fields");
+      assert.ok(hit.ok, `Rendered caret at ${level}: ${JSON.stringify(hit)}`);
+      await p.keyboard.press("ControlOrMeta+/");
+      await p.waitForSelector(".cm-content");
+      await p.waitForTimeout(100);
+      hit = await clickWord("fields");
+      assert.ok(hit.ok, `Source caret at ${level}: ${JSON.stringify(hit)}`);
+      await p.keyboard.press("ControlOrMeta+/");
+      await p.waitForSelector(".ProseMirror");
+    }
+    // Straight after a level change, with the same source editor still mounted.
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".cm-content");
+    for (const level of [4, -3]) {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      const hit = await clickWord("fields");
+      assert.ok(hit.ok, `Source caret right after zooming to ${level}: ${JSON.stringify(hit)}`);
+    }
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".ProseMirror");
+    // Export HTML comes out at 100%: the clone carries no zoom.
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    await p.evaluate(() => window.command("Export HTML"));
+    await p.waitForFunction(() => window.exported?.cmd === "Export HTML");
+    const body = await p.evaluate(() => window.exported.html.split("<body>")[1]);
+    assert.match(body, /^<div[^>]*id="write"/);
+    assert.doesNotMatch(body, /--zoom|zoom:/, "no zoom on the exported clone");
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.waitForFunction(() => window.session?.zoom === 0);
+    await p.setViewportSize({ width: 1280, height: 800 });
     // New file in the skill.
     await p.keyboard.press("ControlOrMeta+n");
     await p.fill(".naming", "references/notes.md");
@@ -532,6 +708,25 @@ try {
     await panel.getByLabel("Ask the assistant").fill("Should it answer in English?");
     await p.keyboard.press("Enter");
     await panel.locator(".snippet").waitFor();
+    // Copy puts the snippet on the clipboard through main and flips to "Copied" for 1.5s (#26).
+    const snippet = panel.locator(".snippet").last();
+    await snippet.getByRole("button", { name: "Copy", exact: true }).click();
+    await p.waitForFunction(() => window.copied === "Always answer in English.");
+    await snippet.getByRole("button", { name: "Copied", exact: true }).waitFor();
+    assert.equal(await p.locator(".notice").count(), 0);
+    await snippet.getByRole("button", { name: "Copy", exact: true }).waitFor({ timeout: 2500 });
+    // A failed copy shows a plain message, not the raw error.
+    await p.evaluate(() => (window.failCopy = true));
+    await snippet.getByRole("button", { name: "Copy", exact: true }).click();
+    const copyNotice = p.locator(".notice");
+    await copyNotice.waitFor();
+    const onMac = await p.evaluate(() => window.drskilz.mac);
+    assert.equal(await copyNotice.evaluate((n) => n.firstChild.textContent), `Couldn't copy to the clipboard. Select the text and press ${onMac ? "⌘C" : "Ctrl+C"}.`);
+    assert.doesNotMatch(await copyNotice.innerText(), /NotAllowedError/);
+    assert.equal(await snippet.getByRole("button", { name: "Copy", exact: true }).count(), 1, "button stays in its normal state");
+    await copyNotice.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await p.locator(".notice").count(), 0);
+    await p.evaluate(() => (window.failCopy = false));
     assert.match(await p.evaluate(() => window.lastChat.system), /run on Claude Haiku 5\.5[\s\S]*Be explicit/);
     assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /Open file: SKILL\.md[\s\S]*Should it answer in English\?$/);
     await panel.getByRole("button", { name: "Make it shorter" }).click();
@@ -549,15 +744,33 @@ try {
     await p.locator(".scorecard").waitFor();
     // One of three Clarity checks fails: Clarity 3.7, the other four areas 5, overall 4.7.
     assert.equal(await p.locator(".scorecard .overall b").innerText(), "4.7");
+    // Every block of a meter sits on the same line, whatever its colour (#27).
+    const meters = await p.locator(".scorecard .bar").evaluateAll((bars) =>
+      bars.map((bar) => [...bar.querySelectorAll("i")].map((i) => {
+        const r = i.getBoundingClientRect();
+        return { cls: i.className, top: Math.round(r.top), height: Math.round(r.height), marginTop: getComputedStyle(i).marginTop };
+      })),
+    );
+    assert.ok(meters.length >= 2, "the scorecard has meters");
+    assert.ok(meters.flat().some((b) => b.cls.includes("on warn")), "an amber meter is shown");
+    assert.ok(meters.flat().some((b) => b.cls.includes("on good")), "a green meter is shown");
+    assert.ok(meters.some((blocks) => blocks.some((b) => !b.cls.includes("on"))), "a meter has empty blocks");
+    for (const blocks of meters) {
+      assert.deepEqual(new Set(blocks.map((b) => b.top)).size, 1, `meter blocks share a top edge: ${JSON.stringify(blocks)}`);
+      assert.deepEqual(new Set(blocks.map((b) => b.height)).size, 1, `meter blocks share a height: ${JSON.stringify(blocks)}`);
+      for (const b of blocks.filter((b) => b.cls.includes("on"))) assert.equal(b.marginTop, "0px", `filled block ${b.cls} has no top margin`);
+    }
+    assert.equal(await p.locator(".scorecard .overall b").getAttribute("class"), "good");
+    assert.equal(await p.locator(".scorecard .overall b").evaluate((b) => getComputedStyle(b).marginTop), "0px", "the overall score doesn't move with its colour");
     assert.match(await p.locator(".scorecard").innerText(), /out of 5 for Claude Haiku 5\.5[\s\S]*Clarity[\s\S]*3\.7 · 2 of 3 checks pass[\s\S]*Consistency/);
     assert.match(await p.evaluate(() => window.lastChat.messages.at(-1).content), /for Claude Haiku 5\.5[\s\S]*desc-when/);
     await p.locator(".checklist summary").click();
     assert.match(await p.locator(".checklist li.bad").innerText(), /✗\s*Clarity\s*The file says what the result should be/);
     // Reviewing the same text again sends nothing and gives the same result.
-    const sent = await p.evaluate(() => JSON.stringify(window.lastChat));
+    const lastSent = await p.evaluate(() => JSON.stringify(window.lastChat));
     await p.getByRole("button", { name: "Review again" }).click();
     await p.getByText("no changes since the last review, so nothing was sent").waitFor();
-    assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), sent);
+    assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), lastSent);
     assert.equal(await p.locator(".scorecard .overall b").innerText(), "4.7");
     // Review comments are listed with their status and shown beside the text in the editor.
     const skillText = () =>
@@ -581,6 +794,26 @@ try {
     assert.ok(Math.abs(bubbleBox.y - markBox.y) <= 40, `bubble beside its text: ${bubbleBox.y} vs ${markBox.y}`);
     assert.ok(markBox.x + markBox.width <= marginBox.x, "the margin is beside the text");
     assert.ok(marginBox.x + marginBox.width <= panelBox.x + 1, "the margin stays clear of the assistant");
+    // Zoomed, the bubble keeps lining up with its mark and the assistant stays at 100%.
+    const lineUp = async (markLoc, at, what) => {
+      const gap = async () => {
+        const [m, b] = await Promise.all([markLoc.first().boundingBox(), at().boundingBox()]);
+        return b.y - m.y;
+      };
+      const flat = await gap();
+      const panelAt100 = await panel.boundingBox();
+      await p.keyboard.press("ControlOrMeta+=");
+      await p.keyboard.press("ControlOrMeta+=");
+      await p.waitForFunction(() => window.session?.zoom === 2);
+      await p.waitForTimeout(150);
+      const zoomedGap = await gap();
+      assert.ok(Math.abs(zoomedGap - flat) <= 4, `${what} lines up at +2: ${zoomedGap} vs ${flat}`);
+      assert.deepEqual(await panel.boundingBox(), panelAt100, "the assistant isn't zoomed");
+      await p.keyboard.press("ControlOrMeta+0");
+      await p.waitForFunction(() => window.session?.zoom === 0);
+      await p.waitForTimeout(150);
+    };
+    await lineUp(mark, () => bubble, "Rendered bubble");
     if (process.env.REVIEW_SCREENSHOT) await p.screenshot({ path: process.env.REVIEW_SCREENSHOT });
     // Discuss opens the assistant and fills in the question without sending it.
     const chatBefore = await p.evaluate(() => JSON.stringify(window.lastChat));
@@ -608,6 +841,7 @@ try {
     assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+accepted review comment/);
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await p.getByText("The file changed since this review.").waitFor();
+    assert.equal(await p.getByText("The file changed since this review.").evaluate((el) => getComputedStyle(el).marginTop), "10px", "the stale warning keeps its gap");
     assert.match(await reviewRow.innerText(), /Accepted/);
     // In Source mode too: review again, find the mark, see the dots in a narrow pane, reject and restore.
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
@@ -628,6 +862,7 @@ try {
     assert.equal((await sourceMark.allInnerTexts()).join(""), "# Invoice extractor");
     await bubble.waitFor();
     assert.match(await bubble.innerText(), /Worth fixing[\s\S]*Name what it extracts/);
+    await lineUp(sourceMark, () => bubble, "Source bubble");
     // Widening the assistant to its limit narrows the editor: the margin becomes a gutter of dots.
     const hb2 = await handle.boundingBox();
     await p.mouse.move(hb2.x + hb2.width / 2, hb2.y + hb2.height / 2);
@@ -637,6 +872,7 @@ try {
     const dot = margin.locator(".review-dot");
     await dot.waitFor();
     assert.ok((await margin.boundingBox()).width < 40, "the margin collapses to a gutter");
+    await lineUp(sourceMark, () => dot, "Source dot");
     assert.equal(await dot.getAttribute("aria-label"), "Worth fixing: Name what it extracts in the title.");
     await dot.click();
     const popover = p.locator(".review-popover .bubble");
@@ -710,10 +946,18 @@ try {
     assert.match(await row.innerText(), /Claude Haiku 5\.5\s*· low[\s\S]*50%\s+100%\s+1\.2s\s+1\.1k\s+\$0\.000[12]/);
     assert.match(await p.locator(".results tr.best").innerText(), /Haiku[\s\S]*best value/);
     assert.match(await p.locator(".results tbody tr").nth(1).innerText(), /Claude Opus 5\.5[\s\S]*50%\s+100%/);
-    assert.match(await p.locator(".tests .warn").innerText(), /2 runs couldn't complete/);
+    assert.match(await p.locator(".tests > .warn").innerText(), /2 runs couldn't complete/);
     await p.locator(".tests details summary").first().click();
     if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
-    assert.match(await p.locator(".case-results").first().innerText(), /✗ Includes “vendor”[\s\S]*Tools used: read_file references\/fields\.md/);
+    assert.match(
+      await p.locator(".case-results").first().innerText(),
+      /✗ Includes “vendor”[\s\S]*Tool calls:\s*read_file references\/fields\.md live\s*web_fetch https:\/\/status\.example\.com mocked/,
+    );
+    // Tests are always mocked, and an unmatched call is a warning on its case.
+    assert.equal(runs[0].mode, "mocked");
+    assert.deepEqual([runs[0].tools, runs[0].mocks], [[], { suite: [], case: [] }]);
+    assert.equal(await p.locator(".case-results").first().locator(".tool-warn").count(), 1);
+    assert.equal(await p.locator(".case-results").first().locator(".tool-warn").innerText(), '⚠ No mock for web_fetch ({"url":"https://status.example.com"}) (2 runs)');
     assert.match(await p.locator(".metrics").innerText(), /50%[\s\S]*\$0\.000[12][\s\S]*1\.2s[\s\S]*1\.1k[\s\S]*Claude Haiku 5\.5 · low · 2 runs/);
     // The assistant answers about the page on screen, not just the open file.
     const lastAsk = () => p.evaluate(() => window.lastChat.messages.at(-1).content);
@@ -760,6 +1004,138 @@ try {
     assert.match(await p.locator(".confirm-list").innerText(), /evals\/cases\.yaml[\s\S]*evals\/results\.json\s+new file/);
     await p.keyboard.press("Enter");
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/results.json"]?.includes('"passRate": 0.5'));
+    // Run: a suite with web_fetch, a mock-only tool and a case with its own mocks.
+    await p.getByRole("button", { name: "Edit tests" }).click();
+    await p.waitForSelector(".cm-content");
+    await p.click(".cm-content");
+    await p.keyboard.press("ControlOrMeta+a");
+    await p.keyboard.insertText(
+      [
+        "runs: 2",
+        "configs:",
+        "  - model: claude-haiku-5-5",
+        "    effort: low",
+        "tools:",
+        "  - web_fetch",
+        "  - name: send_note",
+        "    description: Sends a note.",
+        "    input: { type: object }",
+        "mocks:",
+        "  - tool: web_fetch",
+        "    match: { url: https://status.example.com }",
+        "    result: All systems normal.",
+        "  - tool: send_mail",
+        "    result: sent",
+        "cases:",
+        "  - name: ACME invoice",
+        "    input: Invoice from ACME, total 10",
+        "    mocks:",
+        "      - tool: web_fetch",
+        "        result: Down for maintenance.",
+        "    expect:",
+        "      includes: [ACME]",
+        "",
+      ].join("\n"),
+    );
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    const run = p.locator(".view.run");
+    await run.waitFor();
+    assert.equal(await run.locator("h2").innerText(), "Run invoice-extractor");
+    await run.getByText("The answer and every tool call show here.").waitFor();
+    assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch Edit tools");
+    await run.getByText("send_note has no script, so it's only offered in mocked runs.").waitFor();
+    await run.getByText("A mock for send_mail is never used: no tool by that name is offered.").waitFor();
+    assert.equal(await run.getByRole("button", { name: "Live" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await run.getByLabel("Mocks from").count(), 0, "Mocks from shows only in Mocked mode");
+    const runCount = () => p.evaluate(() => window.runs.length);
+    let ranBefore = await runCount();
+    await run.getByLabel("Input").fill("Check the status page");
+    // The first live run asks; "Run without live tools" isn't remembered.
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.equal(await p.locator("#confirm-title").innerText(), "Let this run use live tools?");
+    assert.match(await p.locator("dialog.confirm").innerText(), /The model can fetch web pages with web_fetch, and run scripts from scripts\/ \(run_script\) on this computer\.[\s\S]*This isn't a security sandbox/);
+    await p.getByRole("button", { name: "Run without live tools" }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    let sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.live, sent.scripts, sent.input, "mocks" in sent], ["live", false, false, "Check the status page", false]);
+    assert.deepEqual(sent.tools.map((t) => (typeof t === "string" ? t : t.name)), ["web_fetch", "send_note"]);
+    await run.locator(".run-result").waitFor();
+    // Asked again, and allowed: later live runs of this skill don't ask.
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction((n) => window.runs.length === n + 2, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.live, sent.scripts], ["live", true, true]);
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 3, ranBefore);
+    assert.equal(await p.locator("dialog.confirm[open]").count(), 0, "no second consent");
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    assert.match(await run.locator(".run-meta").innerText(), /^Live Claude Haiku 5\.5 · 2\.4 s · 2\.3k tokens · \$/);
+    assert.equal(await run.locator("pre.answer").innerText(), "Status: All systems normal.");
+    assert.equal(await run.getByRole("heading", { name: "Tool calls (2)" }).count(), 1);
+    assert.deepEqual(await run.locator(".tool-calls summary").allInnerTexts(), ["read_file references/fields.md live", "web_fetch https://status.example.com live"]);
+    await run.locator(".tool-calls summary").nth(1).click();
+    assert.match(await run.locator(".tool-calls details").nth(1).innerText(), /Input\s*\{\s*"url": "https:\/\/status\.example\.com"\s*\}\s*Output\s*\[HTTP 200\]\nAll systems normal\./);
+    // Mocked: the suite's mocks plus the chosen case's, never scripts or live tools, and no consent.
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Mocked" }).click();
+    assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch, send_note Edit tools");
+    assert.equal(await run.getByText("send_note has no script").count(), 0);
+    await run.getByLabel("Mocks from").selectOption("ACME invoice");
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.live, sent.scripts], ["mocked", false, false]);
+    assert.deepEqual(sent.mocks, {
+      suite: [
+        { tool: "web_fetch", match: { url: "https://status.example.com" }, result: "All systems normal." },
+        { tool: "send_mail", result: "sent" },
+      ],
+      case: [{ tool: "web_fetch", result: "Down for maintenance." }],
+    });
+    await run.getByText(/^Mocked Claude Haiku/).waitFor();
+    assert.deepEqual(await run.locator(".tool-calls summary").allInnerTexts(), ["read_file references/fields.md live", "web_fetch https://status.example.com mocked"]);
+    assert.equal(await run.locator(".run-result .warn").innerText(), '⚠ No mock for web_fetch ({"url":"https://other.example.com"})');
+    // The assistant sees the last run's input, answer and tool calls.
+    await panel.getByLabel("Ask the assistant").fill("What did it fetch?");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.lastChat.messages.at(-1).content.endsWith("What did it fetch?"));
+    const onRun = await lastAsk();
+    assert.match(onRun, /On screen: Run[\s\S]*Input:\nCheck the status page\nAnswer:\nStatus: All systems normal\.\nTool calls \(2\):[\s\S]*web_fetch \{"url":"https:\/\/status\.example\.com"\} \(mocked\):\nAll systems normal\./);
+    await panel.locator(".thinking").waitFor({ state: "detached" });
+    // On Claude Code, Mocked is off with a note, and runs send no tools or mocks.
+    await p.evaluate(() => (window.routeAs = "claude-code"));
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    await run.getByText("Claude Code runs with its own tools, so Dr Skilz can't show or mock its tool calls.", { exact: false }).waitFor();
+    assert.ok(await run.getByRole("button", { name: "Mocked" }).isDisabled());
+    assert.equal(await run.getByRole("button", { name: "Live" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await run.locator(".tools-offered").count(), 0);
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, "tools" in sent, "mocks" in sent, sent.scripts], ["live", false, false, true]);
+    await run.getByText("Claude Code doesn't report its tool calls.").waitFor();
+    assert.equal(await run.locator("pre.answer").innerText(), "Answer from Claude Code.");
+    // On OpenAI or Ollama it's a plain chat: no tools, no scripts and nothing to consent to.
+    await p.evaluate(() => (window.routeAs = "openai"));
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    await run.getByText("OpenAI runs without tools in Dr Skilz.").waitFor();
+    assert.ok(await run.getByRole("button", { name: "Mocked" }).isDisabled());
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.scripts, sent.live, "tools" in sent], ["live", false, false, false]);
+    await p.evaluate(() => (window.routeAs = undefined));
+    // Commit the edited tests so closing the skill leaves nothing pending.
+    await p.click(".side-actions .primary");
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/cases.yaml"]?.includes("tool: web_fetch"));
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // New skill: describe it, answer the assistant's questions, pick a folder.
     await p.evaluate(() => window.command("Close Skill"));
@@ -831,6 +1207,28 @@ try {
     await stale.locator("option", { hasText: "gpt-retired (not available now)" }).waitFor({ state: "attached" });
     assert.equal(await stale.inputValue(), "gpt-retired");
     await p.keyboard.press("Escape");
+    // A task checkbox's hit area scales with the zoom.
+    await p.click(".ProseMirror h1");
+    await p.keyboard.press("End");
+    await p.keyboard.press("Enter");
+    await p.keyboard.type("- [ ] todo");
+    const task = p.locator('#write li[data-item-type="task"]');
+    await task.waitFor();
+    const clickTask = async (level, dx) => {
+      await p.keyboard.press("ControlOrMeta+0");
+      for (let i = 0; i < Math.abs(level); i++) await p.keyboard.press(level > 0 ? "ControlOrMeta+=" : "ControlOrMeta+-");
+      await p.waitForFunction((level) => window.session?.zoom === level, level);
+      const before = await task.getAttribute("data-checked");
+      await task.evaluate((li) => li.scrollIntoView({ block: "center" }));
+      await p.waitForTimeout(50);
+      const b = await task.boundingBox();
+      await p.mouse.click(b.x + dx, b.y + 6);
+      await p.waitForTimeout(80);
+      return before !== (await task.getAttribute("data-checked"));
+    };
+    assert.equal(await clickTask(4, 30), true, "at +4 the enlarged checkbox toggles");
+    assert.equal(await clickTask(-3, 15), false, "at −3 a click past the small checkbox doesn't toggle");
+    await p.keyboard.press("ControlOrMeta+0");
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
     console.log("Renderer passed");
   } catch (e) {

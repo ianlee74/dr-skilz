@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   app,
   BrowserWindow,
+  clipboard,
   Menu,
   dialog,
   ipcMain,
@@ -24,7 +25,7 @@ import { runCase } from "./runner.ts";
 import { scheduleChecks } from "./schedule";
 import { decide, pick, compose, RELEASES_URL, type Release } from "./notes";
 import { installTheme, listThemes, themeResponse } from "./themes";
-import { empty, clampZoom, inside, type Kind, type Session } from "../src/model";
+import { empty, inside, type Kind, type Session } from "../src/model";
 const mac = process.platform === "darwin";
 if (!app.isPackaged && process.env.DRSKILZ_TEST_HOME)
   app.setPath("userData", process.env.DRSKILZ_TEST_HOME);
@@ -300,6 +301,11 @@ ipcMain.on("snapshot", (ev, s: Session) => {
 ipcMain.handle("action", async (ev, action: string, a, b, c) => {
   if (ev.sender !== win.webContents) throw Error("Invalid window");
   switch (action) {
+    case "copy":
+      // Main's clipboard needs no permission and no focus (#26).
+      if (typeof a !== "string") throw Error("Nothing to copy");
+      clipboard.writeText(a);
+      return true;
     case "start": {
       let s = empty;
       if (fs.existsSync(recovery)) s = restore(recovery);
@@ -435,7 +441,10 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return providers.chat(a);
     case "runCase":
       checkRoot(a.root);
-      return runCase(providers, a);
+      return runCase(providers, a, { fetch: globalThis.fetch });
+    case "route":
+      // Which provider would run this model, so the Run page can say what tools it has.
+      return providers.route(a as ProviderId, b);
     case "countTokens":
       return providers.countTokens(a, b);
     case "history": {
@@ -556,11 +565,6 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
     case "quit":
       win.close();
       return;
-    case "zoom": {
-      const z = clampZoom(a);
-      win.webContents.setZoomLevel(z);
-      return z;
-    }
     case "feedback":
       return shell.openExternal(
         "https://github.com/ianlee74/dr-skilz/issues/new?title=" +
@@ -659,6 +663,9 @@ else {
     });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (e) => e.preventDefault());
+    // Zoom scales only the document, through CSS. Clear any page zoom an
+    // older build left in Chromium's per-origin store so the two never stack.
+    win.webContents.on("did-finish-load", () => win.webContents.setZoomLevel(0));
     win.webContents.on("context-menu", (_, p) => {
       const items: Item[] = p.dictionarySuggestions.map((label) => ({
         label,

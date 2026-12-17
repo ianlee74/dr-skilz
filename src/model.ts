@@ -42,6 +42,10 @@ export function clampZoom(z: unknown): number {
   const n = typeof z === "number" && Number.isFinite(z) ? Math.round(z) : 0;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
 }
+/** The CSS `zoom` factor for a level: ×1.2 per step, like Chromium's page zoom. */
+export function zoomScale(z: unknown): number {
+  return 1.2 ** clampZoom(z);
+}
 export const ASSISTANT_MIN = 280,
   ASSISTANT_DEFAULT = 360;
 /** Keeps the assistant panel between 280px and 60% of the window. */
@@ -137,7 +141,7 @@ export type ThemeChoice = {
   packageId: string;
 };
 export type Kind = "skill" | "prompt" | "folder";
-export type View = "edit" | "review" | "tests" | "cost" | "history";
+export type View = "edit" | "run" | "review" | "tests" | "cost" | "history";
 export type Metrics = {
   pass?: number;
   cost?: number;

@@ -45,6 +45,14 @@ await launch([dir], async (p, app) => {
   await p.waitForSelector(".katex");
   await p.waitForSelector(".fence svg");
   await p.waitForSelector(".shiki");
+  // Copy goes through main's clipboard; every permission request is still refused (#26).
+  await p.locator(".ProseMirror .fence button", { hasText: "Copy" }).click();
+  await p.locator(".ProseMirror .fence button", { hasText: "Copied" }).waitFor();
+  assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), "const x = 1");
+  assert.equal(await p.locator(".notice").count(), 0);
+  assert.equal(await p.evaluate(() => window.drskilz.call("copy", "dr-skilz copy ✓\n")), true);
+  assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), "dr-skilz copy ✓\n");
+  assert.equal(await p.evaluate(() => Notification.requestPermission()), "denied");
   assert.match(await p.locator(".skill-switch").innerText(), /invoice-extractor/);
   await p.locator(".node", { hasText: "fields.md" }).waitFor();
   await p.keyboard.press(mod + "+,");
@@ -79,12 +87,14 @@ await launch([dir], async (p, app) => {
     JSON.parse(fs.readFileSync(path.join(home, "recovery.json"), "utf8")).zoom,
     2,
   );
+  // Zoom scales the document through CSS; the page itself is never zoomed.
   assert.equal(
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].webContents.getZoomLevel(),
     ),
-    2,
+    0,
   );
+  assert.equal(await p.locator("article").evaluate((a) => a.style.getPropertyValue("--zoom")), "1.44");
 });
 await launch([], async (p, app) => {
   assert.equal(await p.locator("html").getAttribute("data-theme"), "Paper");
@@ -97,10 +107,26 @@ await launch([], async (p, app) => {
     app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].webContents.getZoomLevel(),
     );
-  assert.equal(await zoomLevel(), 2);
+  const cssZoom = () => p.locator("article").evaluate((a) => a.style.getPropertyValue("--zoom"));
+  // The saved level comes back through CSS, not page zoom.
+  assert.equal(await zoomLevel(), 0);
+  assert.equal(await cssZoom(), "1.44");
   await p.keyboard.press(mod + "+0");
   await p.waitForTimeout(100);
   assert.equal(await zoomLevel(), 0);
+  assert.equal(await cssZoom(), "1");
+  // A page zoom left by an older build is cleared on load.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(2));
+  assert.equal(await zoomLevel(), 2);
+  await p.waitForTimeout(1250);
+  await p.reload();
+  await p.waitForSelector(".cm-content");
+  await p.waitForTimeout(200);
+  assert.equal(await zoomLevel(), 0);
+  // CodeMirror renders only visible lines, so go to the end again.
+  await p.locator(".cm-content").focus();
+  await p.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+  await p.locator(".cm-content", { hasText: "Recovery" }).waitFor();
   await p.keyboard.press(mod + "+s");
   await p.waitForSelector("dialog.confirm[open]");
   await p.keyboard.press("Enter");

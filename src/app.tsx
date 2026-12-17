@@ -34,6 +34,7 @@ import {
   Send,
   Check,
   Copy,
+  Play,
 } from "lucide-react";
 import {
   dirty,
@@ -41,6 +42,7 @@ import {
   nameOf,
   empty,
   clampZoom,
+  zoomScale,
   clampAssistantWidth,
   ASSISTANT_DEFAULT,
   reconcile,
@@ -96,9 +98,15 @@ import {
   mergeDraft,
   TEMPLATE,
   DRAFT,
+  toolCalls,
+  toolNames,
+  toolNotes,
+  shortInput,
   type Config,
   type ConfigResult,
   type RunResult,
+  type Suite,
+  type ToolCall,
 } from "./evals";
 import {
   systemPrompt,
@@ -112,6 +120,7 @@ import {
 } from "./assistant";
 import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
+import { copyText, onCopyFail, COPIED_MS } from "./copy";
 declare global {
   interface Window {
     drskilz: {
@@ -207,6 +216,25 @@ const suiteCache = new Map<string, string>();
 // Text being written, so quick successive changes build on each other.
 const suitePending = new Map<string, string>();
 const scriptsOk = new Set<string>();
+// The Run page: its form and last result per workspace, the skills allowed live tools this
+// session, and which provider each model routes to (Claude Code, Codex... can't run our tools).
+type RunOutcome = {
+  mode: "live" | "mocked";
+  model: string;
+  effort?: string;
+  via: string;
+  text: string;
+  ms: number;
+  usage: { input: number; output: number };
+  cost: number | null;
+  tools: ToolCall[];
+  warnings: string[];
+  input: string;
+};
+type RunState = { input: string; model: string; effort: string; mode: "live" | "mocked"; from: string; busy: boolean; error: string; result?: RunOutcome };
+const runState = new Map<string, RunState>();
+const liveOk = new Set<string>();
+const routes = new Map<string, string>();
 let testing: { done: number; total: number; stop: boolean } | null = null,
   testError = "",
   drafting = false;
@@ -284,6 +312,7 @@ function fail(e: unknown) {
   draw();
 }
 window.onunhandledrejection = (e) => fail(e.reason);
+onCopyFail(fail);
 function persist() {
   if (!ready) return;
   const problem = api.persist(s);
@@ -594,6 +623,10 @@ async function exportDoc(cmd: string) {
   await ctl.ready();
   await document.fonts.ready;
   const clone = document.querySelector("#write")!.cloneNode(true) as HTMLElement;
+  // Exports are always at 100%: the zoom lives on <article>, never on the clone.
+  clone.style.removeProperty("--zoom");
+  clone.style.removeProperty("zoom");
+  if (!clone.getAttribute("style")) clone.removeAttribute("style");
   clone.querySelectorAll("button").forEach((b) => b.remove());
   clone.querySelectorAll("[contenteditable]").forEach((el) => el.removeAttribute("contenteditable"));
   for (const img of clone.querySelectorAll("img")) {
@@ -637,7 +670,9 @@ function setView(v: View) {
   resetSearch();
   changed();
   if (v === "history" || v === "cost") void refreshCurrent();
-  if (v === "tests") void refreshSuite(w);
+  if (v === "tests" || v === "run") void refreshSuite(w);
+  // Keys and preferences may have changed in Settings since the last visit.
+  if (v === "run") routes.clear();
 }
 function openSwitcher() {
   switcher = !switcher;
@@ -652,7 +687,8 @@ export async function command(cmd: string, args: string[] = []) {
   if (settings) {
     if (["workspace", "Open Skill Folder…", "Open Prompt File…", "Switch Skill…", "New Skill…"].includes(cmd))
       backToEditor();
-    else if (!["Settings…", "Assistant", "Quit", "update-ready"].includes(cmd)) return;
+    // Zoom still changes the stored level; it shows once the Edit view is back.
+    else if (!["Settings…", "Assistant", "Quit", "update-ready", "Zoom In", "Zoom Out", "Reset Zoom"].includes(cmd)) return;
   }
   if (tasks[cmd]) {
     if (ws()?.view === "edit") ctl?.insert(tasks[cmd]);
@@ -734,8 +770,8 @@ export async function command(cmd: string, args: string[] = []) {
   changed();
 }
 function zoom(level: number) {
+  // Applied through CSS on the Edit view's <article> (see EditView), not page zoom.
   s.zoom = clampZoom(level);
-  void call("zoom", s.zoom);
   changed();
 }
 window.addEventListener(
@@ -800,8 +836,13 @@ window.addEventListener(
   "wheel",
   (e) => {
     if (!ready || !(e.ctrlKey || (api.mac && e.metaKey))) return;
+    // Always swallow it so Chromium never zooms the page; step only over the document.
     e.preventDefault();
     e.stopPropagation();
+    if (settings || !(e.target as Element | null)?.closest?.("article")) {
+      wheelAcc = 0;
+      return;
+    }
     const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
     wheelAcc += px;
     clearTimeout(wheelTimer);
@@ -1027,6 +1068,7 @@ function Metrics({ w }: { w: Workspace }) {
 }
 const NAV: [View, string, typeof PencilLine][] = [
   ["edit", "Edit", PencilLine],
+  ["run", "Run", Play],
   ["review", "Review", ClipboardCheck],
   ["tests", "Tests", FlaskConical],
   ["cost", "Tokens & cost", Coins],
@@ -1517,6 +1559,7 @@ function askContext(): Context {
   if (settings) return { ...c, page: "Settings", screen: screenText() };
   if (w.view === "edit") return d ? contextFor(w, d) : c;
   if (d && w.view === "review") c.text = d.text;
+  if (w.view === "run") return { ...c, page: "Run", screen: runContext(w) };
   return { ...c, page: NAV.find((n) => n[0] === w.view)![1], screen: screenText() };
 }
 async function askModel(w: Workspace | undefined, d: Doc | undefined, prompt: string, history: ChatEntry[], ctx?: Context) {
@@ -1615,7 +1658,20 @@ function insertSnippet(body: string) {
   assistantEdit = Date.now() + 1500;
   ctl.insert(body, true);
 }
-function Reply({ text, w }: { text: string; w?: Workspace }) {
+// The snippet that shows "Copied", keyed by message index and snippet index.
+let copied = "",
+  copiedTimer = 0;
+async function copySnippet(key: string, body: string) {
+  if (!(await copyText(body))) return;
+  copied = key;
+  clearTimeout(copiedTimer);
+  copiedTimer = window.setTimeout(() => {
+    copied = "";
+    draw();
+  }, COPIED_MS);
+  draw();
+}
+function Reply({ text, w, at }: { text: string; w?: Workspace; at: string }) {
   return (
     <>
       {segments(text).map((sg, i) =>
@@ -1634,9 +1690,15 @@ function Reply({ text, w }: { text: string; w?: Workspace }) {
                   Insert
                 </button>
               )}
-              <button title="Copy" aria-label="Copy" onClick={() => void navigator.clipboard.writeText(sg.body)}>
-                <Copy size={14} />
-              </button>
+              {(() => {
+                const key = at + ":" + i,
+                  label = copied === key ? "Copied" : "Copy";
+                return (
+                  <button title={label} aria-label={label} onClick={() => void copySnippet(key, sg.body)}>
+                    {copied === key ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                );
+              })()}
             </div>
             <pre>{sg.body}</pre>
           </div>
@@ -1797,7 +1859,7 @@ function Assistant({ w }: { w?: Workspace }) {
         ))}
         {log.map((m, i) => (
           <div key={i} className={"msg " + m.role + (m.error ? " error" : "")}>
-            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} /> : <p>{m.content}</p>}
+            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} at={(w?.id ?? "") + ":" + i} /> : <p>{m.content}</p>}
             {m.meta && <small>{m.meta}</small>}
           </div>
         ))}
@@ -2660,6 +2722,10 @@ async function runTests(w: Workspace) {
               input: c.input,
               files,
               scripts,
+              // Tests are always mocked: web_fetch and declared tools answer from mocks, never for real.
+              mode: "mocked",
+              tools: suite.tools,
+              mocks: { suite: suite.mocks, case: c.mocks },
             });
             if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
             const checks = grade(r.text, c.expect);
@@ -2673,7 +2739,7 @@ async function runTests(w: Workspace) {
               if (j.stop === "max_tokens") throw Error("The judge's answer was cut off.");
               checks.push(parseJudge(j.text));
             }
-            res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools));
+            res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools, r.warnings));
           } catch (e) {
             res.cases[k].runs.push({ ok: false, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: errorText(e) });
           }
@@ -2929,6 +2995,8 @@ function TestsView({ w }: { w: Workspace }) {
               <ul className="case-results">
                 {r.cases.map((c) => {
                   const failed = c.runs.find((x) => !x.ok);
+                  const warned = c.runs.filter((x) => x.warnings?.length);
+                  const failedCalls = toolCalls(failed?.tools);
                   return (
                     <li key={c.name}>
                       <span className="dots" aria-label={`${c.runs.filter((x) => x.ok).length} of ${c.runs.length} passed`}>
@@ -2937,6 +3005,12 @@ function TestsView({ w }: { w: Workspace }) {
                         ))}
                       </span>
                       <strong>{c.name}</strong>
+                      {warned.length > 0 && (
+                        <p className="warn tool-warn">
+                          ⚠ {warned[0].warnings![0]}
+                          {warned.length > 1 ? ` (${warned.length} runs)` : ""}
+                        </p>
+                      )}
                       {failed && (
                         <div className="why">
                           {failed.error ? (
@@ -2950,7 +3024,18 @@ function TestsView({ w }: { w: Workspace }) {
                                 </p>
                               ))
                           )}
-                          {failed.tools?.length ? <small className="muted">Tools used: {failed.tools.join(", ")}</small> : null}
+                          {failedCalls.length ? (
+                            <div className="tool-calls compact">
+                              <small className="muted">Tool calls:</small>
+                              <ul>
+                                {failedCalls.map((x, j) => (
+                                  <li key={j}>
+                                    <code>{x.name}</code> <span className="muted">{shortInput(x.input)}</span> <ToolTags call={x} />
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
                           {failed.text && <pre>{failed.text.slice(0, 2000)}</pre>}
                         </div>
                       )}
@@ -2972,6 +3057,339 @@ function TestsView({ w }: { w: Workspace }) {
             </details>
           ))}
         </>
+      )}
+    </div>
+  );
+}
+// Run ----------------------------------------------------------------------
+function ToolTags({ call: c }: { call: ToolCall }) {
+  return (
+    <>
+      <span className={"tag " + (c.mocked ? "mocked" : "live")}>{c.mocked ? "mocked" : "live"}</span>
+      {c.error && <span className="tag error">error</span>}
+    </>
+  );
+}
+const ROUTE_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", openai: "OpenAI", ollama: "Ollama" };
+/** Models whose provider is set up, for the Run page's picker. */
+const runModels = () => profiles.filter((p) => ready_providers.includes(p.provider));
+function runOf(w: Workspace): RunState {
+  let st = runState.get(w.id);
+  if (!st) {
+    const ids = runModels().map((p) => p.id);
+    const want = [w.target, s.assistantModel].find((m) => m && ids.includes(m)) ?? ids[0] ?? w.target ?? s.assistantModel;
+    st = { input: "", model: want, effort: "", mode: "live", from: "", busy: false, error: "" };
+    runState.set(w.id, st);
+  }
+  return st;
+}
+/** The provider a model's requests go through, looked up once per visit. */
+function routeOf(model: string): string | undefined {
+  const prof = profileOf(model);
+  if (!prof) return undefined;
+  const key = prof.provider + "|" + prof.id;
+  if (!routes.has(key)) {
+    routes.set(key, "");
+    void call("route", prof.provider, prof.id)
+      .then((r: string) => routes.set(key, r || prof.provider))
+      .catch(() => routes.set(key, prof.provider))
+      .finally(draw);
+  }
+  return routes.get(key) || undefined;
+}
+function suiteOf(w: Workspace): { suite: Suite | null; problem: string } {
+  try {
+    return { suite: parseSuite(suiteText(w)), problem: "" };
+  } catch (e) {
+    return { suite: null, problem: errorText(e) };
+  }
+}
+/** The risky tools a live run would offer: web_fetch, run_script when there are scripts, and declared tools with a script. */
+function riskyTools(w: Workspace, suite: Suite | null, files: Record<string, string>, via: string) {
+  // OpenAI and Ollama run as a plain chat, so nothing can run there.
+  const canScript = via === "anthropic" || via === "claude-code" || via === "codex";
+  const scripts = canScript && w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/")) ? ["run_script"] : [];
+  if (via !== "anthropic") return { web: false, scripts };
+  for (const t of suite?.tools ?? []) if (t !== "web_fetch" && t.script) scripts.push(t.name);
+  return { web: !!suite?.tools.includes("web_fetch"), scripts };
+}
+function runContext(w: Workspace) {
+  const r = runState.get(w.id)?.result;
+  if (!r) return "No run yet.";
+  const calls = r.tools.map(
+    (c) => `- ${c.name} ${JSON.stringify(c.input)} (${c.mocked ? "mocked" : "live"}${c.error ? ", error" : ""}):\n${c.output.slice(0, 1000)}`,
+  );
+  return [
+    `Last run (${r.mode === "mocked" ? "Mocked" : "Live"}, ${profileOf(r.model)?.name ?? r.model}):`,
+    "Input:",
+    r.input,
+    "Answer:",
+    r.text,
+    `Tool calls (${r.tools.length}):`,
+    ...(calls.length ? calls : ["none"]),
+    ...r.warnings.map((x) => "⚠ " + x),
+  ].join("\n");
+}
+async function runOnce(w: Workspace) {
+  const st = runOf(w);
+  if (st.busy || !st.input.trim()) return;
+  st.error = "";
+  const prof = profileOf(st.model);
+  if (!prof || !ready_providers.includes(prof.provider)) {
+    st.error = `Set up a provider for ${prof?.name ?? st.model} in Settings first.`;
+    return draw();
+  }
+  const { suite } = suiteOf(w);
+  const via: string = await call("route", prof.provider, prof.id).catch(() => prof.provider);
+  routes.set(prof.provider + "|" + prof.id, via);
+  const toolsOk = via === "anthropic";
+  const mode = toolsOk ? st.mode : "live";
+  const files = await snapshotFiles(w);
+  delete files[evalsRel(w)];
+  let live = false;
+  if (mode === "live") {
+    const risky = riskyTools(w, suite, files, via);
+    if (risky.web || risky.scripts.length) {
+      if (liveOk.has(w.id)) live = true;
+      else {
+        const can = [risky.web && "fetch web pages with web_fetch", risky.scripts.length && `run scripts from scripts/ (${risky.scripts.join(", ")})`].filter(Boolean);
+        const choice = await confirm({
+          title: "Let this run use live tools?",
+          detail: `The model can ${can.join(", and ")} on this computer. Scripts run in a temporary copy of the skill folder, with a 30-second limit and no API keys in their environment. Anything these tools do is real, and web pages can try to steer the model. This isn't a security sandbox: only allow skills you trust.`,
+          focus: 2,
+          buttons: [{ label: "Cancel" }, { label: "Run without live tools" }, { label: "Allow live tools", kind: "primary" }],
+        });
+        if (choice !== 1 && choice !== 2) return;
+        live = choice === 2;
+        if (live) liveOk.add(w.id);
+      }
+    }
+  }
+  const caseMocks = (mode === "mocked" && suite?.cases.find((c) => c.name === st.from)?.mocks) || [];
+  st.busy = true;
+  draw();
+  const started = { input: st.input, model: prof.id, effort: st.effort || undefined, mode };
+  try {
+    const r = await call("runCase", {
+      root: w.root,
+      kind: w.kind,
+      provider: prof.provider,
+      model: prof.id,
+      effort: started.effort,
+      input: started.input,
+      files,
+      // Mocked runs never run anything for real; live runs follow the consent choice.
+      scripts: mode === "live" && live,
+      live: mode === "live" && live,
+      mode,
+      // Only the Anthropic API runs Dr Skilz's tools. Live runs never use mocks.
+      ...(toolsOk ? { tools: suite?.tools ?? [], ...(mode === "mocked" && suite ? { mocks: { suite: suite.mocks, case: caseMocks } } : {}) } : {}),
+    });
+    st.result = {
+      ...started,
+      via,
+      text: r.text ?? "",
+      ms: r.ms ?? 0,
+      usage: r.usage ?? { input: 0, output: 0 },
+      cost: cost(prof, r.usage ?? { input: 0, output: 0 }),
+      tools: toolCalls(r.tools),
+      warnings: Array.isArray(r.warnings) ? r.warnings : [],
+    };
+  } catch (e) {
+    st.error = errorText(e);
+  } finally {
+    st.busy = false;
+    draw();
+  }
+}
+function RunView({ w }: { w: Workspace }) {
+  const isPrompt = w.kind === "prompt";
+  if (w.kind === "folder" && !(trees.get(w.root) ?? []).some((e) => e.rel === "SKILL.md") && !w.docs.some((d) => relOf(w, d) === "SKILL.md"))
+    return <Placeholder title={w.name} text="This folder has no SKILL.md yet. Create one with New file, or pick a file on the left." />;
+  const st = runOf(w);
+  const { suite, problem } = suiteOf(w);
+  const models = runModels();
+  const prof = profileOf(st.model);
+  const via = routeOf(st.model);
+  const toolsOk = !via || via === "anthropic";
+  const mode = toolsOk ? st.mode : "live";
+  const offered = toolNames(suite, w.kind, mode);
+  const set = (patch: Partial<RunState>) => {
+    Object.assign(st, patch);
+    draw();
+  };
+  const notes: string[] = [];
+  if (toolsOk && suite) {
+    if (mode === "live") for (const t of suite.tools) if (t !== "web_fetch" && !t.script) notes.push(`${t.name} has no script, so it's only offered in mocked runs.`);
+    notes.push(...toolNotes(suite, w.kind));
+  }
+  const routeNote =
+    via === "claude-code"
+      ? "Claude Code runs with its own tools, so Dr Skilz can't show or mock its tool calls. Add an Anthropic API key in Settings to use Mocked runs."
+      : via === "codex"
+        ? "Codex runs with its own tools, so Dr Skilz can't show or mock its tool calls. Mocked runs need a Claude model with an Anthropic API key."
+        : via === "openai" || via === "ollama"
+          ? `${ROUTE_LABEL[via]} runs without tools in Dr Skilz.`
+          : "";
+  const r = st.result;
+  const cli = r && (r.via === "claude-code" || r.via === "codex");
+  return (
+    <div className="view run" data-screen>
+      <h2>Run {w.name}</h2>
+      <div className="run-form">
+        <label className="field">
+          <span>Input</span>
+          <textarea
+            aria-label="Input"
+            rows={5}
+            placeholder={`Type a request for this ${isPrompt ? "prompt" : "skill"}`}
+            value={st.input}
+            onChange={(e) => set({ input: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                void runOnce(w);
+              }
+            }}
+          />
+        </label>
+        <div className="row run-options">
+          <label className="field inline">
+            <span>Model</span>
+            <select aria-label="Model" value={st.model} onChange={(e) => set({ model: e.target.value, effort: "" })}>
+              {!models.some((p) => p.id === st.model) && <option value={st.model}>{prof?.name ?? st.model}</option>}
+              {models.map((p) => (
+                <option key={p.provider + p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {prof && prof.effort?.length > 0 && (
+            <label className="field inline">
+              <span>Effort</span>
+              <select aria-label="Effort" value={st.effort} onChange={(e) => set({ effort: e.target.value })}>
+                <option value="">default effort ({prof.defaultEffort})</option>
+                {prof.effort.map((x) => (
+                  <option key={x} value={x}>
+                    {x} effort
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="field inline">
+            <span>Tools</span>
+            <div className="segmented" role="group" aria-label="Tools">
+              <button aria-pressed={mode === "live"} className={mode === "live" ? "on" : ""} onClick={() => set({ mode: "live" })}>
+                Live
+              </button>
+              <button
+                aria-pressed={mode === "mocked"}
+                className={mode === "mocked" ? "on" : ""}
+                disabled={!toolsOk}
+                title={toolsOk ? undefined : "Mocked runs need a Claude model with an Anthropic API key."}
+                onClick={() => set({ mode: "mocked" })}
+              >
+                Mocked
+              </button>
+            </div>
+          </div>
+          {mode === "mocked" && (
+            <label className="field inline">
+              <span>Mocks from</span>
+              <select aria-label="Mocks from" value={st.from} onChange={(e) => set({ from: e.target.value })}>
+                <option value="">Suite defaults only</option>
+                {suite?.cases.map((c, i) => (
+                  <option key={i} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button className="primary" disabled={st.busy || !st.input.trim()} onClick={() => void runOnce(w)}>
+            {st.busy ? "Running…" : "Run"}
+          </button>
+        </div>
+        {toolsOk && (
+          <p className="tools-offered">
+            Tools offered:{" "}
+            {offered.length
+              ? offered.map((n, i) => (
+                  <span key={n}>
+                    {i > 0 && ", "}
+                    <code>{n}</code>
+                  </span>
+                ))
+              : "none"}{" "}
+            <button className="link" onClick={() => void openSuite(w)}>
+              Edit tools
+            </button>
+          </p>
+        )}
+        {problem && <p className="warn">{problem}</p>}
+        {notes.map((n) => (
+          <p key={n} className="hint">
+            {n}
+          </p>
+        ))}
+        {routeNote && <p className="hint route-note">{routeNote}</p>}
+      </div>
+      {st.busy ? (
+        <p className="running">
+          <span className="spinner" /> Running on {prof?.name ?? st.model}…
+        </p>
+      ) : st.error ? (
+        <p className="bad">{st.error}</p>
+      ) : !r ? (
+        <p className="hint">The answer and every tool call show here.</p>
+      ) : (
+        <div className="run-result">
+          <p className="run-meta">
+            <span className={"tag " + (r.mode === "mocked" ? "mocked" : "live")}>{r.mode === "mocked" ? "Mocked" : "Live"}</span>{" "}
+            {[
+              profileOf(r.model)?.name ?? r.model,
+              r.effort,
+              (r.ms / 1000).toFixed(1) + " s",
+              fmtTokens(r.usage.input + r.usage.output) + " tokens",
+              money(r.cost),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <h3>Answer</h3>
+          <pre className="answer">{r.text}</pre>
+          {r.warnings.map((x, i) => (
+            <p key={i} className="warn">
+              ⚠ {x}
+            </p>
+          ))}
+          {cli ? (
+            <p className="hint">{ROUTE_LABEL[r.via]} doesn't report its tool calls.</p>
+          ) : (
+            <>
+              <h3>Tool calls ({r.tools.length})</h3>
+              {!r.tools.length ? (
+                <p className="hint">No tool calls.</p>
+              ) : (
+                <div className="tool-calls">
+                  {r.tools.map((c, i) => (
+                    <details key={i}>
+                      <summary>
+                        <code>{c.name}</code> <span className="muted">{shortInput(c.input)}</span> <ToolTags call={c} />
+                      </summary>
+                      <h4>Input</h4>
+                      <pre>{JSON.stringify(c.input, null, 2)}</pre>
+                      <h4>Output</h4>
+                      <pre>{c.output.length >= 2000 ? c.output.slice(0, 2000) + "…cut" : c.output}</pre>
+                    </details>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
       )}
     </div>
   );
@@ -3069,7 +3487,7 @@ function EditView({ w }: { w: Workspace }) {
         )}
       </div>
       <ReviewPane w={w} d={d}>
-        <article>
+        <article style={{ "--zoom": zoomScale(s.zoom) } as React.CSSProperties}>
           <Editor key={[d.id, d.path, d.raw, version].join("|")} doc={d} />
         </article>
       </ReviewPane>
@@ -3080,6 +3498,8 @@ function MainView({ w }: { w: Workspace }) {
   switch (w.view) {
     case "review":
       return <ReviewView w={w} />;
+    case "run":
+      return <RunView w={w} />;
     case "tests":
       return <TestsView w={w} />;
     case "cost":
@@ -3462,7 +3882,6 @@ async function start() {
   s = { ...empty, ...data.s };
   if (!Array.isArray(s.workspaces)) s.workspaces = [];
   s.zoom = clampZoom(s.zoom);
-  void call("zoom", s.zoom);
   // Kept as saved (only a corrupt value is reset); the panel clamps it to the window when drawn.
   if (typeof s.assistantWidth !== "number" || !Number.isFinite(s.assistantWidth)) s.assistantWidth = ASSISTANT_DEFAULT;
   themes = data.themes ?? [];

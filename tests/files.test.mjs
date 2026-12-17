@@ -10,6 +10,7 @@ import {
   reconcile,
   dirty,
   clampZoom,
+  zoomScale,
   buildTree,
   inside,
   join,
@@ -30,6 +31,15 @@ test("zoom is clamped, defaults to 0 and survives a snapshot", (t) => {
   t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
   snapshot(file, { ...empty, zoom: 2 });
   assert.equal(restore(file).zoom, 2);
+});
+test("zoomScale is 1.2 per step, clamped", () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-4, `${a} ≈ ${b}`);
+  assert.equal(zoomScale(0), 1);
+  near(zoomScale(2), 1.44);
+  near(zoomScale(4), 2.0736);
+  near(zoomScale(-3), 0.5787);
+  assert.equal(zoomScale(9), zoomScale(4));
+  assert.equal(zoomScale("2"), 1);
 });
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-unit-"));

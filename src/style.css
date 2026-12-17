@@ -340,7 +340,8 @@ footer {
 }
 #write {
   width: 100%;
-  max-width: max(75%, min(100%, 640px));
+  /* The 640px floor is divided by the zoom so it stays 640 visual px. */
+  max-width: max(75%, min(100%, calc(640px / var(--zoom, 1))));
   margin: 0 auto;
   padding: clamp(28px, 4vw, 66px) clamp(16px, 2.5vw, 40px) 100px;
   font: 19px/1.65 var(--serif);
@@ -436,6 +437,11 @@ footer {
 .fence svg {
   margin: auto;
   display: block;
+}
+/* Zoom scales only the document; <article> carries --zoom (see EditView). */
+article > #write,
+article > #source {
+  zoom: var(--zoom, 1);
 }
 #source,
 .cm-editor {
@@ -660,6 +666,10 @@ section[hidden] {
     overflow: visible;
     padding: 0;
     max-width: none;
+  }
+  article > #write,
+  article > #source {
+    zoom: 1 !important;
   }
   .fence,
   table {
@@ -1693,8 +1703,8 @@ body.resizing * {
 .field.inline {
   margin: 0;
 }
-.review .warn,
-.review .bad {
+.review p.warn,
+.review p.bad {
   margin: 10px 0 0;
 }
 .scorecard {
@@ -2221,6 +2231,186 @@ body.resizing * {
   white-space: pre-wrap;
   max-height: 200px;
   overflow: auto;
+}
+/* Tool calls: Tests page list and Run page details ------------------------- */
+.tag {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 0 6px;
+  border-radius: 99px;
+  border: 1px solid currentColor;
+  vertical-align: 1px;
+}
+.tag.live {
+  color: var(--accent);
+}
+.tag.mocked {
+  color: var(--muted);
+}
+.tag.error {
+  color: var(--bad);
+  margin-left: 4px;
+}
+.tool-warn {
+  margin: 2px 0 0 20px;
+  font-size: 12.5px;
+}
+.tool-calls.compact ul {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+.tool-calls.compact li {
+  padding: 1px 0;
+  font-size: 12.5px;
+}
+.tool-calls code,
+.tools-offered code {
+  font: 12px var(--mono, ui-monospace, monospace);
+}
+/* Run ------------------------------------------------------------------------ */
+.run-form {
+  max-width: 900px;
+}
+.run-form .field:first-child {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.run-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bar);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13.5px;
+  resize: vertical;
+}
+.run-options .field {
+  margin: 0;
+  gap: 6px;
+}
+.run-options .field > span {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.run select {
+  background: var(--bar);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 13px;
+}
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.row .segmented button,
+.segmented button {
+  border: 0;
+  border-radius: 0;
+  padding: 5px 12px;
+}
+.segmented button + button {
+  border-left: 1px solid var(--line);
+}
+.segmented button.on {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--ink);
+}
+.tools-offered {
+  font-size: 13px;
+  margin: 12px 0 4px;
+}
+button.link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  font: inherit;
+  cursor: pointer;
+}
+.view .route-note {
+  margin-top: 4px;
+}
+.running {
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+.spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: run-spin 0.8s linear infinite;
+}
+@keyframes run-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.run-result {
+  max-width: 900px;
+  margin-top: 18px;
+}
+.run-meta {
+  font-size: 13px;
+  color: var(--muted);
+}
+.run-result pre,
+.tool-calls pre {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  background: var(--bar);
+  border-radius: 6px;
+  font: 12px/1.45 var(--mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.run-result pre.answer {
+  max-height: 420px;
+  font-size: 12.5px;
+}
+.tool-calls details {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-bottom: 6px;
+}
+.tool-calls summary {
+  padding: 6px 10px;
+  cursor: pointer;
+  background: var(--bar);
+  font-size: 13px;
+}
+.tool-calls details > :not(summary) {
+  margin-left: 10px;
+  margin-right: 10px;
+}
+.tool-calls details pre {
+  max-height: 260px;
+}
+.tool-calls details pre:last-child {
+  margin-bottom: 10px;
+}
+.tool-calls h4 {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  margin: 8px 10px 0;
 }
 .chat-log > * {
   min-width: 0;
