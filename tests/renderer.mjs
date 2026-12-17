@@ -1048,9 +1048,25 @@ try {
     assert.match(await notesMargin.locator(".review-head").innerText(), /Notes · 2 cases, 2 triggers[\s\S]*Each case runs 2 times on claude-haiku-5-5\.[\s\S]*Text checks ignore case and extra spaces\.[\s\S]*Tools and mocks run on the Anthropic API only\./);
     const caseLine = (name) => p.locator(".cm-line", { hasText: "- name: " + name });
     await p.waitForTimeout(150);
-    const [refundLine, firstBubble, notesBox, panelNow] = await Promise.all([caseLine("Refund request").boundingBox(), noteBubbles.first().boundingBox(), notesMargin.boundingBox(), panel.boundingBox()]);
-    assert.ok(Math.abs(firstBubble.y - refundLine.y) <= 4, `the first note is level with its case: ${firstBubble.y} vs ${refundLine.y}`);
+    const [refundLine, firstBubble, notesBox, panelNow, headBox] = await Promise.all([
+      caseLine("Refund request").boundingBox(),
+      noteBubbles.first().boundingBox(),
+      notesMargin.boundingBox(),
+      panel.boundingBox(),
+      notesMargin.locator(".review-head").boundingBox(),
+    ]);
+    // The first case sits under the head's height, so its note sits just below the head, visible, not under it.
+    assert.ok(firstBubble.y >= headBox.y + headBox.height, "the first note isn't under the head");
+    assert.ok(firstBubble.y - Math.max(refundLine.y, headBox.y + headBox.height) <= 12, `the first note is as close to its case as the head allows: ${firstBubble.y} vs ${refundLine.y}`);
+    assert.ok(
+      await noteBubbles.first().evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }),
+      "the first note is visible",
+    );
     assert.ok(notesBox.x + notesBox.width <= panelNow.x + 1, "the notes margin stays clear of the assistant");
+    if (process.env.NOTES_SCREENSHOT) await p.screenshot({ path: process.env.NOTES_SCREENSHOT });
     const boxes = (await Promise.all((await noteBubbles.all()).map((b) => b.boundingBox()))).sort((a, b) => a.y - b.y);
     for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i - 1].y + boxes[i - 1].height <= boxes[i].y + 1, "notes don't overlap");
     assert.match(await noteBubbles.first().innerText(), /Refund request[\s\S]*Sends “I bought it 3 days ago, can I get my money back\?”\. Passes when the answer contains “refund” and a judge model agrees with the rubric “Apologises once\.”\./);
@@ -1064,9 +1080,17 @@ try {
     const [emptyLine, emptyBox] = await Promise.all([caseLine("Empty").boundingBox(), emptyBubble.boundingBox()]);
     assert.ok(Math.abs(emptyBox.y - emptyLine.y) <= 4, `the active note is level with its case: ${emptyBox.y} vs ${emptyLine.y}`);
     assert.equal(await p.locator(".cm-line.eval-span.active").count(), 2, "the case's lines are highlighted");
-    // Explain fills in the question with the case's lines, without sending.
+    await lineUp(caseLine("Empty"), () => emptyBubble, "Active note");
+    if (process.env.NOTES_SCREENSHOT) await p.screenshot({ path: process.env.NOTES_SCREENSHOT.replace(/(\.\w+)$/, "-active$1") });
+    // Explain opens the assistant and fills in the question with the case's lines, without sending.
     const chatBeforeExplain = await p.evaluate(() => JSON.stringify(window.lastChat));
+    await toggle.click();
+    await panel.waitFor({ state: "detached" });
+    // Clicking elsewhere collapsed the note; open it again.
+    await emptyBubble.getByRole("button", { name: "Explain" }).waitFor({ state: "detached" });
+    await emptyBubble.click();
     await emptyBubble.getByRole("button", { name: "Explain" }).click();
+    await panel.waitFor();
     await p.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Ask the assistant");
     assert.equal(
       await panel.getByLabel("Ask the assistant").inputValue(),
@@ -1101,6 +1125,9 @@ try {
     const notePopover = p.locator(".review-popover.note .bubble.note");
     await notePopover.waitFor();
     assert.match(await notePopover.innerText(), /Empty[\s\S]*⚠ No checks/);
+    if (process.env.NOTES_SCREENSHOT) await p.screenshot({ path: process.env.NOTES_SCREENSHOT.replace(/(\.\w+)$/, "-narrow$1") });
+    const popBox = await notePopover.boundingBox();
+    assert.ok(popBox.x + popBox.width <= (await panel.boundingBox()).x, "the note popover stays clear of the assistant");
     await p.locator(".crumbs span").first().click();
     await notePopover.waitFor({ state: "detached" });
     // With invalid YAML the gutter has only the head button, which shows the error.

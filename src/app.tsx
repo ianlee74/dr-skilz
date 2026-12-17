@@ -2338,10 +2338,21 @@ function layoutNotes(c: Controller, d: Doc) {
   const margin = document.querySelector<HTMLElement>(".review-margin.notes");
   if (!margin || !d.raw) return;
   const base = margin.getBoundingClientRect().top;
+  // The head (or the Notes info button) stays at the top: notes never go under it, and items scrolled under it hide theirs.
+  const head = margin.querySelector<HTMLElement>(narrow ? ".review-more.notes" : ".review-head");
+  const floor = head ? head.offsetTop + head.offsetHeight + (narrow ? 4 : 8) : 0;
+  const hide = (el: HTMLElement, a: (typeof anchors)[number]) => {
+    const gone = a.bottom - base < floor;
+    el.style.visibility = gone ? "hidden" : "visible";
+    return gone;
+  };
   if (narrow) {
     for (const a of anchors) {
       const dot = margin.querySelector<HTMLElement>(`.review-dot.note[data-id="${a.id}"]`);
-      if (dot) dot.style.top = a.top - base + "px";
+      if (dot) {
+        dot.style.top = Math.max(floor, a.top - base) + "px";
+        hide(dot, a);
+      }
     }
     const pop = document.querySelector<HTMLElement>(".review-popover.note");
     const pane = pop?.parentElement?.getBoundingClientRect();
@@ -2355,16 +2366,18 @@ function layoutNotes(c: Controller, d: Doc) {
   }
   const items = anchors
     .map((a) => ({ a, el: margin.querySelector<HTMLElement>(`.bubbles .bubble.note[data-id="${a.id}"]`) }))
-    .filter((x): x is { a: (typeof anchors)[number]; el: HTMLElement } => !!x.el);
+    .filter((x): x is { a: (typeof anchors)[number]; el: HTMLElement } => !!x.el)
+    .filter((x) => !hide(x.el, x.a));
   const act = items.findIndex((x) => x.a.id === activeNote);
   const tops = stack(
-    items.map((x) => x.a.top - base),
+    items.map((x) => Math.max(floor, x.a.top - base)),
     items.map((x) => x.el.offsetHeight),
     act,
   );
+  // Notes pushed up under the head by the active one are hidden rather than overlapped.
   items.forEach((x, i) => {
-    x.el.style.top = tops[i] + "px";
-    x.el.style.visibility = "visible";
+    x.el.style.top = Math.max(floor, tops[i]) + "px";
+    if (tops[i] < floor - 0.5 && i !== act) x.el.style.visibility = "hidden";
   });
 }
 /** Hands a case or trigger to the assistant: fills in the question box with its exact lines, without sending. */
