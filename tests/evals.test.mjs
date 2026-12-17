@@ -178,6 +178,137 @@ test("redrafting and adding cases keep hand-written mocks and tools", () => {
   assert.equal(added.cases[0].mocks.length, 2);
   assert.equal(added.cases[2].name, "B");
 });
+const { explainSuite, explainCase, explainTrigger } = await import("../src/evals.ts");
+const caseNote = (yaml, o) => explainSuite(yaml, o).notes.find((n) => n.kind === "case");
+test("the template gets one note per case and trigger, on the item's lines", () => {
+  const x = explainSuite(TEMPLATE);
+  assert.equal(x.error, undefined);
+  assert.deepEqual(
+    x.notes.map((n) => [n.id, n.title, n.line, n.endLine]),
+    [
+      ["note:case:0", "First example", 7, 13],
+      ["note:trigger:0", "Trigger: use", 15, 16],
+      ["note:trigger:1", "Trigger: skip", 17, 18],
+    ],
+  );
+  const lines = TEMPLATE.split("\n");
+  assert.match(lines[6], /- name: First example/);
+  assert.match(lines[12], /rubric:/);
+  assert.match(lines[16], /- prompt: A request that should not/);
+  assert.match(lines[17], /should: skip/);
+});
+test("case notes say what is sent and how it passes", () => {
+  const n = caseNote(`cases:
+  - name: Refund
+    input: I bought it 3 days ago, can I get my money back?
+    expect:
+      includes: [refund, 7 days]
+      excludes: [guarantee]
+      rubric: Apologises once and gives the next step
+`);
+  assert.equal(
+    n.text,
+    "Sends “I bought it 3 days ago, can I get my money back?”. Passes when the answer contains “refund” and “7 days”, it never says “guarantee” and a judge model agrees with the rubric “Apologises once and gives the next step”.",
+  );
+  assert.deepEqual(n.warnings, []);
+  assert.match(caseNote("cases:\n  - input: hi\n    expect:\n      equals: Hello there\n").text, /Passes when the whole answer is “Hello there”\./);
+  assert.equal(caseNote("cases:\n  - input: hi\n").title, "Case 1");
+  const long = "x".repeat(200);
+  assert.match(caseNote(`cases:\n  - input: hi\n    expect:\n      rubric: ${long}\n`).text, new RegExp(`rubric “${"x".repeat(159)}…”\\.$`));
+});
+test("the head holds the shared sentences only when they apply", () => {
+  const text = "cases:\n  - input: hi\n    expect:\n      includes: [a]\n";
+  assert.ok(explainSuite(text).head.includes("Text checks ignore case and extra spaces."));
+  assert.ok(!explainSuite(text).head.includes("Tools and mocks run on the Anthropic API only."));
+  const rubric = explainSuite("cases:\n  - input: hi\n    expect:\n      rubric: r\n");
+  assert.ok(!rubric.head.includes("Text checks ignore case and extra spaces."));
+  assert.ok(explainSuite("tools: [web_fetch]\ncases:\n  - input: hi\n").head.includes("Tools and mocks run on the Anthropic API only."));
+  assert.ok(explainSuite("cases:\n  - input: hi\n    mocks:\n      - tool: web_fetch\n").head.includes("Tools and mocks run on the Anthropic API only."));
+  const two = "runs: 3\nconfigs:\n  - model: a\n  - model: b\ncases:\n  - input: hi\n";
+  assert.equal(explainSuite(two).head[0], "Each case runs 3 times on each of 2 setups.");
+  assert.equal(explainSuite("runs: 3\ncases:\n  - input: hi\n", { model: "claude-haiku-5-5" }).head[0], "Each case runs 3 times on claude-haiku-5-5.");
+  assert.equal(explainSuite("runs: 3\ncases:\n  - input: hi\n").head[0], "Each case runs 3 times on the default model.");
+});
+test("multi-line inputs show the first line and a line count, cut at 80 characters", () => {
+  assert.match(caseNote("cases:\n  - input: |\n      First line\n      second\n      third\n").text, /^Sends “First line” \(3 lines\)\./);
+  const n = caseNote(`cases:\n  - input: ${"a".repeat(100)}\n`);
+  assert.ok(n.text.startsWith(`Sends “${"a".repeat(79)}…”.`), n.text);
+});
+test("case warnings: no checks, empty input, required and forbidden", () => {
+  assert.deepEqual(caseNote("cases:\n  - name: x\n    input: hi\n").warnings, ["No checks: this case always passes."]);
+  assert.deepEqual(caseNote("cases:\n  - name: x\n").warnings, ["No checks: this case always passes.", "The input is empty: the model gets a blank request."]);
+  assert.deepEqual(caseNote("cases:\n  - name: x\n    input: hi\n    expect:\n      rubric: r\n").warnings, []);
+  assert.ok(caseNote("cases:\n  - name: x\n    input: '  '\n    expect:\n      rubric: r\n").warnings.includes("The input is empty: the model gets a blank request."));
+  const clash = caseNote('cases:\n  - input: hi\n    expect:\n      includes: ["Refund "]\n      excludes: [refund]\n');
+  assert.deepEqual(clash.warnings, ["“Refund ” is both required and forbidden, so this case can never pass."]);
+  assert.deepEqual(explainSuite("- just a string").notes, [], "a list at the top has no cases");
+  assert.deepEqual(caseNote("cases:\n  - plain text\n").warnings[0], "No checks: this case always passes.", "an item that isn't a map");
+});
+test("case notes say which mock answers each tool", () => {
+  const x = explainSuite(SUITE);
+  const [missing, plain] = x.notes.filter((n) => n.kind === "case");
+  assert.match(missing.text, /lookup_order: this case's mock, then the suite's/);
+  assert.match(missing.text, /web_fetch: this case's mock, then the suite's/);
+  assert.match(plain.text, /web_fetch: the suite's default mock; lookup_order: the suite's default mock; send_note has no mock, so a call gets a tool error; send_mail: the suite's default mock\./);
+  const own = caseNote('tools:\n  - name: lookup_order\n    input: { type: object }\ncases:\n  - input: hi\n    mocks:\n      - tool: lookup_order\n        match: { id: "99" }\n        error: Order not found\n');
+  assert.match(own.text, /lookup_order: this case's mock \(when id is "99"\) returns an error “Order not found”\./);
+  assert.match(caseNote("tools: [web_fetch]\ncases:\n  - input: hi\n").text, /web_fetch has no mock, so a call gets a tool error\./);
+  assert.doesNotMatch(caseNote("cases:\n  - input: hi\n").text, /read_file|run_script/);
+  const unused = caseNote("cases:\n  - input: hi\n    expect:\n      rubric: r\n    mocks:\n      - tool: send_mail\n        result: sent\n");
+  const s = parseSuite("cases:\n  - input: hi\n    mocks:\n      - tool: send_mail\n");
+  assert.deepEqual(unused.warnings, toolNotes(s));
+  assert.deepEqual(x.warnings, ["A mock for send_mail is never used: no tool by that name is offered."], "suite-level unused mocks go in the head");
+});
+test("trigger notes count the decoys and warn about what won't run", () => {
+  const x = explainSuite("triggers:\n  - prompt: Can I return my shoes?\n    should: use\n  - prompt: Write a poem\n    should: skip\n");
+  assert.equal(x.notes[0].text, "Checks that a model choosing among this skill and 8 others picks this skill for “Can I return my shoes?”. Each run is one pick.");
+  assert.equal(x.notes[1].text, "Checks that a model choosing among this skill and 8 others picks another skill, or none, for “Write a poem”. Each run is one pick.");
+  assert.deepEqual(x.warnings, []);
+  assert.match(explainSuite("triggers:\n  - prompt: p\n", { skill: { name: "translator", description: "d" } }).notes[0].text, /and 7 others/);
+  const odd = explainSuite("triggers:\n  - prompt: p\n    should: maybe\n  - should: skip\n");
+  assert.deepEqual(odd.notes[0].warnings, ["should: “maybe” isn't use or skip, so it counts as use."]);
+  assert.equal(odd.notes[0].title, "Trigger: use");
+  assert.deepEqual(odd.notes[1].warnings, ["This trigger has no prompt, so it is skipped."]);
+  assert.equal(odd.notes[1].title, "Trigger: skip");
+  assert.deepEqual(explainSuite("triggers:\n  - prompt: p\n", { kind: "prompt" }).notes[0].warnings, ["Prompts don't run trigger tests; only skills do."]);
+  assert.deepEqual(explainSuite("triggers:\n  - prompt: p\n", { kind: "skill", skill: { name: "s", description: "" } }).notes[0].warnings, ["Trigger tests need a description in SKILL.md's frontmatter to run."]);
+  const s = parseSuite("triggers:\n  - prompt: p\n");
+  assert.equal(explainTrigger(s.triggers[0], s).warnings.length, 0);
+  assert.equal(explainCase(parseSuite("cases:\n  - input: hi\n").cases[0], s).warnings[0], "No checks: this case always passes.");
+});
+test("suite warnings catch trigger tests that are all use or all skip", () => {
+  assert.deepEqual(explainSuite("triggers:\n  - prompt: a\n  - prompt: b\n").warnings, ["All trigger tests say use: add some that should skip, so over-triggering is caught."]);
+  assert.deepEqual(explainSuite("triggers:\n  - prompt: a\n    should: skip\n  - prompt: b\n    should: skip\n").warnings, ["All trigger tests say skip: add some that should use the skill."]);
+  assert.deepEqual(explainSuite("triggers:\n  - prompt: a\n").warnings, []);
+});
+test("invalid files give parseSuite's error and no notes", () => {
+  const bad = 'cases:\n  - name: "unclosed\n    input: hi\n';
+  let message;
+  try {
+    parseSuite(bad);
+  } catch (e) {
+    message = e.message;
+  }
+  const x = explainSuite(bad);
+  assert.match(x.error, /^cases\.yaml: /);
+  assert.equal(x.error, message);
+  assert.deepEqual(x.notes, []);
+  const both = explainSuite("cases:\n  - name: Missing order\n    mocks:\n      - tool: lookup_order\n        result: x\n        error: y\n");
+  assert.equal(both.error, "cases.yaml: the mock for lookup_order in case “Missing order” has both a result and an error; keep one.");
+  assert.deepEqual(both.notes, []);
+});
+test("CRLF and a BOM don't shift lines; duplicate names get distinct ids; empty files give nothing", () => {
+  const lf = explainSuite(SUITE).notes.map((n) => [n.id, n.line, n.endLine]);
+  assert.deepEqual(explainSuite(SUITE.replaceAll("\n", "\r\n")).notes.map((n) => [n.id, n.line, n.endLine]), lf);
+  assert.deepEqual(explainSuite("﻿" + SUITE).notes.map((n) => [n.id, n.line, n.endLine]), lf);
+  assert.deepEqual(explainSuite("﻿" + SUITE.replaceAll("\n", "\r\n")).notes.map((n) => [n.id, n.line, n.endLine]), lf);
+  assert.deepEqual(lf.slice(0, 2), [["note:case:0", 22, 31], ["note:case:1", 32, 33]]);
+  const dup = explainSuite("cases:\n  - name: Same\n    input: a\n  - name: Same\n    input: b\n").notes;
+  assert.deepEqual(dup.map((n) => n.id), ["note:case:0", "note:case:1"]);
+  assert.deepEqual(explainSuite(""), { notes: [], head: [], warnings: [] });
+  assert.deepEqual(explainSuite("runs: 2\n"), { notes: [], head: [], warnings: [] });
+  assert.deepEqual(explainSuite("cases: nope\n"), { notes: [], head: [], warnings: [] });
+});
 test("the template's commented tools example parses when uncommented", () => {
   const s = parseSuite(TEMPLATE);
   assert.deepEqual([s.tools, s.mocks], [[], []]);

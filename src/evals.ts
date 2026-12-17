@@ -1,4 +1,4 @@
-import { parseDocument, stringify } from "yaml";
+import { isSeq, LineCounter, parseDocument, stringify } from "yaml";
 import type { Profile, Usage } from "./profiles";
 import { cost } from "./profiles.ts";
 
@@ -142,11 +142,12 @@ export function toolNames(suite: Pick<Suite, "tools"> | null, kind: "skill" | "p
   }
   return out;
 }
+const unusedMock = (t: string) => `A mock for ${t} is never used: no tool by that name is offered.`;
 /** Notes for mocks that can never be used, because no tool by that name is offered. */
 export function toolNotes(suite: Suite, kind: "skill" | "prompt" | "folder" = "skill") {
   const offered = new Set(toolNames(suite, kind));
   const unused = new Set([...suite.mocks, ...suite.cases.flatMap((c) => c.mocks)].map((m) => m.tool).filter((t) => !offered.has(t)));
-  return [...unused].map((t) => `A mock for ${t} is never used: no tool by that name is offered.`);
+  return [...unused].map(unusedMock);
 }
 /** Tool calls in today's shape, from either records or older "name path" strings. */
 export function toolCalls(v: unknown): ToolCall[] {
@@ -174,32 +175,38 @@ export function shortInput(input: Record<string, unknown>, max = 60) {
   return v.length > max ? v.slice(0, max - 1) + "…" : v;
 }
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x != null).map(String) : typeof v === "string" ? [v] : []);
+/** One item of `cases:` as the runner reads it; `i` is its index in the list. Shared by parseSuite and the explainer. */
+function readCase(c: any, i: number): Case {
+  const e = c?.expect ?? {};
+  const name = String(c?.name ?? `Case ${i + 1}`);
+  return {
+    name,
+    input: String(c?.input ?? ""),
+    expect: {
+      equals: e.equals != null ? String(e.equals) : undefined,
+      includes: strings(e.includes),
+      excludes: strings(e.excludes),
+      rubric: typeof e.rubric === "string" && e.rubric.trim() ? e.rubric : undefined,
+    },
+    mocks: parseMocks(c?.mocks, ` in case “${name}”`),
+  };
+}
+/** One item of `triggers:` as the runner reads it, or null when it has no prompt and is skipped. */
+function readTrigger(t: any): Trigger | null {
+  if (!t || typeof t.prompt !== "string") return null;
+  return { prompt: t.prompt, should: t.should === "skip" ? "skip" : "use" };
+}
 export function parseSuite(text: string): Suite {
   const doc = parseDocument(text || "{}");
   if (doc.errors.length) throw Error("cases.yaml: " + doc.errors[0].message.split("\n")[0]);
   const j: any = doc.toJS() ?? {};
-  const cases: Case[] = (Array.isArray(j.cases) ? j.cases : []).map((c: any, i: number) => {
-    const e = c?.expect ?? {};
-    return {
-      name: String(c?.name ?? `Case ${i + 1}`),
-      input: String(c?.input ?? ""),
-      expect: {
-        equals: e.equals != null ? String(e.equals) : undefined,
-        includes: strings(e.includes),
-        excludes: strings(e.excludes),
-        rubric: typeof e.rubric === "string" && e.rubric.trim() ? e.rubric : undefined,
-      },
-      mocks: parseMocks(c?.mocks, ` in case “${String(c?.name ?? `Case ${i + 1}`)}”`),
-    };
-  });
+  const cases: Case[] = (Array.isArray(j.cases) ? j.cases : []).map(readCase);
   const tools = parseTools(j.tools);
   const mocks = parseMocks(j.mocks, "");
   const configs: Config[] = (Array.isArray(j.configs) ? j.configs : [])
     .filter((c: any) => c && typeof c.model === "string")
     .map((c: any) => ({ model: c.model, effort: typeof c.effort === "string" ? c.effort : undefined }));
-  const triggers: Trigger[] = (Array.isArray(j.triggers) ? j.triggers : [])
-    .filter((t: any) => t && typeof t.prompt === "string")
-    .map((t: any) => ({ prompt: t.prompt, should: t.should === "skip" ? "skip" : "use" }));
+  const triggers: Trigger[] = (Array.isArray(j.triggers) ? j.triggers : []).map(readTrigger).filter((t: Trigger | null): t is Trigger => !!t);
   const runs = Math.max(1, Math.min(20, Math.round(Number(j.runs) || 3)));
   return { configs, runs, cases, triggers, tools, mocks };
 }
@@ -329,6 +336,140 @@ export function frontmatter(skill: string) {
   } catch {
     return { name: "", description: "" };
   }
+}
+/** A plain-English note for one case or trigger of an evals file, with the lines it explains. */
+export type Note = {
+  /** "note:case:<i>" or "note:trigger:<i>"; i is the item's index in its YAML list. */
+  id: string;
+  kind: "case" | "trigger";
+  title: string;
+  text: string;
+  warnings: string[];
+  /** 1-based first line of the list item. */
+  line: number;
+  /** 1-based last non-blank line of the list item. */
+  endLine: number;
+};
+/** Notes for an evals file; `head` holds the sentences every note would share. */
+export type Explained = { notes: Note[]; head: string[]; warnings: string[]; error?: string };
+type Kind = "skill" | "prompt" | "folder";
+const cut = (s: string, max: number) => (s.length > max ? s.slice(0, max - 1) + "…" : s);
+const q = (s: string) => `“${s}”`;
+/** "A", "A and B", "A, B and C". */
+const and = (xs: string[]) => (xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+const builtin = (t: string) => t === "read_file" || t === "run_script";
+const hasText = (e: Expect) => e.equals !== undefined || !!e.includes?.length || !!e.excludes?.length;
+function mockWhat(m: Mock) {
+  const when = Object.entries(m.match ?? {}).map(([k, v]) => `${k} is ${JSON.stringify(v)}`);
+  const gives = m.error !== undefined ? `returns an error ${q(cut(oneLine(m.error), 60))}` : `returns ${q(cut(oneLine(m.result ?? ""), 60))}`;
+  return (when.length ? `(when ${and(when)}) ` : "") + gives;
+}
+/** What one case sends, how it passes and what its tools do, from the same rules `grade` and `mockFor` follow. */
+export function explainCase(c: Case, suite: Suite, kind: Kind = "skill"): { text: string; warnings: string[] } {
+  const out: string[] = [];
+  const warnings: string[] = [];
+  const lines = c.input.trim() ? c.input.replace(/^\s*\n|\s+$/g, "").split(/\r?\n/) : [""];
+  out.push(`Sends ${q(cut(lines[0].trim(), 80))}${lines.length > 1 ? ` (${lines.length} lines)` : ""}.`);
+  const e = c.expect;
+  const pass: string[] = [];
+  if (e.equals !== undefined) pass.push(`the whole answer is ${q(e.equals)}`);
+  if (e.includes?.length) pass.push(`the answer contains ${and(e.includes.map(q))}`);
+  if (e.excludes?.length) pass.push(`it never says ${and(e.excludes.map(q))}`);
+  if (e.rubric) pass.push(`a judge model agrees with the rubric ${q(cut(oneLine(e.rubric), 160))}`);
+  if (pass.length) out.push(`Passes when ${and(pass)}.`);
+  const offered = toolNames(suite, kind);
+  const tools = [...new Set([...offered.filter((t) => !builtin(t)), ...c.mocks.map((m) => m.tool), ...suite.mocks.map((m) => m.tool)])];
+  const clauses = tools.map((t) => {
+    const mine = c.mocks.filter((m) => m.tool === t);
+    const theirs = suite.mocks.some((m) => m.tool === t);
+    if (mine.length && theirs) return `${t}: this case's mock, then the suite's`;
+    if (mine.length === 1) return `${t}: this case's mock ${mockWhat(mine[0])}`;
+    if (mine.length) return `${t}: this case's ${mine.length} mocks, and the first that matches wins`;
+    if (theirs) return `${t}: the suite's default mock`;
+    return `${t} has no mock, so a call gets a tool error`;
+  });
+  if (clauses.length) out.push(clauses.join("; ") + ".");
+  if (!hasText(e) && !e.rubric) warnings.push("No checks: this case always passes.");
+  if (!c.input.trim()) warnings.push("The input is empty: the model gets a blank request.");
+  const banned = new Set((e.excludes ?? []).map(norm));
+  const clash = new Set<string>();
+  for (const s of e.includes ?? [])
+    if (banned.has(norm(s)) && !clash.has(norm(s))) {
+      clash.add(norm(s));
+      warnings.push(`${q(s)} is both required and forbidden, so this case can never pass.`);
+    }
+  for (const t of new Set(c.mocks.map((m) => m.tool))) if (!offered.includes(t)) warnings.push(unusedMock(t));
+  return { text: out.join(" "), warnings };
+}
+/** The number of other skills a trigger test offers beside this one. */
+const decoys = (name?: string) => DECOYS.filter((d) => d.name !== name).length;
+/** What one trigger test checks, from the same rules `triggerPrompt` and `picked` follow. */
+export function explainTrigger(t: Trigger, _suite: Suite, o: { kind?: Kind; skill?: { name: string; description: string } } = {}): { text: string; warnings: string[] } {
+  const n = decoys(o.skill?.name);
+  const target = t.should === "skip" ? "another skill, or none," : "this skill";
+  const text = `Checks that a model choosing among this skill and ${n} others picks ${target} for ${q(cut(oneLine(t.prompt), 80))}. Each run is one pick.`;
+  const warnings: string[] = [];
+  if (o.kind === "prompt") warnings.push("Prompts don't run trigger tests; only skills do.");
+  else if (o.skill && !o.skill.description.trim()) warnings.push("Trigger tests need a description in SKILL.md's frontmatter to run.");
+  return { text, warnings };
+}
+/** Notes for every case and trigger in an evals file, written by code with no model call. */
+export function explainSuite(text: string, o: { kind?: Kind; skill?: { name: string; description: string }; model?: string } = {}): Explained {
+  let suite: Suite;
+  try {
+    suite = parseSuite(text);
+  } catch (e) {
+    return { notes: [], head: [], warnings: [], error: e instanceof Error ? e.message : String(e) };
+  }
+  const kind = o.kind ?? "skill";
+  const lineCounter = new LineCounter();
+  const doc = parseDocument(text || "{}", { lineCounter });
+  const j: any = doc.toJS() ?? {};
+  /** The 1-based lines an item node covers, ignoring trailing blank lines. */
+  const span = (node: any, fallback: number) => {
+    const r = node?.range;
+    if (!r) return { line: fallback, endLine: fallback };
+    let end = r[1];
+    while (end > r[0] && /\s/.test(text[end - 1])) end--;
+    return { line: lineCounter.linePos(r[0]).line, endLine: lineCounter.linePos(Math.max(r[0], end - 1)).line };
+  };
+  const keyLine = (key: string) => {
+    const pair: any = (doc.contents as any)?.items?.find?.((p: any) => p?.key?.value === key);
+    return pair?.key?.range ? lineCounter.linePos(pair.key.range[0]).line : 1;
+  };
+  const notes: Note[] = [];
+  const cases = doc.get("cases");
+  if (isSeq(cases) && Array.isArray(j.cases))
+    cases.items.forEach((node, i) => {
+      const c = readCase(j.cases[i], i);
+      const { text: t, warnings } = explainCase(c, suite, kind);
+      notes.push({ id: `note:case:${i}`, kind: "case", title: c.name, text: t, warnings, ...span(node, keyLine("cases")) });
+    });
+  const triggers = doc.get("triggers");
+  if (isSeq(triggers) && Array.isArray(j.triggers))
+    triggers.items.forEach((node, i) => {
+      const raw = j.triggers[i];
+      const t = readTrigger(raw) ?? { prompt: "", should: raw?.should === "skip" ? "skip" : "use" };
+      const { text: s, warnings } = explainTrigger(t, suite, o);
+      const own: string[] = [];
+      if (typeof raw?.prompt !== "string") own.push("This trigger has no prompt, so it is skipped.");
+      if (raw?.should != null && raw.should !== "use" && raw.should !== "skip") own.push(`should: ${q(String(raw.should))} isn't use or skip, so it counts as use.`);
+      notes.push({ id: `note:trigger:${i}`, kind: "trigger", title: `Trigger: ${t.should}`, text: s, warnings: [...own, ...warnings], ...span(node, keyLine("triggers")) });
+    });
+  if (!notes.length) return { notes, head: [], warnings: [] };
+  const head: string[] = [];
+  const times = suite.runs === 1 ? "once" : `${suite.runs} times`;
+  if (suite.configs.length > 1) head.push(`Each case runs ${times} on each of ${suite.configs.length} setups.`);
+  else head.push(`Each case runs ${times} on ${suite.configs[0]?.model ?? o.model ?? "the default model"}.`);
+  if (suite.cases.some((c) => hasText(c.expect))) head.push("Text checks ignore case and extra spaces.");
+  if (suite.tools.length || suite.mocks.length || suite.cases.some((c) => c.mocks.length)) head.push("Tools and mocks run on the Anthropic API only.");
+  const warnings: string[] = [];
+  const should = suite.triggers.map((t) => t.should);
+  if (should.length >= 2 && should.every((s) => s === "use")) warnings.push("All trigger tests say use: add some that should skip, so over-triggering is caught.");
+  if (should.length >= 2 && should.every((s) => s === "skip")) warnings.push("All trigger tests say skip: add some that should use the skill.");
+  warnings.push(...toolNotes({ ...suite, cases: [] }, kind));
+  return { notes, head, warnings };
 }
 export const DRAFT = `Write tests for the open skill. Reply with only YAML for evals/cases.yaml, no prose and no code fence, in this shape:
 cases:
