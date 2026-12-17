@@ -7,7 +7,6 @@ files_touched:
   - src/app.tsx
   - src/style.css
   - docs/design.md
-  - docs/decisions/0033-review-score-history.md
   - tests/scores.test.mjs
   - tests/renderer.mjs
 ---
@@ -21,7 +20,7 @@ On the Review page, show every earlier review of the open file with its score an
 - A pure module, `src/scores.ts`, that builds history entries, appends them with dedupe and a cap, works out changes, and lays out chart points. Unit-tested with no DOM.
 - Storage in localStorage under a new key, `dr-skilz.reviewHistory`, written by `runReview` in `src/app.tsx`.
 - A **Score history** section on the Review page (`ReviewView`): one overall chart, a small chart per area and a list of reviews.
-- Styles in `src/style.css`, the design doc, a decision record, and tests.
+- Styles in `src/style.css`, the design doc and tests. A later pipeline step writes the decision record under `docs/decisions/`.
 
 ## Non-goals
 - No full comments or checklist for past reviews. Entries hold scores only.
@@ -66,7 +65,7 @@ export function chart(list: HistoryEntry[], pick: (e: HistoryEntry) => number | 
 - `HISTORY_KEY = "dr-skilz.reviewHistory"` holds `Record<string, HistoryEntry[]>`, keyed by `reviewKey(w, d)` (workspace root + `|` + file path), the same key as `dr-skilz.reviews`.
 - `scoreHistory()` reads it and falls back to `{}` on missing or bad JSON, like `savedReviews()`. `historyOf(w, d)` returns the file's list, or `[]`.
 - `recordReview(w, d, e)` appends with `addEntry` and moves the file to the front, keeping the first `HISTORY_FILES` files, in the same most-recent-first way `saveReview` does. It writes in a `try`, and a quota error is ignored: the review still shows, it just isn't added to the history. It is a separate write from `saveReview`, so neither failing blocks the other.
-- `runReview` calls `recordReview` after `saveReview` **only when `r.calls > 0`**. A review of unchanged text that sends nothing adds no entry. `addEntry`'s repeat check is the fallback. The entry's `at` is `Date.now()` when the review finishes.
+- `runReview` calls `recordReview` after every successful review, right after `saveReview`. `addEntry`'s repeat check (same text hash, setup and scores as the last entry) is the **only** dedupe rule. A review of unchanged text that sends nothing gives the same text, setup and scores, so it adds no entry. Don't gate on `r.calls`: after you accept offered fixes and nothing else, `review()` can return a changed file's new scores with `calls === 0` (the `afterFixes` path in `src/review.ts`). That review must be recorded, since it's where the score goes up. The entry's `at` is `Date.now()` when the review finishes.
 - A failed review (`reviewError`) adds nothing.
 
 ### Review page (`ReviewView`)
@@ -82,7 +81,7 @@ export function chart(list: HistoryEntry[], pick: (e: HistoryEntry) => number | 
 - **No entries:** the section is hidden. The page is as it is today.
 - **One entry:** the list has one row with Change `—`, and the "One review so far…" text replaces the charts.
 - **Unchanged text, Review again:** no entry, and the list and charts don't change.
-- **Accepting fixes, then Review again:** a new entry. The design says the score doesn't drop, so the change is `0.0` or positive.
+- **Accepting fixes, then Review again:** a new entry, even when nothing is sent because the scores come from the lookahead. The design says the score doesn't drop, so the change is `0.0` or positive.
 - **Text edited back to an earlier version:** a fresh review that sent requests is a new point, even if the scores repeat. Only an exact repeat of the *last* entry is skipped.
 - **Target, reviewer or `RUBRIC` change:** the history is kept. The line breaks with a marker, and the list shows `—` for the change.
 - **`RUBRIC` change with no current review:** the history still shows under the button row.
@@ -105,9 +104,10 @@ export function chart(list: HistoryEntry[], pick: (e: HistoryEntry) => number | 
 
 ### `tests/renderer.mjs` (review section, about lines 740–910)
 - After the first **Review SKILL.md**: `.score-history` shows one row with 4.7 and change `—`, and the "One review so far" text. There's no chart SVG.
-- After **Review again** on unchanged text ("nothing was sent"): still one row.
-- After accepting a fix and reviewing again: two rows, the newest first, with a `+` or `0.0` change. The overall chart (`aria-label` "Overall score over 2 reviews") has one polyline and two dots, and there are area charts for all five areas.
-- After switching **Written for** and reviewing again: three rows, the newest with change `—`, and the overall chart has a `.setup-break` marker and two polylines.
+- After **Review again** on unchanged text ("nothing was sent"): the row count doesn't change.
+- After accepting a fix and reviewing again: one more row, the newest first, with a `+` or `0.0` change. The overall chart (`aria-label` "Overall score over N reviews") has as many dots as there are rows, and there are area charts for all five areas.
+- After switching **Written for** and reviewing again: one more row, the newest with change `—`, and the overall chart has a `.setup-break` marker and one more polyline than before.
+- The existing flow reviews several times and switches **Written for** to Opus, Haiku and `gpt-6-sol`. So the row checks are relative to the step before, not absolute totals.
 - `localStorage["dr-skilz.reviewHistory"]` holds the entries under the workspace's `SKILL.md` key, each with `at`, `target`, `model` and `rubric`. After `p.reload()` (as the history test at about line 469 does), the section still lists them.
 - A prompt-file review (if the suite reviews one) has no Description chart.
 
