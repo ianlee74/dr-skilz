@@ -3,10 +3,17 @@ import type { Profile, Usage } from "./profiles";
 import { cost } from "./profiles.ts";
 
 export type Expect = { equals?: string; includes?: string[]; excludes?: string[]; rubric?: string };
-export type Case = { name: string; input: string; expect: Expect };
+/** A fixed answer for a tool call: matched on the tool's name and, optionally, a subset of its input. */
+export type Mock = { tool: string; match?: Record<string, unknown>; result?: string; error?: string };
+/** A tool the suite declares itself. With a `script`, live runs run it with the input as JSON on stdin. */
+export type DeclaredTool = { name: string; description: string; input: Record<string, unknown>; script?: string };
+export type SuiteTool = "web_fetch" | DeclaredTool;
+/** One tool call in a run. Mirrors the main process's type in desktop/tools.ts. */
+export type ToolCall = { name: string; input: Record<string, unknown>; output: string; error?: boolean; mocked: boolean };
+export type Case = { name: string; input: string; expect: Expect; mocks: Mock[] };
 export type Trigger = { prompt: string; should: "use" | "skip" };
 export type Config = { model: string; effort?: string };
-export type Suite = { configs: Config[]; runs: number; cases: Case[]; triggers: Trigger[] };
+export type Suite = { configs: Config[]; runs: number; cases: Case[]; triggers: Trigger[]; tools: SuiteTool[]; mocks: Mock[] };
 export type Check = { ok: boolean; label: string };
 export type RunResult = {
   ok: boolean;
@@ -15,9 +22,13 @@ export type RunResult = {
   ms: number;
   usage: Usage;
   cost: number | null;
-  tools?: string[];
+  tools?: ToolCall[];
+  warnings?: string[];
   error?: string;
 };
+export const BUILTIN_TOOLS = ["read_file", "run_script", "web_fetch"];
+const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 export type CaseResult = { name: string; runs: RunResult[] };
 export type TriggerResult = { prompt: string; should: "use" | "skip"; picks: boolean[]; errors?: string[] };
 export type ConfigResult = { config: Config; cases: CaseResult[]; triggers: TriggerResult[] };
@@ -41,7 +52,127 @@ triggers:
     should: use
   - prompt: A request that should not
     should: skip
+# Tools the model can call besides the skill's own files, and fixed results for them.
+# Tests never call web_fetch or declared tools for real: an unmatched call gets a tool error.
+# Tools and mocks run on the Anthropic API only.
+# tools:
+#   - web_fetch
+#   - name: lookup_order
+#     description: Look up an order by id in the shop's API.
+#     input:
+#       type: object
+#       properties: { id: { type: string } }
+#       required: [id]
+#     script: scripts/lookup_order.py   # optional; used by live runs only
+# mocks:                                 # defaults for every case; a case can have its own mocks too
+#   - tool: web_fetch
+#     match: { url: https://status.example.com }
+#     result: All systems normal.
+#   - tool: lookup_order
+#     result: { id: "42", status: shipped }
 `;
+function parseMocks(v: unknown, where: string): Mock[] {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw Error(`cases.yaml: mocks${where} must be a list.`);
+  return v.map((m: any) => {
+    if (!isMap(m) || typeof m.tool !== "string" || !m.tool) throw Error(`cases.yaml: each mock${where} needs a tool.`);
+    if ("result" in m && "error" in m) throw Error(`cases.yaml: the mock for ${m.tool}${where} has both a result and an error; keep one.`);
+    if (m.match != null && !isMap(m.match)) throw Error(`cases.yaml: the mock for ${m.tool}${where} has a match that isn't a map of input values.`);
+    const out: Mock = { tool: m.tool };
+    if (isMap(m.match)) out.match = m.match;
+    if ("error" in m) out.error = String(m.error ?? "");
+    else out.result = typeof m.result === "string" ? m.result : "result" in m ? JSON.stringify(m.result ?? null, null, 2) : "";
+    return out;
+  });
+}
+function parseTools(v: unknown): SuiteTool[] {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw Error("cases.yaml: tools must be a list.");
+  const out: SuiteTool[] = [];
+  const seen = new Set<string>();
+  for (const t of v as unknown[]) {
+    if (typeof t === "string") {
+      if (t === "web_fetch") {
+        if (!out.includes("web_fetch")) out.push("web_fetch");
+      } else if (t !== "read_file" && t !== "run_script")
+        throw Error(`cases.yaml: ${t} isn't a built-in tool. Declare it with a name, description and input.`);
+      continue;
+    }
+    if (!isMap(t)) throw Error("cases.yaml: each tool is web_fetch or a map with a name, description and input.");
+    const name = String(t.name ?? "");
+    if (!TOOL_NAME.test(name)) throw Error(`cases.yaml: “${name}” isn't a valid tool name. Use 1 to 64 letters, digits, _ or -.`);
+    if (BUILTIN_TOOLS.includes(name)) throw Error(`cases.yaml: ${name} is a built-in tool; give your tool another name.`);
+    if (seen.has(name)) throw Error(`cases.yaml: the tool ${name} is declared twice.`);
+    if (!isMap(t.input)) throw Error(`cases.yaml: the tool ${name} needs an input schema (a map, like type: object).`);
+    seen.add(name);
+    out.push({
+      name,
+      description: String(t.description ?? ""),
+      input: t.input,
+      ...(typeof t.script === "string" && t.script ? { script: t.script } : {}),
+    });
+  }
+  return out;
+}
+/** Strict JSON equality: same types, same keys, same values. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i]));
+  if (isMap(a) && isMap(b)) {
+    const ka = Object.keys(a),
+      kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => k in b && same(a[k], b[k]));
+  }
+  return false;
+}
+/** Each key in `mock.match` must equal the input's value; other input keys are ignored. */
+export function matches(mock: Mock, input: Record<string, unknown>) {
+  return Object.entries(mock.match ?? {}).every(([k, v]) => k in (input ?? {}) && same(v, input[k]));
+}
+/** The case's mocks first, then the suite's, each in file order; the first match wins. */
+export function mockFor(name: string, input: Record<string, unknown>, caseMocks: Mock[] = [], suiteMocks: Mock[] = []) {
+  return [...caseMocks, ...suiteMocks].find((m) => m.tool === name && matches(m, input));
+}
+/** The names of the tools a run offers the model. Live runs leave out declared tools without a script. */
+export function toolNames(suite: Pick<Suite, "tools"> | null, kind: "skill" | "prompt" | "folder", mode: "live" | "mocked" = "mocked") {
+  const out = kind === "prompt" ? [] : ["read_file", "run_script"];
+  for (const t of suite?.tools ?? []) {
+    if (t === "web_fetch") out.push(t);
+    else if (mode === "mocked" || t.script) out.push(t.name);
+  }
+  return out;
+}
+/** Notes for mocks that can never be used, because no tool by that name is offered. */
+export function toolNotes(suite: Suite, kind: "skill" | "prompt" | "folder" = "skill") {
+  const offered = new Set(toolNames(suite, kind));
+  const unused = new Set([...suite.mocks, ...suite.cases.flatMap((c) => c.mocks)].map((m) => m.tool).filter((t) => !offered.has(t)));
+  return [...unused].map((t) => `A mock for ${t} is never used: no tool by that name is offered.`);
+}
+/** Tool calls in today's shape, from either records or older "name path" strings. */
+export function toolCalls(v: unknown): ToolCall[] {
+  if (!Array.isArray(v)) return [];
+  const out: ToolCall[] = [];
+  for (const x of v) {
+    if (typeof x === "string" && x.trim()) {
+      const [name, ...rest] = x.trim().split(" ");
+      out.push({ name, input: rest.length ? { path: rest.join(" ") } : {}, output: "", mocked: false });
+    } else if (isMap(x) && typeof x.name === "string") {
+      out.push({
+        name: x.name,
+        input: isMap(x.input) ? x.input : {},
+        output: typeof x.output === "string" ? x.output : "",
+        ...(x.error ? { error: true } : {}),
+        mocked: !!x.mocked,
+      });
+    }
+  }
+  return out;
+}
+/** A short form of a tool call's input for one-line lists: the path or URL, or compact JSON. */
+export function shortInput(input: Record<string, unknown>, max = 60) {
+  const v = typeof input.url === "string" ? input.url : typeof input.path === "string" ? input.path : Object.keys(input).length ? JSON.stringify(input) : "";
+  return v.length > max ? v.slice(0, max - 1) + "…" : v;
+}
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x != null).map(String) : typeof v === "string" ? [v] : []);
 export function parseSuite(text: string): Suite {
   const doc = parseDocument(text || "{}");
@@ -58,8 +189,11 @@ export function parseSuite(text: string): Suite {
         excludes: strings(e.excludes),
         rubric: typeof e.rubric === "string" && e.rubric.trim() ? e.rubric : undefined,
       },
+      mocks: parseMocks(c?.mocks, ` in case “${String(c?.name ?? `Case ${i + 1}`)}”`),
     };
   });
+  const tools = parseTools(j.tools);
+  const mocks = parseMocks(j.mocks, "");
   const configs: Config[] = (Array.isArray(j.configs) ? j.configs : [])
     .filter((c: any) => c && typeof c.model === "string")
     .map((c: any) => ({ model: c.model, effort: typeof c.effort === "string" ? c.effort : undefined }));
@@ -67,7 +201,7 @@ export function parseSuite(text: string): Suite {
     .filter((t: any) => t && typeof t.prompt === "string")
     .map((t: any) => ({ prompt: t.prompt, should: t.should === "skip" ? "skip" : "use" }));
   const runs = Math.max(1, Math.min(20, Math.round(Number(j.runs) || 3)));
-  return { configs, runs, cases, triggers };
+  return { configs, runs, cases, triggers, tools, mocks };
 }
 /** Rewrites the configs and runs of a suite, keeping the rest of the file and its comments. */
 export function setConfigs(text: string, configs: Config[], runs: number) {
@@ -79,10 +213,11 @@ export function setConfigs(text: string, configs: Config[], runs: number) {
   );
   return doc.toString();
 }
-export function appendCase(text: string, c: Case) {
+/** Adds a case, editing the document in place so the other cases' mocks and comments survive. */
+export function appendCase(text: string, c: Pick<Case, "name" | "input" | "expect"> & { mocks?: Mock[] }) {
   const doc = parseDocument(text || "{}");
   const list: any = doc.get("cases");
-  const item = { name: c.name, input: c.input, expect: c.expect };
+  const item = { name: c.name, input: c.input, expect: c.expect, ...(c.mocks?.length ? { mocks: c.mocks } : {}) };
   if (list && typeof list.add === "function") list.add(doc.createNode(item));
   else doc.set("cases", [item]);
   return doc.toString();
@@ -123,8 +258,17 @@ export function parseJudge(reply: string): Check {
     return { ok: false, label: "Rubric: the judge's reply couldn't be read" };
   }
 }
-export function runResult(text: string, checks: Check[], ms: number, usage: Usage, profile?: Profile, tools?: string[]): RunResult {
-  return { ok: checks.every((c) => c.ok), checks, text, ms, usage, cost: cost(profile, usage), tools };
+export function runResult(text: string, checks: Check[], ms: number, usage: Usage, profile?: Profile, tools?: unknown, warnings?: string[]): RunResult {
+  return {
+    ok: checks.every((c) => c.ok),
+    checks,
+    text,
+    ms,
+    usage,
+    cost: cost(profile, usage),
+    tools: tools == null ? undefined : toolCalls(tools),
+    ...(warnings?.length ? { warnings } : {}),
+  };
 }
 /** Runs that couldn't complete (rate limits, refusals, cut-off answers) are counted apart, not as failures. */
 export function summarize(r: ConfigResult): Summary {
@@ -207,7 +351,19 @@ export function mergeDraft(current: string, draft: string) {
   const base = parseSuite(current || "");
   if (!base.configs.length) doc.set("configs", [{ model: "claude-haiku-5-5", effort: "low" }]);
   if (!doc.has("runs")) doc.set("runs", 3);
-  doc.set("cases", d.cases.map((c) => ({ name: c.name, input: c.input, expect: Object.fromEntries(Object.entries(c.expect).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) })));
+  // A redrafted case keeps the mocks written by hand for the case of the same name.
+  const raw: any = doc.toJS() ?? {};
+  const oldMocks = new Map<string, unknown>();
+  for (const c of Array.isArray(raw.cases) ? raw.cases : []) if (c?.mocks != null && c?.name != null) oldMocks.set(String(c.name), c.mocks);
+  doc.set(
+    "cases",
+    d.cases.map((c) => ({
+      name: c.name,
+      input: c.input,
+      expect: Object.fromEntries(Object.entries(c.expect).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))),
+      ...(oldMocks.has(c.name) ? { mocks: oldMocks.get(c.name) } : {}),
+    })),
+  );
   doc.set("triggers", d.triggers);
   return doc.toString();
 }

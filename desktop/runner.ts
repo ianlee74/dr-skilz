@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import type { Providers, ChatResult, ProviderId } from "./providers.ts";
+import { inside, readFile, scriptTool, toolsFor, apiTools, mockFor, type Mock, type SuiteTool, type ToolCall, type ToolCtx } from "./tools.ts";
+export { inside, cleanEnv, interpreter, runScript } from "./tools.ts";
 
 export type CaseRequest = {
   root: string;
@@ -14,9 +15,18 @@ export type CaseRequest = {
   /** Current text of the skill's files, including uncommitted edits. */
   files: Record<string, string>;
   scripts: boolean;
+  /** Live runs call real tools; mocked runs (every test run) answer web_fetch and declared tools from mocks. */
+  mode?: "live" | "mocked";
+  /** The suite's `tools:`. */
+  tools?: SuiteTool[];
+  /** The suite's default mocks and the case's own, which are checked first. */
+  mocks?: { suite: Mock[]; case: Mock[] };
+  /** Consent for risky tools (web_fetch, scripts) in live runs. */
+  live?: boolean;
 };
+export type RunDeps = { fetch: typeof fetch; timeoutMs?: number };
+export type CaseResult = ChatResult & { tools?: ToolCall[] | string[]; warnings?: string[] };
 const SKIP = new Set([".git", "node_modules", "__pycache__", ".venv", "evals"]);
-const MAX_OUT = 20_000;
 /** A fresh copy of the skill folder with the current edits written over it. */
 export function workspaceCopy(root: string, files: Record<string, string>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-"));
@@ -28,112 +38,104 @@ export function workspaceCopy(root: string, files: Record<string, string>) {
   }
   return dir;
 }
-export function inside(dir: string, rel: string) {
-  const p = path.resolve(dir, rel);
-  if (p !== dir && !p.startsWith(dir + path.sep)) throw Error("That path is outside the skill folder.");
-  return p;
-}
-/** Only what a script needs to run; no API keys or tokens. */
-export function cleanEnv(env = process.env) {
-  const keep = ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "WINDIR"];
-  const out: Record<string, string> = {};
-  for (const k of keep) if (env[k]) out[k] = env[k]!;
-  return out;
-}
-export function interpreter(file: string): [string, string[]] {
-  const ext = path.extname(file).toLowerCase();
-  const win = process.platform === "win32";
-  if (ext === ".py") return [win ? "python" : "python3", [file]];
-  if (ext === ".js" || ext === ".mjs" || ext === ".cjs") return ["node", [file]];
-  if (ext === ".sh") return ["bash", [file]];
-  if (ext === ".ps1") return [win ? "powershell" : "pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file]];
-  throw Error(`Dr Skilz doesn't know how to run ${ext || "this"} files.`);
-}
-export async function runScript(dir: string, rel: string, args: string[] = [], stdin = "", timeout = 30_000): Promise<string> {
-  const file = inside(dir, rel);
-  if (!fs.existsSync(file)) throw Error(`${rel} doesn't exist.`);
-  const [cmd, base] = interpreter(file);
-  return new Promise((resolve) => {
-    const child = spawn(cmd, [...base, ...args.map(String)], { cwd: dir, env: cleanEnv(), windowsHide: true });
-    let out = "",
-      err = "";
-    const cap = (s: string, d: Buffer) => (s.length < MAX_OUT ? s + d.toString() : s);
-    child.stdout.on("data", (d) => (out = cap(out, d)));
-    child.stderr.on("data", (d) => (err = cap(err, d)));
-    const timer = setTimeout(() => child.kill(), timeout);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      resolve(`Couldn't start ${cmd}: ${e.message}`);
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      const status = signal ? `stopped after ${timeout / 1000}s` : `exit code ${code}`;
-      resolve(`[${status}]\n${out.slice(0, MAX_OUT)}${err ? "\n[stderr]\n" + err.slice(0, MAX_OUT) : ""}`);
-    });
-    child.stdin.end(stdin);
-  });
-}
-export function skillSystem(files: Record<string, string>, tools: boolean | "cli") {
+/**
+ * The system prompt for a skill run. `tools` is "cli" for Claude Code and Codex (their own file
+ * tools), or the names of the tools offered (`true` means read_file and run_script).
+ */
+export function skillSystem(files: Record<string, string>, tools: boolean | "cli" | string[]) {
   const others = Object.keys(files).filter((r) => r !== "SKILL.md" && !r.startsWith("evals/"));
+  const names = tools === true ? ["read_file", "run_script"] : Array.isArray(tools) ? tools : [];
+  const read = names.includes("read_file"),
+    run = names.includes("run_script");
+  const fileHint =
+    tools === "cli"
+      ? " They're in the current folder; open them with your file tools when needed."
+      : read && run
+        ? " Use read_file to open one and run_script to run a script."
+        : read
+          ? " Use read_file to open one."
+          : "";
+  const extra = names.filter((n) => n !== "read_file" && n !== "run_script");
   return `You have decided to use this skill to handle the user's request. Follow it.
 
 <skill>
 ${files["SKILL.md"] ?? ""}
 </skill>
-${others.length ? `\nOther files in the skill folder: ${others.join(", ")}.${tools === "cli" ? " They're in the current folder; open them with your file tools when needed." : tools ? " Use read_file to open one and run_script to run a script." : ""}` : ""}`;
+${others.length ? `\nOther files in the skill folder: ${others.join(", ")}.${fileHint}` : ""}${extra.length ? `\nYou can also use these tools: ${extra.join(", ")}.` : ""}`;
 }
-const TOOLS = [
-  {
-    name: "read_file",
-    description: "Read a file from the skill folder.",
-    input_schema: { type: "object" as const, properties: { path: { type: "string", description: "Path relative to the skill folder" } }, required: ["path"] },
-  },
-  {
-    name: "run_script",
-    description: "Run a script from the skill folder and get its output.",
-    input_schema: {
-      type: "object" as const,
-      properties: {
-        path: { type: "string", description: "Path relative to the skill folder, for example scripts/parse.py" },
-        args: { type: "array", items: { type: "string" } },
-        stdin: { type: "string" },
-      },
-      required: ["path"],
-    },
-  },
-];
-export async function runCase(providers: Providers, r: CaseRequest): Promise<ChatResult & { tools?: string[] }> {
+const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const ROUTE_NAME: Partial<Record<ProviderId, string>> = { "claude-code": "Claude Code", codex: "Codex", openai: "OpenAI", ollama: "Ollama" };
+/** Why a run that needs tools or mocks can't go through this route. */
+export function noToolsError(via: ProviderId) {
+  const own = via === "claude-code" || via === "codex";
+  return `Mocked tools need an Anthropic API key. This run would go through ${ROUTE_NAME[via] ?? via}, ${own ? "which uses its own tools" : "which has no tool support in Dr Skilz"}.`;
+}
+export async function runCase(providers: Providers, r: CaseRequest, deps: RunDeps = { fetch: globalThis.fetch }): Promise<CaseResult> {
   const effort = r.effort as "low" | "medium" | "high" | "xhigh" | "max" | undefined;
-  if (r.kind === "prompt") {
-    const system = Object.values(r.files)[0] ?? "";
-    return providers.chat({ provider: r.provider, model: r.model, effort, system, messages: [{ role: "user", content: r.input }] });
-  }
-  const via = providers.route(r.provider, r.model);
+  const mode = r.mode ?? "mocked";
+  const suiteTools = r.tools ?? [];
+  const mocks = { suite: r.mocks?.suite ?? [], case: r.mocks?.case ?? [] };
+  const needsTools = suiteTools.length > 0 || mocks.suite.length > 0 || mocks.case.length > 0;
   const messages = [{ role: "user" as const, content: r.input }];
-  if (via === "claude-code" || via === "codex") {
-    // The subscription tools read the skill's files themselves, in a temporary copy.
-    const dir = workspaceCopy(r.root, r.files);
-    try {
-      const system = skillSystem(r.files, "cli");
-      return await providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages }, { cwd: dir, files: true, scripts: r.scripts });
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+  if (!needsTools) {
+    // Today's paths, unchanged.
+    if (r.kind === "prompt") {
+      const system = Object.values(r.files)[0] ?? "";
+      return providers.chat({ provider: r.provider, model: r.model, effort, system, messages });
     }
-  }
-  const useTools = via === "anthropic";
-  const system = skillSystem(r.files, useTools);
-  if (!useTools) return providers.chat({ provider: r.provider, model: r.model, effort, system, messages });
-  const dir = workspaceCopy(r.root, r.files);
-  try {
-    return await providers.agent({ provider: r.provider, model: r.model, effort, system, messages }, TOOLS, async (name, input) => {
-      const rel = String(input.path ?? "");
-      if (name === "read_file") return fs.readFileSync(inside(dir, rel), "utf8").slice(0, 100_000);
-      if (name === "run_script") {
-        if (!r.scripts) throw Error("Running scripts is turned off for this test run.");
-        return runScript(dir, rel, Array.isArray(input.args) ? (input.args as string[]) : [], String(input.stdin ?? ""));
+    const via = providers.route(r.provider, r.model);
+    if (via === "claude-code" || via === "codex") {
+      // The subscription tools read the skill's files themselves, in a temporary copy.
+      const dir = workspaceCopy(r.root, r.files);
+      try {
+        const system = skillSystem(r.files, "cli");
+        return await providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages }, { cwd: dir, files: true, scripts: r.scripts });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
       }
-      throw Error("Unknown tool " + name);
+    }
+    if (via !== "anthropic") return providers.chat({ provider: r.provider, model: r.model, effort, system: skillSystem(r.files, false), messages });
+  } else {
+    const via = providers.route(r.provider, r.model);
+    if (via !== "anthropic") throw Error(noToolsError(via));
+  }
+  const defs = toolsFor(r.kind, suiteTools, mode, { live: !!r.live });
+  const names = defs.map((d) => d.name);
+  const system = r.kind === "prompt" ? (Object.values(r.files)[0] ?? "") : skillSystem(r.files, names);
+  if (r.kind === "prompt" && !defs.length) return { ...(await providers.chat({ provider: r.provider, model: r.model, effort, system, messages })), tools: [] };
+  const suiteFile = r.kind === "prompt" ? path.basename(r.root) + ".evals.yaml" : "evals/cases.yaml";
+  const warnings: string[] = [];
+  const warned = new Set<string>();
+  const dir = r.kind === "prompt" ? fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-")) : workspaceCopy(r.root, r.files);
+  const ctx: ToolCtx = { dir, fetch: deps.fetch, timeoutMs: deps.timeoutMs };
+  try {
+    const res = await providers.agent({ provider: r.provider, model: r.model, effort, system, messages }, apiTools(defs), async (name, input) => {
+      const def = defs.find((d) => d.name === name);
+      if (!def) throw Error("Unknown tool " + name);
+      // A matching mock wins for every tool, built-in or declared.
+      const m = mockFor(name, input, mocks.case, mocks.suite);
+      if (m) {
+        if (m.error !== undefined) throw Object.assign(Error(m.error), { mocked: true });
+        return { output: m.result ?? "", mocked: true };
+      }
+      if (mode === "mocked") {
+        if (name === "read_file") return readFile(dir, input);
+        if (name === "run_script") {
+          if (!r.scripts) throw Error("Running scripts is turned off for this test run.");
+          return scriptTool(dir, input);
+        }
+        // Never falls through to a real call.
+        const json = JSON.stringify(input);
+        if (!warned.has(name + json)) {
+          warned.add(name + json);
+          warnings.push(`No mock for ${name} (${cut(json, 80)})`);
+        }
+        throw Error(`No mock for ${name} matches ${cut(json, 200)}. Add one under mocks: in ${suiteFile}.`);
+      }
+      if (!def.live) throw Error(`${name} has no live implementation.`);
+      return def.live(input, ctx);
     });
+    return { ...res, ...(warnings.length ? { warnings } : {}) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -2,6 +2,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import fs from "node:fs";
 import { atomic } from "./files.ts";
 import { findCli, spawnCli, claudeCode, codex, codexModelList, type Cli, type CliRun, type Spawner } from "./cli.ts";
+import type { ToolCall } from "./tools.ts";
+/** How much of each tool call's output a run records. */
+const RECORDED = 2000;
 
 export type ProviderId = "anthropic" | "openai" | "ollama" | "claude-code" | "codex";
 export type Message = { role: "user" | "assistant"; content: string };
@@ -220,19 +223,20 @@ export class Providers {
   }
   /**
    * Runs a request with tools on the Anthropic API, executing each tool call
-   * with `run` until the model answers or `maxTurns` is reached.
+   * with `run` until the model answers or `maxTurns` is reached. Every call is
+   * recorded, with its output cut to 2,000 characters (the model gets all of it).
    */
   async agent(
     req: ChatRequest,
     tools: Anthropic.Beta.BetaTool[],
-    run: (name: string, input: Record<string, unknown>) => Promise<string>,
+    run: (name: string, input: Record<string, unknown>) => Promise<string | { output: string; mocked?: boolean }>,
     maxTurns = 8,
-  ): Promise<ChatResult & { tools: string[] }> {
+  ): Promise<ChatResult & { tools: ToolCall[] }> {
     const start = Date.now();
     const client = this.anthropic();
     const messages: Anthropic.Beta.BetaMessageParam[] = req.messages.map((m) => ({ role: m.role, content: m.content }));
     const usage: Usage = { input: 0, output: 0, cacheRead: 0 };
-    const calls: string[] = [];
+    const calls: ToolCall[] = [];
     const fallback = FALLBACK_MODELS.has(req.model);
     for (let turn = 0; ; turn++) {
       const r = await client.beta.messages.create({
@@ -260,11 +264,15 @@ export class Providers {
       const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
       for (const u of uses) {
         const input = (u.input ?? {}) as Record<string, unknown>;
-        calls.push(u.name + (typeof input.path === "string" ? " " + input.path : ""));
         try {
-          results.push({ type: "tool_result", tool_use_id: u.id, content: await run(u.name, input) });
+          const r = await run(u.name, input);
+          const output = typeof r === "string" ? r : r.output;
+          calls.push({ name: u.name, input, output: output.slice(0, RECORDED), mocked: typeof r !== "string" && !!r.mocked });
+          results.push({ type: "tool_result", tool_use_id: u.id, content: output });
         } catch (e) {
-          results.push({ type: "tool_result", tool_use_id: u.id, content: (e as Error).message, is_error: true });
+          const message = (e as Error).message;
+          calls.push({ name: u.name, input, output: message.slice(0, RECORDED), error: true, mocked: !!(e as { mocked?: boolean }).mocked });
+          results.push({ type: "tool_result", tool_use_id: u.id, content: message, is_error: true });
         }
       }
       messages.push({ role: "user", content: results });

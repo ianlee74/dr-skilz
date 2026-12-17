@@ -123,3 +123,48 @@ test("the tool loop keeps its tools and stops with an error after the turn limit
   assert.ok(bodies.every((b) => b.tools?.length === 1));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+test("the tool loop records each call: input, capped output, mocked and errors", async (t) => {
+  const bodies = [];
+  const uses = [
+    { name: "read_file", input: { path: "SKILL.md" } },
+    { name: "web_fetch", input: { url: "https://status.example.com" } },
+    { name: "web_fetch", input: { url: "https://nowhere.example.com" } },
+  ];
+  const fetcher = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    const u = uses[bodies.length - 1];
+    const msg = u
+      ? { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t" + bodies.length, ...u }] }
+      : { stop_reason: "end_turn", content: [{ type: "text", text: "done" }] };
+    return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", usage: { input_tokens: 5, output_tokens: 5 }, ...msg }), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+  // Any request besides the stubbed SDK fetcher fails the test.
+  const real = globalThis.fetch;
+  let stray = 0;
+  globalThis.fetch = async () => {
+    stray++;
+    throw Error("no network in this test");
+  };
+  t.after(() => (globalThis.fetch = real));
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  const long = "x".repeat(3000);
+  const tools = [{ name: "read_file", description: "Read", input_schema: { type: "object", properties: {} } }];
+  const r = await p.agent({ provider: "anthropic", model: "claude-haiku-5-5", messages: [{ role: "user", content: "hi" }] }, tools, async (name, input) => {
+    if (name === "read_file") return long;
+    if (input.url.includes("status")) return { output: "All systems normal.", mocked: true };
+    throw Error("No mock for web_fetch matches …");
+  });
+  assert.equal(r.text, "done");
+  assert.equal(stray, 0);
+  assert.deepEqual(r.tools, [
+    { name: "read_file", input: { path: "SKILL.md" }, output: "x".repeat(2000), mocked: false },
+    { name: "web_fetch", input: { url: "https://status.example.com" }, output: "All systems normal.", mocked: true },
+    { name: "web_fetch", input: { url: "https://nowhere.example.com" }, output: "No mock for web_fetch matches …", error: true, mocked: false },
+  ]);
+  // The model still gets the whole output, and errors as tool errors.
+  assert.equal(bodies[1].messages.at(-1).content[0].content, long);
+  assert.equal(bodies[3].messages.at(-1).content[0].is_error, true);
+});
