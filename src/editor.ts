@@ -16,11 +16,17 @@ export type Options = {
 export type Mark = { id: string; quote: string; severity: "high" | "medium" | "low"; active: boolean };
 /** Where a located mark is on screen, in client (viewport) pixels. */
 export type Anchor = { id: string; top: number; bottom: number };
+/** A run of whole lines to mark, by 1-based line number (a test note's case or trigger). Ids start with "note:". */
+export type Span = { id: string; line: number; endLine: number; active: boolean };
 export type Controller = {
   /** Replaces every review mark; [] clears them. */
   marks: (list: Mark[]) => void;
   /** The marks that were located and are laid out; unlocated ones are left out. */
   anchors: () => Anchor[];
+  /** Replaces every line span; [] clears them. */
+  spans: (list: Span[]) => void;
+  /** Where each span's first line starts and last line ends, in client pixels. */
+  spanAnchors: () => Anchor[];
   /** Scrolls a mark to the middle without moving focus or the selection. */
   reveal: (id: string) => void;
   /** Reads, or sets, the scroll offset of the editor's own scroll container. */

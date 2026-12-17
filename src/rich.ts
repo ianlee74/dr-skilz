@@ -361,6 +361,9 @@ export async function mount(
       }
       return out;
     },
+    // Test notes are shown in Source mode only.
+    spans() {},
+    spanAnchors: () => [],
     reveal(id) {
       const r = rect(id);
       if (!r) return;
