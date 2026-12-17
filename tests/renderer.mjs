@@ -1107,6 +1107,16 @@ try {
     assert.deepEqual([sent.mode, "tools" in sent, "mocks" in sent, sent.scripts], ["live", false, false, true]);
     await run.getByText("Claude Code doesn't report its tool calls.").waitFor();
     assert.equal(await run.locator("pre.answer").innerText(), "Answer from Claude Code.");
+    // On OpenAI or Ollama it's a plain chat: no tools, no scripts and nothing to consent to.
+    await p.evaluate(() => (window.routeAs = "openai"));
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    await run.getByText("OpenAI runs without tools in Dr Skilz.").waitFor();
+    assert.ok(await run.getByRole("button", { name: "Mocked" }).isDisabled());
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.scripts, sent.live, "tools" in sent], ["live", false, false, false]);
     await p.evaluate(() => (window.routeAs = undefined));
     // Commit the edited tests so closing the skill leaves nothing pending.
     await p.click(".side-actions .primary");

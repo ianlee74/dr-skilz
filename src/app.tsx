@@ -3020,9 +3020,11 @@ function suiteOf(w: Workspace): { suite: Suite | null; problem: string } {
   }
 }
 /** The risky tools a live run would offer: web_fetch, run_script when there are scripts, and declared tools with a script. */
-function riskyTools(w: Workspace, suite: Suite | null, files: Record<string, string>, toolsOk: boolean) {
-  const scripts = w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/")) ? ["run_script"] : [];
-  if (!toolsOk) return { web: false, scripts };
+function riskyTools(w: Workspace, suite: Suite | null, files: Record<string, string>, via: string) {
+  // OpenAI and Ollama run as a plain chat, so nothing can run there.
+  const canScript = via === "anthropic" || via === "claude-code" || via === "codex";
+  const scripts = canScript && w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/")) ? ["run_script"] : [];
+  if (via !== "anthropic") return { web: false, scripts };
   for (const t of suite?.tools ?? []) if (t !== "web_fetch" && t.script) scripts.push(t.name);
   return { web: !!suite?.tools.includes("web_fetch"), scripts };
 }
@@ -3061,7 +3063,7 @@ async function runOnce(w: Workspace) {
   delete files[evalsRel(w)];
   let live = false;
   if (mode === "live") {
-    const risky = riskyTools(w, suite, files, toolsOk);
+    const risky = riskyTools(w, suite, files, via);
     if (risky.web || risky.scripts.length) {
       if (liveOk.has(w.id)) live = true;
       else {
