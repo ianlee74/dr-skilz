@@ -66,8 +66,11 @@ import { blank, record, stateAfter, checkpoint, changedFiles, type History, type
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
 import {
-  reviewPrompt,
-  parseReview,
+  review as reviewText,
+  applyComment,
+  isSkillFile,
+  CHECKS,
+  RUBRIC,
   overall,
   commentStatus,
   stack,
@@ -200,7 +203,7 @@ const cards = new Map<string, Card[]>();
 let asking = false,
   question = "",
   assistantEdit = 0;
-const reviews = new Map<string, { review: Review; meta: string; text: string; target: string; states: CommentState[] }>();
+const reviews = new Map<string, { review: Review; meta: string; text: string; target: string; model: string; states: CommentState[] }>();
 // Review comments in the editor: shown or hidden app-wide, the active one, and whether its popover is open.
 let showComments = true,
   active: { doc: string; i: number } | null = null,
@@ -1570,8 +1573,8 @@ async function askModel(w: Workspace | undefined, d: Doc | undefined, prompt: st
     system: systemPrompt(target),
     messages: messagesFor(turns, prompt, ctx ?? contextFor(w!, d!)),
   });
-  const price = money(cost(model, r.usage));
-  return { text: r.text as string, meta: `${model.name} · ${(r.ms / 1000).toFixed(1)}s · ${price}` };
+  const spent = cost(model, r.usage);
+  return { text: r.text as string, meta: `${model.name} · ${(r.ms / 1000).toFixed(1)}s · ${money(spent)}`, cost: spent, ms: r.ms as number, model: model.name };
 }
 /** Asks about what's on screen; withFile also sends the open file's text (quick buttons that act on the file). */
 async function ask(prompt: string, shown = prompt, withFile = false) {
@@ -1889,19 +1892,73 @@ function Assistant({ w }: { w?: Workspace }) {
   );
 }
 // Review -------------------------------------------------------------------
+/** The last review of each file, kept across restarts so an unchanged file keeps its verdicts. */
+const REVIEWS_KEY = "dr-skilz.reviews";
+type SavedReview = { text: string; target: string; model: string; review: Review; meta: string };
+function savedReviews(): Record<string, SavedReview> {
+  try {
+    return JSON.parse(localStorage.getItem(REVIEWS_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+const reviewKey = (w: Workspace, d: Doc) => w.root + "|" + relOf(w, d);
+function saveReview(w: Workspace, d: Doc, x: SavedReview) {
+  const all = savedReviews();
+  delete all[reviewKey(w, d)];
+  const keep = Object.entries({ [reviewKey(w, d)]: x, ...all }).slice(0, 40);
+  try {
+    localStorage.setItem(REVIEWS_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    // Storage full: the review still works, it just isn't kept.
+  }
+}
+/** The review to show for a doc: this session's, or the one kept from an earlier session. */
+function reviewOf(w: Workspace, d: Doc) {
+  const r = reviews.get(d.id);
+  if (r) return r;
+  const saved = savedReviews()[reviewKey(w, d)];
+  if (!saved || saved.review?.rubric !== RUBRIC) return undefined;
+  const x = { ...saved, states: saved.review.comments.map((): CommentState => "open") };
+  reviews.set(d.id, x);
+  return x;
+}
 async function runReview() {
   const w = ws(),
     d = current();
   if (!w || !d || reviewing) return;
   const target = profileOf(w.target) ?? profileOf(s.assistantModel);
+  const targetName = target?.name ?? "the target model";
   reviewing = true;
   reviewError = "";
   draw();
   try {
     const text = d.text;
-    const r = await askModel(w, d, reviewPrompt(w.kind, target?.name ?? "the target model"), []);
-    const review = parseReview(r.text);
-    reviews.set(d.id, { review, meta: r.meta, text, target: target?.name ?? "", states: review.comments.map(() => "open") });
+    const model = profileOf(s.assistantModel)?.name ?? "";
+    const last = reviewOf(w, d);
+    // Verdicts carry over only from a review of the same checklist, for the same target, by the same model.
+    const accepted = last ? last.review.comments.flatMap((c, i) => (last.states[i] === "accepted" && c.key ? [c.key] : [])) : [];
+    const prev = last && last.target === targetName && last.model === model ? { text: last.text, ...last.review, accepted } : undefined;
+    let spent: number | null = 0;
+    const began = Date.now();
+    const r = await reviewText({
+      skillFile: isSkillFile(w.kind, relOf(w, d)),
+      target: targetName,
+      text,
+      prev,
+      ask: async (prompt, shown) => {
+        // Only the file: a selection or file list would make the same text read differently.
+        const a = await askModel(w, d, prompt, [], { kind: w.kind, name: w.name, rel: relOf(w, d), text: shown });
+        spent = spent === null || a.cost === null ? null : spent + a.cost;
+        return a.text;
+      },
+    });
+    const meta = r.calls
+      ? `${model} · ${r.calls} request${r.calls > 1 ? "s" : ""} · ${((Date.now() - began) / 1000).toFixed(0)}s · ${money(spent)}`
+      : `${model} · no changes since the last review, so nothing was sent`;
+    const saved = { text, target: targetName, model, review: r.review, meta };
+    reviews.set(d.id, { ...saved, states: r.review.comments.map(() => "open") });
+    saveReview(w, d, saved);
     showComments = true;
     if (active?.doc === d.id) active = null;
   } catch (e) {
@@ -2014,11 +2071,7 @@ document.addEventListener(
 function acceptComment(w: Workspace, d: Doc, i: number) {
   const r = reviews.get(d.id);
   if (!r) return;
-  const c = r.review.comments[i];
-  // Quotes come back with LF; match the file's line ends so an open comment always applies.
-  const nl = d.text.includes("\r\n") ? "\r\n" : "\n";
-  const fit = (t: string) => t.replace(/\r?\n/g, nl);
-  const next = applySuggestion(d.text, { quote: fit(c.quote), kind: "reword", why: c.comment, rewrite: fit(c.rewrite ?? "") });
+  const next = applyComment(d.text, r.review.comments[i]);
   if (next == null) return draw();
   track(w, d, d.text, next, "accepted review comment", "assistant");
   d.text = next;
@@ -2128,7 +2181,7 @@ function ReviewMargin({ w, d }: { w: Workspace; d: Doc }) {
   const shown = items.filter((x) => x.status === "open" && (!anchored || anchored.has("c" + x.i)));
   const unshown = items.filter((x) => !shown.includes(x));
   const hint = (status: CommentStatus) =>
-    status === "missing" ? "Already changed" : status === "repeated" ? "Appears more than once: edit it by hand" : d.raw ? undefined : "Switch to Source to see this text.";
+    status === "missing" ? "Already changed" : status === "general" ? "About the whole file" : status === "repeated" ? "Appears more than once: edit it by hand" : d.raw ? undefined : "Switch to Source to see this text.";
   const pop = popover === "active" && active?.doc === d.id && shown.find((x) => x.i === active!.i);
   if (narrow)
     return (
@@ -2232,18 +2285,43 @@ function ReviewPane({ w, d, children }: { w: Workspace; d: Doc; children: React.
     </div>
   );
 }
+function acceptAll(w: Workspace, d: Doc) {
+  const r = reviews.get(d.id);
+  if (!r) return;
+  let text = d.text;
+  const done: number[] = [];
+  r.review.comments.forEach((c, i) => {
+    if (r.states[i] !== "open") return;
+    const next = applyComment(text, c);
+    if (next == null) return;
+    text = next;
+    done.push(i);
+  });
+  if (!done.length) return;
+  track(w, d, d.text, text, `accepted ${done.length} review comment${done.length > 1 ? "s" : ""}`, "assistant");
+  d.text = text;
+  for (const i of done) r.states[i] = "accepted";
+  active = null;
+  popover = "";
+  if (current() === d) version++;
+  persist();
+  changed();
+}
 function ReviewView({ w }: { w: Workspace }) {
   const d = docOf(w);
   if (!d) return <Placeholder title="Review" text="Open a file to review it." />;
-  const r = reviews.get(d.id);
+  const r = reviewOf(w, d);
   const model = profileOf(s.assistantModel);
   const stale = r && r.text !== d.text;
   const score = r && overall(r.review);
+  const fixable = r ? r.review.comments.filter((c, i) => c.rewrite !== undefined && statusOf(d, r, i) === "open").length : 0;
+  const verdict = (id: string) => r?.review.verdicts.find((v) => v.id === id);
   return (
     <div className="view review" data-screen>
       <h2>Review</h2>
       <p className="lede">
-        Checks {relOf(w, d)} for consistency and token use when it runs on the model below. The review itself runs on{" "}
+        Checks {relOf(w, d)} against a fixed checklist for the model below. Several independent reads vote on each check, and a check
+        earns the share of reads that pass it. Unchanged text keeps its score, and every suggested fix is checked before it's shown. The review itself runs on{" "}
         {model?.name ?? "the assistant's model"}.
       </p>
       <div className="row">
@@ -2273,7 +2351,7 @@ function ReviewView({ w }: { w: Workspace }) {
           {stale && <p className="warn">The file changed since this review.</p>}
           <div className="scorecard">
             <div className="overall">
-              <b className={score! >= 4 ? "good" : score! >= 3 ? "warn" : "bad"}>{score ?? "—"}</b>
+              <b className={score! >= 4 ? "good" : score! >= 3 ? "warn" : "bad"}>{score?.toFixed(1) ?? "—"}</b>
               <small>out of 5 for {r.target}</small>
             </div>
             <ul>
@@ -2282,10 +2360,12 @@ function ReviewView({ w }: { w: Workspace }) {
                   <span>{sc.area}</span>
                   <span className="bar" aria-label={sc.score + " out of 5"}>
                     {[1, 2, 3, 4, 5].map((i) => (
-                      <i key={i} className={i <= sc.score ? (sc.score >= 4 ? "on good" : sc.score >= 3 ? "on warn" : "on bad") : ""} />
+                      <i key={i} className={i <= Math.round(sc.score) ? (sc.score >= 4 ? "on good" : sc.score >= 3 ? "on warn" : "on bad") : ""} />
                     ))}
                   </span>
-                  <small>{sc.note}</small>
+                  <small>
+                    {sc.score.toFixed(1)} · {sc.passed} of {sc.total} checks pass
+                  </small>
                 </li>
               ))}
             </ul>
@@ -2296,6 +2376,9 @@ function ReviewView({ w }: { w: Workspace }) {
             <>
               <div className="row comments-head">
                 <h3>Comments</h3>
+                {fixable > 1 && (
+                  <button onClick={() => acceptAll(w, d)}>Accept all {fixable} fixes</button>
+                )}
                 <button className="primary" onClick={() => showComment()}>
                   Show in editor
                 </button>
@@ -2320,25 +2403,27 @@ function ReviewView({ w }: { w: Workspace }) {
               </ul>
             </>
           )}
-          {r.review.rewrite && (
-            <>
-              <h3>Suggested rewrite</h3>
-              <pre className="diff">
-                {hunks(diffLines(d.text, r.review.rewrite)).map((o, i) => (
-                  <div key={i} className={o.type}>
-                    {o.type === "add" ? "+ " : o.type === "del" ? "− " : o.type === "gap" ? "  ⋯ " : "  "}
-                    {o.text}
-                  </div>
-                ))}
-              </pre>
-              <div className="row">
-                <button className="primary" onClick={() => void applyFile(w, relOf(w, d), r.review.rewrite!)}>
-                  Use this rewrite
-                </button>
-                <small className="muted">You can undo it from History, and nothing is written to disk until you commit.</small>
-              </div>
-            </>
-          )}
+          <details className="checklist">
+            <summary>The checklist</summary>
+            <ul>
+              {CHECKS.filter((c) => r.review.skill || !c.skillOnly).map((c) => {
+                const v = verdict(c.id);
+                const reads = v?.votes && v.votes[0] > 0 && v.votes[0] < v.votes[1] ? v.votes : null;
+                return (
+                  <li key={c.id} className={v?.pass === false ? "bad" : "good"}>
+                    <b>{v?.pass === false ? "✗" : "✓"}</b> <small>{c.area}</small> {c.text}
+                    {reads && (
+                      <small className="reads">
+                        {" "}
+                        Passed by {reads[1] - reads[0]} of {reads[1]} reads.
+                        {v?.minority?.quote && <> Some reads flagged “{v.minority.quote.length > 90 ? v.minority.quote.slice(0, 90) + "…" : v.minority.quote}”: {v.minority.comment}</>}
+                      </small>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
         </>
       )}
     </div>

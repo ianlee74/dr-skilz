@@ -1813,6 +1813,32 @@ body.resizing * {
 .comments .status.repeated {
   color: var(--warn);
 }
+.checklist {
+  margin-top: 16px;
+}
+.checklist ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.checklist li {
+  margin: 4px 0;
+  color: var(--ink);
+}
+.checklist li.good b {
+  color: var(--good);
+}
+.checklist li.bad b {
+  color: var(--bad);
+}
+.checklist li small {
+  color: var(--muted);
+  margin-right: 4px;
+}
+.checklist li small.reads {
+  display: block;
+  margin: 2px 0 0 20px;
+}
 /* Review comments in the editor ------------------------------------------- */
 .crumbs .comments-toggle {
   margin-left: auto;
