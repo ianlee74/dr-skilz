@@ -60,6 +60,32 @@ Three ways to change text, all available:
 - **Full script execution:** skills' `scripts/` really run, each run in its **own sandbox**.
 - Tests live **in the skill folder** under `evals/`, so they're committed and shared.
 - The **assistant writes tests** for you (drafts cases from the skill's description and examples). Guiding principle: the assistant does as much of the work as possible.
+- **Tools in tests are mocked.** `web_fetch` and declared tools get their results from `mocks:` (suite defaults, then per-case overrides, matched on tool name plus a subset of arguments). An unmatched call returns a tool error to the model and marks the run with a warning. It never falls through to a real call. `read_file` and allowed scripts still run for real, and a matching mock overrides them too. Unmocked scripts can still reach the network, so mocked tests aren't fully offline unless the scripts are mocked too.
+- **Tools run only on the Anthropic API.** A case that needs mocks or declared tools on Claude Code, Codex, OpenAI or Ollama is reported as not run. Claude Code and Codex use their own tools, which Dr Skilz can't see or mock.
+- **Declared tools** have a name, description and JSON input schema. They can name a script that implements them in live runs, which gets the input as JSON on stdin. The format, in `evals/cases.yaml` (or `<prompt>.evals.yaml`):
+
+  ```yaml
+  tools:
+    - web_fetch                          # built-in, offered only when listed
+    - name: lookup_order
+      description: Look up an order by id in the shop's API.
+      input: { type: object, properties: { id: { type: string } }, required: [id] }
+      script: scripts/lookup_order.py    # optional; live runs only
+  mocks:                                 # defaults for every case
+    - tool: lookup_order
+      result: { id: "42", status: shipped }   # text, or JSON for anything else
+  cases:
+    - name: Missing order
+      input: Where is order 99?
+      mocks:                             # checked before the defaults
+        - tool: lookup_order
+          match: { id: "99" }
+          error: Order not found
+  ```
+
+### Running
+- The **Run** page runs the open skill or prompt once, Live or Mocked, and shows the answer and each tool call. Live runs ask once per skill per session before risky tools (`web_fetch`, scripts). `web_fetch` is GET-only, http/https, with a 15 s and 1 MB limit, and no cookies or credentials. It can reach `localhost` and the local network, which is useful for testing local APIs and is why it needs consent. MCP servers and `web_search` are later work.
+- Mocked runs use the suite's mocks, plus a chosen case's mocks first, and never run scripts or live tools. On Claude Code, Codex, OpenAI or Ollama the page turns Mocked off and says why. Run results stay in memory until the app closes.
 
 ### Version history (local, not in the source)
 - **Undo history:** long, covers both user and assistant edits.
@@ -78,7 +104,7 @@ Three ways to change text, all available:
 ### Workspace model
 - **One skill (or prompt) per workspace.** Each workspace keeps its own local history, so switching away loses nothing.
 - **Quick switching:** a skill switcher at the top of the sidebar (Ctrl+P) opens a recent list with path, uncommitted state, pass rate and last opened. A title-bar button (Ctrl+Tab) flips to the previous skill.
-- **Sidebar (direction C2):** skill switcher, a metrics card (pass rate, cost per run, time, tokens), navigation (Edit, Review, Tests, Tokens & cost, History), the skill's file tree, and Commit / Discard.
+- **Sidebar (direction C2):** skill switcher, a metrics card (pass rate, cost per run, time, tokens), navigation (Edit, Run, Review, Tests, Tokens & cost, History), the skill's file tree, and Commit / Discard.
 
 ## Mockups
 Canvas: https://claude.ai/artifact/MNJX35rGDhV69faMQqArVZ (private)

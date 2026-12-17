@@ -441,7 +441,10 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return providers.chat(a);
     case "runCase":
       checkRoot(a.root);
-      return runCase(providers, a);
+      return runCase(providers, a, { fetch: globalThis.fetch });
+    case "route":
+      // Which provider would run this model, so the Run page can say what tools it has.
+      return providers.route(a as ProviderId, b);
     case "countTokens":
       return providers.countTokens(a, b);
     case "history": {

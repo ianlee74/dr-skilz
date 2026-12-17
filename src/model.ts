@@ -141,7 +141,7 @@ export type ThemeChoice = {
   packageId: string;
 };
 export type Kind = "skill" | "prompt" | "folder";
-export type View = "edit" | "review" | "tests" | "cost" | "history";
+export type View = "edit" | "run" | "review" | "tests" | "cost" | "history";
 export type Metrics = {
   pass?: number;
   cost?: number;

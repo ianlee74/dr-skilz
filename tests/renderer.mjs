@@ -167,10 +167,39 @@ try {
         }
         if (a === "countTokens") return 321;
         if (a === "refreshProfiles") return b ? { updated: ["claude-opus-5-5"], problems: [] } : null;
+        if (a === "route") return window.routeAs || "anthropic";
         if (a === "runCase") {
           (window.runs ||= []).push(b);
+          // The Run page's requests (typed there) mention the status page; tests send the cases' inputs.
+          if (b.input.includes("status page")) {
+            if (window.routeAs === "claude-code") return { text: "Answer from Claude Code.", model: b.model, usage: { input: 10, output: 5 }, ms: 900, stop: "end_turn" };
+            const mocked = b.mode === "mocked";
+            return {
+              text: "Status: All systems normal.",
+              model: b.model,
+              usage: { input: 2000, output: 300 },
+              ms: 2400,
+              stop: "end_turn",
+              tools: [
+                { name: "read_file", input: { path: "references/fields.md" }, output: "# Fields\n\nvendor, date, total", mocked: false },
+                { name: "web_fetch", input: { url: "https://status.example.com" }, output: mocked ? "All systems normal." : "[HTTP 200]\nAll systems normal.", mocked },
+              ],
+              ...(mocked ? { warnings: ['No mock for web_fetch ({"url":"https://other.example.com"})'] } : {}),
+            };
+          }
           const text = b.input.includes("ACME") ? '{"vendor":"ACME","total":10}' : "Sorry, no invoice.";
-          return { text, model: b.model, usage: { input: 1000, output: 100 }, ms: 1200, stop: "end_turn", tools: ["read_file references/fields.md"] };
+          return {
+            text,
+            model: b.model,
+            usage: { input: 1000, output: 100 },
+            ms: 1200,
+            stop: "end_turn",
+            tools: [
+              { name: "read_file", input: { path: "references/fields.md" }, output: "# Fields", mocked: false },
+              { name: "web_fetch", input: { url: "https://status.example.com" }, output: "All systems normal.", mocked: true },
+            ],
+            ...(text.startsWith("Sorry") ? { warnings: ['No mock for web_fetch ({"url":"https://status.example.com"})'] } : {}),
+          };
         }
         if (a === "history") {
           const h = JSON.parse(sessionStorage.histories || "{}");
@@ -210,7 +239,7 @@ try {
     assert.match(tree, /references\//);
     assert.ok(tree.indexOf("evals/") < tree.indexOf("SKILL.md"), "folders first");
     // Nav switches views.
-    for (const name of ["Review", "Tests", "Tokens & cost", "History"]) {
+    for (const name of ["Run", "Review", "Tests", "Tokens & cost", "History"]) {
       await p.locator(".skill-side nav button", { hasText: name }).click();
       await p.waitForSelector(".placeholder, .view");
     }
@@ -904,10 +933,18 @@ try {
     assert.match(await row.innerText(), /Claude Haiku 5\.5\s*· low[\s\S]*50%\s+100%\s+1\.2s\s+1\.1k\s+\$0\.000[12]/);
     assert.match(await p.locator(".results tr.best").innerText(), /Haiku[\s\S]*best value/);
     assert.match(await p.locator(".results tbody tr").nth(1).innerText(), /Claude Opus 5\.5[\s\S]*50%\s+100%/);
-    assert.match(await p.locator(".tests .warn").innerText(), /2 runs couldn't complete/);
+    assert.match(await p.locator(".tests > .warn").innerText(), /2 runs couldn't complete/);
     await p.locator(".tests details summary").first().click();
     if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
-    assert.match(await p.locator(".case-results").first().innerText(), /✗ Includes “vendor”[\s\S]*Tools used: read_file references\/fields\.md/);
+    assert.match(
+      await p.locator(".case-results").first().innerText(),
+      /✗ Includes “vendor”[\s\S]*Tool calls:\s*read_file references\/fields\.md live\s*web_fetch https:\/\/status\.example\.com mocked/,
+    );
+    // Tests are always mocked, and an unmatched call is a warning on its case.
+    assert.equal(runs[0].mode, "mocked");
+    assert.deepEqual([runs[0].tools, runs[0].mocks], [[], { suite: [], case: [] }]);
+    assert.equal(await p.locator(".case-results").first().locator(".tool-warn").count(), 1);
+    assert.equal(await p.locator(".case-results").first().locator(".tool-warn").innerText(), '⚠ No mock for web_fetch ({"url":"https://status.example.com"}) (2 runs)');
     assert.match(await p.locator(".metrics").innerText(), /50%[\s\S]*\$0\.000[12][\s\S]*1\.2s[\s\S]*1\.1k[\s\S]*Claude Haiku 5\.5 · low · 2 runs/);
     // The assistant answers about the page on screen, not just the open file.
     const lastAsk = () => p.evaluate(() => window.lastChat.messages.at(-1).content);
@@ -954,6 +991,138 @@ try {
     assert.match(await p.locator(".confirm-list").innerText(), /evals\/cases\.yaml[\s\S]*evals\/results\.json\s+new file/);
     await p.keyboard.press("Enter");
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/results.json"]?.includes('"passRate": 0.5'));
+    // Run: a suite with web_fetch, a mock-only tool and a case with its own mocks.
+    await p.getByRole("button", { name: "Edit tests" }).click();
+    await p.waitForSelector(".cm-content");
+    await p.click(".cm-content");
+    await p.keyboard.press("ControlOrMeta+a");
+    await p.keyboard.insertText(
+      [
+        "runs: 2",
+        "configs:",
+        "  - model: claude-haiku-5-5",
+        "    effort: low",
+        "tools:",
+        "  - web_fetch",
+        "  - name: send_note",
+        "    description: Sends a note.",
+        "    input: { type: object }",
+        "mocks:",
+        "  - tool: web_fetch",
+        "    match: { url: https://status.example.com }",
+        "    result: All systems normal.",
+        "  - tool: send_mail",
+        "    result: sent",
+        "cases:",
+        "  - name: ACME invoice",
+        "    input: Invoice from ACME, total 10",
+        "    mocks:",
+        "      - tool: web_fetch",
+        "        result: Down for maintenance.",
+        "    expect:",
+        "      includes: [ACME]",
+        "",
+      ].join("\n"),
+    );
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    const run = p.locator(".view.run");
+    await run.waitFor();
+    assert.equal(await run.locator("h2").innerText(), "Run invoice-extractor");
+    await run.getByText("The answer and every tool call show here.").waitFor();
+    assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch Edit tools");
+    await run.getByText("send_note has no script, so it's only offered in mocked runs.").waitFor();
+    await run.getByText("A mock for send_mail is never used: no tool by that name is offered.").waitFor();
+    assert.equal(await run.getByRole("button", { name: "Live" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await run.getByLabel("Mocks from").count(), 0, "Mocks from shows only in Mocked mode");
+    const runCount = () => p.evaluate(() => window.runs.length);
+    let ranBefore = await runCount();
+    await run.getByLabel("Input").fill("Check the status page");
+    // The first live run asks; "Run without live tools" isn't remembered.
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.equal(await p.locator("#confirm-title").innerText(), "Let this run use live tools?");
+    assert.match(await p.locator("dialog.confirm").innerText(), /The model can fetch web pages with web_fetch, and run scripts from scripts\/ \(run_script\) on this computer\.[\s\S]*This isn't a security sandbox/);
+    await p.getByRole("button", { name: "Run without live tools" }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    let sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.live, sent.scripts, sent.input, "mocks" in sent], ["live", false, false, "Check the status page", false]);
+    assert.deepEqual(sent.tools.map((t) => (typeof t === "string" ? t : t.name)), ["web_fetch", "send_note"]);
+    await run.locator(".run-result").waitFor();
+    // Asked again, and allowed: later live runs of this skill don't ask.
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction((n) => window.runs.length === n + 2, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.live, sent.scripts], ["live", true, true]);
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 3, ranBefore);
+    assert.equal(await p.locator("dialog.confirm[open]").count(), 0, "no second consent");
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    assert.match(await run.locator(".run-meta").innerText(), /^Live Claude Haiku 5\.5 · 2\.4 s · 2\.3k tokens · \$/);
+    assert.equal(await run.locator("pre.answer").innerText(), "Status: All systems normal.");
+    assert.equal(await run.getByRole("heading", { name: "Tool calls (2)" }).count(), 1);
+    assert.deepEqual(await run.locator(".tool-calls summary").allInnerTexts(), ["read_file references/fields.md live", "web_fetch https://status.example.com live"]);
+    await run.locator(".tool-calls summary").nth(1).click();
+    assert.match(await run.locator(".tool-calls details").nth(1).innerText(), /Input\s*\{\s*"url": "https:\/\/status\.example\.com"\s*\}\s*Output\s*\[HTTP 200\]\nAll systems normal\./);
+    // Mocked: the suite's mocks plus the chosen case's, never scripts or live tools, and no consent.
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Mocked" }).click();
+    assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch, send_note Edit tools");
+    assert.equal(await run.getByText("send_note has no script").count(), 0);
+    await run.getByLabel("Mocks from").selectOption("ACME invoice");
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.live, sent.scripts], ["mocked", false, false]);
+    assert.deepEqual(sent.mocks, {
+      suite: [
+        { tool: "web_fetch", match: { url: "https://status.example.com" }, result: "All systems normal." },
+        { tool: "send_mail", result: "sent" },
+      ],
+      case: [{ tool: "web_fetch", result: "Down for maintenance." }],
+    });
+    await run.getByText(/^Mocked Claude Haiku/).waitFor();
+    assert.deepEqual(await run.locator(".tool-calls summary").allInnerTexts(), ["read_file references/fields.md live", "web_fetch https://status.example.com mocked"]);
+    assert.equal(await run.locator(".run-result .warn").innerText(), '⚠ No mock for web_fetch ({"url":"https://other.example.com"})');
+    // The assistant sees the last run's input, answer and tool calls.
+    await panel.getByLabel("Ask the assistant").fill("What did it fetch?");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.lastChat.messages.at(-1).content.endsWith("What did it fetch?"));
+    const onRun = await lastAsk();
+    assert.match(onRun, /On screen: Run[\s\S]*Input:\nCheck the status page\nAnswer:\nStatus: All systems normal\.\nTool calls \(2\):[\s\S]*web_fetch \{"url":"https:\/\/status\.example\.com"\} \(mocked\):\nAll systems normal\./);
+    await panel.locator(".thinking").waitFor({ state: "detached" });
+    // On Claude Code, Mocked is off with a note, and runs send no tools or mocks.
+    await p.evaluate(() => (window.routeAs = "claude-code"));
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    await run.getByText("Claude Code runs with its own tools, so Dr Skilz can't show or mock its tool calls.", { exact: false }).waitFor();
+    assert.ok(await run.getByRole("button", { name: "Mocked" }).isDisabled());
+    assert.equal(await run.getByRole("button", { name: "Live" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await run.locator(".tools-offered").count(), 0);
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, "tools" in sent, "mocks" in sent, sent.scripts], ["live", false, false, true]);
+    await run.getByText("Claude Code doesn't report its tool calls.").waitFor();
+    assert.equal(await run.locator("pre.answer").innerText(), "Answer from Claude Code.");
+    // On OpenAI or Ollama it's a plain chat: no tools, no scripts and nothing to consent to.
+    await p.evaluate(() => (window.routeAs = "openai"));
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    await run.getByText("OpenAI runs without tools in Dr Skilz.").waitFor();
+    assert.ok(await run.getByRole("button", { name: "Mocked" }).isDisabled());
+    ranBefore = await runCount();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    sent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([sent.mode, sent.scripts, sent.live, "tools" in sent], ["live", false, false, false]);
+    await p.evaluate(() => (window.routeAs = undefined));
+    // Commit the edited tests so closing the skill leaves nothing pending.
+    await p.click(".side-actions .primary");
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/cases.yaml"]?.includes("tool: web_fetch"));
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // New skill: describe it, answer the assistant's questions, pick a folder.
     await p.evaluate(() => window.command("Close Skill"));
