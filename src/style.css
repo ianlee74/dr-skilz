@@ -1795,10 +1795,10 @@ body.resizing * {
 }
 .review .score-history {
   max-width: 900px;
-  margin: 16px 0 8px;
+  margin: 0 0 8px;
 }
 .review .score-history h3 {
-  margin: 0 0 8px;
+  margin: 22px 0 8px;
 }
 .review .score-history > p {
   margin: 0 0 8px;
@@ -1815,7 +1815,7 @@ body.resizing * {
 }
 .review .score-history .history-chart .axis {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .review .score-history .history-chart .line {
   fill: none;

@@ -978,6 +978,22 @@ try {
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await history.waitFor();
     assert.equal(await historyRows.count(), reviewed.length);
+    // A long history lists the newest 10, with a button for the rest.
+    await p.evaluate((e) => {
+      const all = JSON.parse(localStorage["dr-skilz.reviewHistory"]);
+      const key = Object.keys(all).find((k) => k.endsWith("invoice-extractor|SKILL.md"));
+      all[key] = Array.from({ length: 12 }, (_, i) => ({ ...e, at: e.at + i * 60000, overall: 3 + i / 10, text: "t" + i, target: i < 8 ? e.target : "Claude Opus 5.5" }));
+      localStorage["dr-skilz.reviewHistory"] = JSON.stringify(all);
+    }, reviewed[0]);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await history.getByRole("img", { name: "Overall score over 12 reviews" }).waitFor();
+    assert.equal(await historyRows.count(), 10);
+    assert.match(await historyRows.first().innerText(), /4\.1\s+\+0\.1/);
+    await history.getByRole("button", { name: "Show all 12 reviews" }).click();
+    assert.equal(await historyRows.count(), 12);
+    await history.getByRole("button", { name: "Show fewer" }).click();
+    assert.equal(await historyRows.count(), 10);
     // Tokens & cost: what loads when, cost across models, exact count.
     await p.locator(".skill-side nav button", { hasText: "Tokens & cost" }).click();
     await p.locator(".parts").getByText("Only if the model opens it").first().waitFor();

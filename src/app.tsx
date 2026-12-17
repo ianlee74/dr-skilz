@@ -1928,7 +1928,7 @@ function scoreHistory(): Record<string, HistoryEntry[]> {
   }
 }
 /** The file's score history (historyOf is the workspace's version history). */
-function scoresOf(w: Workspace, d: Doc): HistoryEntry[] {
+function scoreHistoryOf(w: Workspace, d: Doc): HistoryEntry[] {
   const list = scoreHistory()[reviewKey(w, d)];
   return Array.isArray(list) ? list : [];
 }
@@ -1936,8 +1936,8 @@ function recordReview(w: Workspace, d: Doc, e: HistoryEntry) {
   const all = scoreHistory();
   const key = reviewKey(w, d);
   const before = Array.isArray(all[key]) ? all[key] : [];
+  // A repeat leaves the list as it is but still makes this the most recently reviewed file.
   const list = addEntry(before, e);
-  if (list === before) return;
   delete all[key];
   const keep = Object.entries({ [key]: list, ...all }).slice(0, HISTORY_FILES);
   try {
@@ -2346,7 +2346,8 @@ const reviewedAt = (at: number) => new Date(at).toLocaleString(undefined, { date
 const toneOf = (v: number) => (v >= 4 ? "good" : v >= 3 ? "warn" : "bad");
 /** A 1–5 line chart of one value across the score history: a line per same-setup run, a dot per review. */
 function HistoryChart({ list, pick, label, height, axis }: { list: HistoryEntry[]; pick: (e: HistoryEntry) => number | null | undefined; label: string; height: number; axis?: boolean }) {
-  const width = axis ? 600 : 200,
+  // The overall chart is 900 wide, the page's max width, so it's 140px tall at full width.
+  const width = axis ? 900 : 200,
     pad = axis ? 14 : 8;
   const c = chart(list, pick, { width, height, pad });
   const yOf = (v: number) => pad + ((5 - v) / 4) * (height - 2 * pad);
@@ -2389,7 +2390,7 @@ function ScoreHistory({ list }: { list: HistoryEntry[] }) {
   const shown = historyAll ? rows : rows.slice(0, HISTORY_ROWS);
   const areas = AREAS.filter((a) => list.some((e) => e.scores[a] != null));
   return (
-    <section className="score-history">
+    <div className="score-history">
       <h3>Score history</h3>
       {n === 1 ? (
         <p className="muted">One review so far. Review again after changing the file to see the trend.</p>
@@ -2459,14 +2460,14 @@ function ScoreHistory({ list }: { list: HistoryEntry[] }) {
           {historyAll ? "Show fewer" : `Show all ${n} reviews`}
         </button>
       )}
-    </section>
+    </div>
   );
 }
 function ReviewView({ w }: { w: Workspace }) {
   const d = docOf(w);
   if (!d) return <Placeholder title="Review" text="Open a file to review it." />;
   const r = reviewOf(w, d);
-  const history = scoresOf(w, d);
+  const history = scoreHistoryOf(w, d);
   const model = profileOf(s.assistantModel);
   const stale = r && r.text !== d.text;
   const score = r && overall(r.review);

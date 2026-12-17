@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hashText, entryOf, sameSetup, addEntry, changeOf, chart, HISTORY_CAP, HISTORY_FILES } from "../src/scores.ts";
+import { overall } from "../src/review.ts";
 
 const sc = (area, score, exact) => ({ area, score, passed: 1, total: 1, note: "", ...(exact === undefined ? {} : { exact }) });
 const review = (scores, rubric = 9) => ({ summary: "", scores, comments: [], verdicts: [], rubric, skill: true });
@@ -38,6 +39,11 @@ test("entryOf: no scores gives a null overall", () => {
 test("entryOf: overall uses the exact scores like overall()", () => {
   const x = entryOf(review([sc("Clarity", 4.3, 4.34), sc("Consistency", 4.3, 4.34)]), { at: 1, ...setup, text: "" });
   assert.equal(x.overall, 4.3);
+});
+
+test("entryOf's overall matches overall() from review.ts", () => {
+  const cases = [SKILL, PROMPT, review([]), review([sc("Clarity", 3.7, 3.666), sc("Consistency", 5), sc("Fit for target", 4.3, 4.25)])];
+  for (const r of cases) assert.equal(entryOf(r, { at: 1, ...setup, text: "" }).overall, overall(r));
 });
 
 test("hashText is stable and tells texts apart", () => {
