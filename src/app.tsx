@@ -102,6 +102,9 @@ import {
   toolNames,
   toolNotes,
   shortInput,
+  explainSuite,
+  type Explained,
+  type Note,
   type Config,
   type ConfigResult,
   type RunResult,
@@ -211,6 +214,12 @@ let showComments = true,
   narrow = false,
   anchored: Set<string> | null = null,
   restoreScroll: number | undefined;
+// Test notes beside the evals file: shown or hidden app-wide, the active one, which popover is open, and the last notes derived.
+let notesOn = true,
+  activeNote: string | null = null,
+  notePop: "" | "note" | "head" = "",
+  anchoredNotes: Set<string> | null = null,
+  noteCache: { doc: string; key: string; ex: Explained } | null = null;
 const testResults = new Map<string, { at: number; results: ConfigResult[]; written?: number }>();
 const suiteCache = new Map<string, string>();
 // Text being written, so quick successive changes build on each other.
@@ -790,6 +799,7 @@ window.addEventListener(
         resetSearch();
         draw();
       } else if (active || popover) clearActive();
+      else if (activeNote || notePop) clearNote();
       else if (s.full) full(false);
       return;
     }
@@ -948,6 +958,7 @@ function Editor({ doc }: { doc: Doc }) {
       ctl?.destroy();
       ctl = undefined;
       anchored = null;
+      anchoredNotes = null;
     };
   }, []);
   return <div id={doc.raw ? "source" : "write"} ref={ref} />;
@@ -1982,9 +1993,20 @@ function openMarks(d: Doc): Mark[] {
 }
 let markTimer = 0;
 function applyMarks() {
-  const d = current();
+  const d = current(),
+    w = ws();
   clearTimeout(markTimer);
-  if (ctl && d) ctl.marks(openMarks(d));
+  if (!ctl || !d) return;
+  ctl.marks(openMarks(d));
+  if (!w || !isEvalsDoc(w, d)) return;
+  const before = noteCache?.ex;
+  const ex = notesFor(w, d, true);
+  if (activeNote && !ex.notes.some((n) => n.id === activeNote)) {
+    activeNote = null;
+    if (notePop === "note") notePop = "";
+  }
+  ctl.spans(notesShow(w, d) && d.raw ? ex.notes.map((n) => ({ id: n.id, line: n.line, endLine: n.endLine, active: n.id === activeNote })) : []);
+  if (ex !== before) draw();
 }
 function scheduleMarks() {
   clearTimeout(markTimer);
@@ -2016,8 +2038,10 @@ function moved() {
 }
 function layout() {
   frame = 0;
-  const d = current();
+  const d = current(),
+    w = ws();
   if (!ctl || !d) return;
+  if (w && notesShow(w, d)) return layoutNotes(ctl, d);
   const anchors = ctl.anchors().sort((a, b) => a.top - b.top);
   const ids = new Set(anchors.map((a) => a.id));
   if (!anchored || anchored.size !== ids.size || [...ids].some((id) => !anchored!.has(id))) {
@@ -2061,6 +2085,9 @@ function layout() {
 document.addEventListener(
   "pointerdown",
   (e) => {
+    if (activeNote || notePop) {
+      if (!(e.target as Element).closest?.(".bubble.note, .review-dot.note, .review-more.notes, .review-popover.note")) clearNote();
+    }
     if (!popover) return;
     if ((e.target as Element).closest?.(".review-popover, .review-dot, .review-more, [data-mark-id]")) return;
     popover = "";
@@ -2260,6 +2287,233 @@ function ReviewMargin({ w, d }: { w: Workspace; d: Doc }) {
     </div>
   );
 }
+// Test notes beside the evals file -----------------------------------------------
+const isEvalsDoc = (w: Workspace, d: Doc) => relOf(w, d) === evalsRel(w);
+function noteOptions(w: Workspace) {
+  const skillDoc = w.kind === "prompt" ? undefined : w.docs.find((x) => relOf(w, x) === "SKILL.md");
+  return { kind: w.kind, skill: skillDoc ? frontmatter(skillDoc.text) : undefined, model: w.target ?? s.assistantModel };
+}
+/**
+ * The notes for the evals doc. They are derived again only when `fresh` (applyMarks, after typing pauses)
+ * or for a doc seen for the first time, so notes, error and spans change together.
+ */
+function notesFor(w: Workspace, d: Doc, fresh = false): Explained {
+  const o = noteOptions(w);
+  const key = JSON.stringify([d.text, o]);
+  if (noteCache?.doc === d.id && (noteCache.key === key || !fresh)) return noteCache.ex;
+  noteCache = { doc: d.id, key, ex: explainSuite(d.text, o) };
+  return noteCache.ex;
+}
+/** The notes margin shows for the evals file while notes are on and the review margin isn't showing. */
+const notesShow = (w: Workspace, d: Doc) => isEvalsDoc(w, d) && notesOn && !marginFor(d).show;
+function pickNote(id: string) {
+  activeNote = id;
+  notePop = narrow ? "note" : "";
+  applyMarks();
+  draw();
+  moved();
+}
+function clearNote() {
+  activeNote = null;
+  notePop = "";
+  applyMarks();
+  draw();
+  moved();
+}
+function toggleNotes(on: boolean) {
+  notesOn = on;
+  activeNote = null;
+  notePop = "";
+  applyMarks();
+  draw();
+}
+function layoutNotes(c: Controller, d: Doc) {
+  const anchors = c.spanAnchors().sort((a, b) => a.top - b.top);
+  const ids = new Set(anchors.map((a) => a.id));
+  if (!anchoredNotes || anchoredNotes.size !== ids.size || [...ids].some((id) => !anchoredNotes!.has(id))) {
+    anchoredNotes = ids;
+    draw();
+    return;
+  }
+  const margin = document.querySelector<HTMLElement>(".review-margin.notes");
+  if (!margin || !d.raw) return;
+  const base = margin.getBoundingClientRect().top;
+  if (narrow) {
+    for (const a of anchors) {
+      const dot = margin.querySelector<HTMLElement>(`.review-dot.note[data-id="${a.id}"]`);
+      if (dot) dot.style.top = a.top - base + "px";
+    }
+    const pop = document.querySelector<HTMLElement>(".review-popover.note");
+    const pane = pop?.parentElement?.getBoundingClientRect();
+    if (pop && pane) {
+      const a = anchors.find((x) => x.id === pop.dataset.id);
+      const want = a ? a.top - pane.top : 8;
+      pop.style.top = Math.max(8, Math.min(want, pane.height - pop.offsetHeight - 8)) + "px";
+      pop.style.visibility = "visible";
+    }
+    return;
+  }
+  const items = anchors
+    .map((a) => ({ a, el: margin.querySelector<HTMLElement>(`.bubbles .bubble.note[data-id="${a.id}"]`) }))
+    .filter((x): x is { a: (typeof anchors)[number]; el: HTMLElement } => !!x.el);
+  const act = items.findIndex((x) => x.a.id === activeNote);
+  const tops = stack(
+    items.map((x) => x.a.top - base),
+    items.map((x) => x.el.offsetHeight),
+    act,
+  );
+  items.forEach((x, i) => {
+    x.el.style.top = tops[i] + "px";
+    x.el.style.visibility = "visible";
+  });
+}
+/** Hands a case or trigger to the assistant: fills in the question box with its exact lines, without sending. */
+function explainNote(w: Workspace, d: Doc, note: Note) {
+  const lines = d.text.split(/\r?\n/).slice(note.line - 1, note.endLine).join("\n");
+  const what = note.kind === "trigger" ? "this trigger test" : "this test case";
+  question = `Explain ${what} from ${relOf(w, d)} and how I could make it better:\n\n\`\`\`yaml\n${lines}\n\`\`\`\n\n`;
+  notePop = "";
+  if (!s.assistant) {
+    s.assistant = true;
+    changed();
+  } else draw();
+  requestAnimationFrame(() => {
+    const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask the assistant"]');
+    if (!box) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  });
+}
+function NoteBubble({ w, d, note, place }: { w: Workspace; d: Doc; note: Note; place?: boolean }) {
+  const on = activeNote === note.id;
+  const full = on || !place;
+  return (
+    <div
+      className={"card bubble note" + (on ? " active" : "") + (full ? "" : " collapsed") + (note.warnings.length ? " warned" : "") + (place ? "" : " static")}
+      data-id={note.id}
+      onClick={() => {
+        if (!on) pickNote(note.id);
+      }}
+    >
+      <small>
+        <span>{note.title}</span>
+        {!full && note.warnings.length > 0 && <span className="badge">⚠ {note.warnings.length}</span>}
+      </small>
+      <p>{note.text}</p>
+      {full &&
+        note.warnings.map((x, i) => (
+          <p key={i} className="warn">
+            ⚠ {x}
+          </p>
+        ))}
+      {full && (
+        <div className="row">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              explainNote(w, d, note);
+            }}
+          >
+            Explain
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+/** What heads the notes margin: the shared sentences and suite warnings, the error, or the Rendered-mode hint. */
+function NotesHead({ d, ex }: { d: Doc; ex: Explained }) {
+  if (!d.raw) return <p className="hint">Switch to Source to see a note beside each case.</p>;
+  if (ex.error)
+    return (
+      <>
+        <p className="warn">{ex.error}</p>
+        <p className="hint">Notes come back when the file is valid YAML.</p>
+      </>
+    );
+  return (
+    <>
+      {ex.head.map((x, i) => (
+        <p key={i} className="hint">
+          {x}
+        </p>
+      ))}
+      {ex.warnings.map((x, i) => (
+        <p key={"w" + i} className="warn">
+          ⚠ {x}
+        </p>
+      ))}
+    </>
+  );
+}
+function NotesMargin({ w, d }: { w: Workspace; d: Doc }) {
+  useLayoutEffect(() => moved());
+  const ex = notesFor(w, d);
+  const notes = d.raw && !ex.error ? ex.notes : [];
+  const cases = ex.notes.filter((n) => n.kind === "case").length,
+    triggers = ex.notes.length - cases;
+  const title = ex.error || !d.raw ? "Notes" : `Notes · ${cases} ${cases === 1 ? "case" : "cases"}, ${triggers} ${triggers === 1 ? "trigger" : "triggers"}`;
+  if (narrow) {
+    const pop = notePop === "note" ? notes.find((n) => n.id === activeNote) : undefined;
+    const mark = ex.error ? "!" : ex.warnings.length && d.raw ? String(ex.warnings.length) : "i";
+    return (
+      <>
+        <div className="review-margin narrow notes" role="complementary" aria-label="Test notes">
+          <button
+            className={"review-more notes" + (mark === "i" ? "" : " warned")}
+            aria-label="Notes info"
+            title="Notes info"
+            onClick={() => {
+              activeNote = null;
+              notePop = notePop === "head" ? "" : "head";
+              applyMarks();
+              draw();
+            }}
+          >
+            {mark}
+          </button>
+          {notes.map((n) => (
+            <button
+              key={n.id}
+              className={"review-dot note" + (n.warnings.length ? " warned" : "") + (activeNote === n.id ? " active" : "")}
+              data-id={n.id}
+              aria-label={`${n.title}: ${n.text.slice(0, 60)}`}
+              title={`${n.title}: ${n.text.slice(0, 60)}`}
+              onClick={() => pickNote(n.id)}
+            />
+          ))}
+        </div>
+        {pop && (
+          <div className="review-popover note" data-id={pop.id}>
+            <NoteBubble w={w} d={d} note={pop} />
+          </div>
+        )}
+        {notePop === "head" && (
+          <div className="review-popover note head">
+            <strong>{title}</strong>
+            <NotesHead d={d} ex={ex} />
+          </div>
+        )}
+      </>
+    );
+  }
+  return (
+    <div className="review-margin notes" role="complementary" aria-label="Test notes">
+      <div className="bubbles">
+        {notes.map((n) => (
+          <NoteBubble key={n.id} w={w} d={d} note={n} place />
+        ))}
+      </div>
+      <div className="review-head">
+        <div className="row">
+          <strong>{title}</strong>
+          <button onClick={() => toggleNotes(false)}>Hide</button>
+        </div>
+        <NotesHead d={d} ex={ex} />
+      </div>
+    </div>
+  );
+}
 /** The editor and, beside it, the review margin; narrow panes get a gutter of dots instead. */
 function ReviewPane({ w, d, children }: { w: Workspace; d: Doc; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -2281,7 +2535,7 @@ function ReviewPane({ w, d, children }: { w: Workspace; d: Doc; children: React.
   return (
     <div className={"review-pane" + (narrow ? " narrow" : "")} ref={ref}>
       {children}
-      {marginFor(d).show && <ReviewMargin w={w} d={d} />}
+      {marginFor(d).show ? <ReviewMargin w={w} d={d} /> : notesShow(w, d) && <NotesMargin w={w} d={d} />}
     </div>
   );
 }
@@ -3483,6 +3737,11 @@ function EditView({ w }: { w: Workspace }) {
             }}
           >
             Comments ({marginFor(d).open})
+          </button>
+        )}
+        {isEvalsDoc(w, d) && (
+          <button className={"comments-toggle" + (notesOn ? " on" : "")} aria-pressed={notesOn} onClick={() => toggleNotes(!notesOn)}>
+            Notes ({notesFor(w, d).error ? "!" : notesFor(w, d).notes.length})
           </button>
         )}
       </div>

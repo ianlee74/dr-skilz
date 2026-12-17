@@ -2010,6 +2010,70 @@ body.resizing * {
 .review-popover > .bubble {
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
 }
+/* Test notes beside the evals file (same margin as review comments). */
+.review-margin.notes .review-head p {
+  margin: 0;
+}
+.review-margin.notes .hint {
+  color: var(--muted);
+}
+.review-margin.notes .warn,
+.review-popover.note .warn,
+.bubble.note .warn {
+  color: var(--warn);
+  margin: 0;
+}
+.bubble.note > small {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bubble.note .badge {
+  color: var(--warn);
+  font-weight: 600;
+}
+.bubble.note > p {
+  margin: 4px 0 0;
+}
+.bubble.note.collapsed > p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.bubble.note .row {
+  margin-top: 6px;
+}
+.review-dot.note {
+  background: var(--accent);
+}
+.review-dot.note.warned,
+.review-more.notes.warned {
+  background: var(--warn);
+  color: var(--paper);
+}
+.review-popover.note.head {
+  visibility: visible;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  font-size: 13px;
+}
+.review-popover.note.head p {
+  margin: 0;
+}
+.review-popover.note.head .hint {
+  color: var(--muted);
+}
+.cm-line.eval-span.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
 /* Tokens & cost ------------------------------------------------------------ */
 .cost table {
   border-collapse: collapse;
