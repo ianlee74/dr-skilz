@@ -105,6 +105,21 @@ import {
   toolNotes,
   shortInput,
   explainSuite,
+  needsTools,
+  replaceCase,
+  removeCase,
+  removeTrigger,
+  caseYaml,
+  passRate,
+  insertAfter,
+  diagnosePrompt,
+  parseDiagnosis,
+  advisePrompt,
+  parseAdvice,
+  type Advice,
+  type Case,
+  type Diagnosis,
+  type Retire,
   type Explained,
   type Note,
   type Config,
@@ -246,7 +261,17 @@ type RunState = { input: string; model: string; effort: string; mode: "live" | "
 const runState = new Map<string, RunState>();
 const liveOk = new Set<string>();
 const routes = new Map<string, string>();
-let testing: { done: number; total: number; stop: boolean } | null = null,
+let testing: {
+    done: number;
+    total: number;
+    stop: boolean;
+    /** What's running, for the live panel, and whether other rows keep older results. */
+    label: string;
+    partial: boolean;
+    /** Runs left and cells started, by "row|setup index". */
+    pending: Map<string, number>;
+    started: Set<string>;
+  } | null = null,
   testError = "",
   drafting = false;
 let describe = "",
@@ -3069,7 +3094,7 @@ async function writeResults(w: Workspace) {
   if (!t || t.written === t.at || w.kind === "prompt") return;
   const out = {
     ranAt: new Date(t.at).toISOString(),
-    configs: t.results.map((r) => {
+    configs: keptResults(t.results, suiteOf(w).suite).map((r) => {
       const sm = summarize(r);
       return {
         model: r.config.model,
@@ -3086,21 +3111,98 @@ async function writeResults(w: Workspace) {
   await setFileText(w, "evals/results.json", JSON.stringify(out, null, 2) + "\n", "test results");
   t.written = t.at;
 }
-async function runTests(w: Workspace) {
+// Tests page: rows are cases (kept "c:", suggested "s:") and the trigger tests ("t"); columns are setups.
+type TestUi = { sel: Set<string>; active: string; tab: string; menu: boolean; gear: boolean };
+const testUi = new Map<string, TestUi>();
+function uiOf(w: Workspace) {
+  let u = testUi.get(w.id);
+  if (!u) testUi.set(w.id, (u = { sel: new Set(), active: "", tab: "", menu: false, gear: false }));
+  return u;
+}
+type DiagState = { busy?: boolean; error?: string; d?: Diagnosis; dismissed?: boolean };
+const diagnoses = new Map<string, Map<string, DiagState>>();
+const diagOf = (w: Workspace) => {
+  let m = diagnoses.get(w.id);
+  if (!m) diagnoses.set(w.id, (m = new Map()));
+  return m;
+};
+type AdviceState = Advice & { busy: boolean; error: string };
+const advice = new Map<string, AdviceState>();
+const adviceOf = (w: Workspace) => {
+  let a = advice.get(w.id);
+  if (!a) advice.set(w.id, (a = { add: [], retire: [], busy: false, error: "" }));
+  return a;
+};
+const cfgKey = (c: Config) => c.model + "|" + (c.effort ?? "");
+const activeConfigs = (w: Workspace, suite: Suite | null): Config[] =>
+  suite?.configs.length ? suite.configs.filter((c) => !c.off) : [{ model: w.target ?? s.assistantModel }];
+/** The skill's main file (SKILL.md, or the prompt file itself). */
+function mainRel(w: Workspace) {
+  return w.kind === "prompt" ? nameOf(w.root) : "SKILL.md";
+}
+async function mainText(w: Workspace) {
+  const d = w.docs.find((x) => relOf(w, x) === mainRel(w));
+  return d ? d.text : (await snapshotFiles(w))[mainRel(w)] ?? "";
+}
+/** A JSON task for the assistant's model, without the chat's system prompt. */
+async function assistantJson(prompt: string) {
+  const m = profileOf(s.assistantModel);
+  if (!m) throw Error("Pick a model for the assistant in Settings → AI providers.");
+  const r = await call("chat", { provider: m.provider, model: m.id, messages: [{ role: "user", content: prompt }], maxTokens: 8000 });
+  return r.text as string;
+}
+const setupName = (c: Config) => `${profileOf(c.model)?.name ?? c.model}${c.effort ? " · " + c.effort : ""}`;
+/** Whether a case can run on a setup: mocked tools need the Anthropic API. Unknown routes count as yes. */
+function canRun(suite: Suite, c: Pick<Case, "mocks">, cfg: Config) {
+  if (!needsTools(suite, c)) return true;
+  const via = routeOf(cfg.model);
+  return !via || via === "anthropic";
+}
+function suggestedCases(w: Workspace): Case[] {
+  return adviceOf(w).add.map((x) => ({ name: x.name, input: x.input, expect: x.expect, mocks: [] }));
+}
+function rowKeys(w: Workspace, suite: Suite, triggersOn: boolean) {
+  return [...suite.cases.map((c) => "c:" + c.name), ...(triggersOn && suite.triggers.length ? ["t"] : []), ...adviceOf(w).add.map((x) => "s:" + x.name)];
+}
+/** How many runs a set of rows takes on the setups that are on. */
+function runCount(w: Workspace, suite: Suite, keys: string[], configs: Config[]) {
+  const cases = [...suite.cases, ...suggestedCases(w)];
+  let n = 0;
+  for (const k of keys)
+    for (const cfg of configs) {
+      if (k === "t") n += suite.triggers.length * suite.runs;
+      else {
+        const c = cases.find((x) => x.name === k.slice(2));
+        if (c && canRun(suite, c, cfg)) n += suite.runs;
+      }
+    }
+  return n;
+}
+/** Results for kept cases only: suggested cases don't count until they're kept. */
+function keptResults(results: ConfigResult[], suite: Suite | null) {
+  const names = new Set(suite?.cases.map((c) => c.name) ?? []);
+  return results.map((r) => ({ ...r, cases: r.cases.filter((c) => names.has(c.name) && !c.na) }));
+}
+async function runTests(w: Workspace, keys?: string[]) {
   if (testing) return;
   testError = "";
-  let suite;
+  let suite: Suite;
   try {
     suite = parseSuite(suiteText(w));
   } catch (e) {
     testError = errorText(e);
     return draw();
   }
-  if (!suite.cases.length && !suite.triggers.length) {
+  const sug = suggestedCases(w);
+  if (!suite.cases.length && !suite.triggers.length && !sug.length) {
     testError = "Add at least one test case first.";
     return draw();
   }
-  const configs = suite.configs.length ? suite.configs : [{ model: w.target ?? s.assistantModel }];
+  const configs = activeConfigs(w, suite);
+  if (!configs.length) {
+    testError = "Every setup is off. Turn one on with the gear in the table's corner.";
+    return draw();
+  }
   const missing = configs.filter((c) => !profileOf(c.model) || !ready_providers.includes(profileOf(c.model)!.provider));
   if (missing.length) {
     testError = `Set up a provider for ${missing.map((c) => profileOf(c.model)?.name ?? c.model).join(", ")} in Settings first.`;
@@ -3126,77 +3228,118 @@ async function runTests(w: Workspace) {
   }
   const judge = profileOf(s.assistantModel);
   const fm = frontmatter(files["SKILL.md"] ?? "");
-  const triggers = w.kind === "prompt" || !fm.description ? [] : suite.triggers;
-  const results: ConfigResult[] = configs.map((config) => ({
-    config,
-    cases: suite.cases.map((c) => ({ name: c.name, runs: [] as RunResult[] })),
-    triggers: triggers.map((t) => ({ prompt: t.prompt, should: t.should, picks: [] as boolean[], errors: [] as string[] })),
-  }));
-  const jobs: (() => Promise<void>)[] = [];
+  const triggersOn = w.kind !== "prompt" && !!fm.description;
+  const all = rowKeys(w, suite, triggersOn);
+  const run = new Set(keys?.length ? keys.filter((k) => all.includes(k)) : all);
+  const cases = [...suite.cases, ...sug];
+  const rowOf = (c: Case) => (suite.cases.includes(c) ? "c:" : "s:") + c.name;
+  const routesFor = await Promise.all(configs.map((c) => call("route", profileOf(c.model)!.provider, profileOf(c.model)!.id).catch(() => "")));
+  // Rows not in this run keep their last results, when the setup is the same.
+  const prev = new Map((testResults.get(w.id)?.results ?? []).map((r) => [cfgKey(r.config), r]));
+  const triggers = triggersOn ? suite.triggers : [];
+  const results: ConfigResult[] = configs.map((config, ci) => {
+    const old = prev.get(cfgKey(config));
+    const keepTriggers = !run.has("t") && old && old.triggers.length === triggers.length && old.triggers.every((t, i) => t.prompt === triggers[i].prompt);
+    return {
+      config,
+      cases: cases.map((c) => {
+        const na = needsTools(suite, c) && !!routesFor[ci] && routesFor[ci] !== "anthropic";
+        const was = old?.cases.find((x) => x.name === c.name);
+        return { name: c.name, runs: run.has(rowOf(c)) || !was ? [] : was.runs, ...(na ? { na } : {}) };
+      }),
+      triggers: keepTriggers
+        ? old!.triggers
+        : triggers.map((t) => ({ prompt: t.prompt, should: t.should, picks: [] as boolean[], errors: [] as string[] })),
+    };
+  });
+  const pending = new Map<string, number>();
+  const started = new Set<string>();
+  const jobs: { cell: string; go: () => Promise<void> }[] = [];
   results.forEach((res, ci) => {
     const prof = profileOf(res.config.model)!;
-    suite.cases.forEach((c, k) => {
+    cases.forEach((c, k) => {
+      const row = rowOf(c);
+      if (!run.has(row) || res.cases[k].na) return;
       for (let i = 0; i < suite.runs; i++)
-        jobs.push(async () => {
-          try {
-            const r = await call("runCase", {
-              root: w.root,
-              kind: w.kind,
-              provider: prof.provider,
-              model: prof.id,
-              effort: res.config.effort,
-              input: c.input,
-              files,
-              scripts,
-              // Tests are always mocked: web_fetch and declared tools answer from mocks, never for real.
-              mode: "mocked",
-              tools: suite.tools,
-              mocks: { suite: suite.mocks, case: c.mocks },
-            });
-            if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
-            const checks = grade(r.text, c.expect);
-            if (c.expect.rubric && judge) {
-              const j = await call("chat", {
-                provider: judge.provider,
-                model: judge.id,
-                messages: [{ role: "user", content: judgePrompt(c.expect.rubric, c.input, r.text) }],
-                maxTokens: 8000,
+        jobs.push({
+          cell: row + "|" + ci,
+          go: async () => {
+            try {
+              const r = await call("runCase", {
+                root: w.root,
+                kind: w.kind,
+                provider: prof.provider,
+                model: prof.id,
+                effort: res.config.effort,
+                input: c.input,
+                files,
+                scripts,
+                // Tests are always mocked: web_fetch and declared tools answer from mocks, never for real.
+                mode: "mocked",
+                tools: suite.tools,
+                mocks: { suite: suite.mocks, case: c.mocks },
               });
-              if (j.stop === "max_tokens") throw Error("The judge's answer was cut off.");
-              checks.push(parseJudge(j.text));
+              if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
+              const checks = grade(r.text, c.expect);
+              if (c.expect.rubric && judge) {
+                const j = await call("chat", {
+                  provider: judge.provider,
+                  model: judge.id,
+                  messages: [{ role: "user", content: judgePrompt(c.expect.rubric, c.input, r.text) }],
+                  maxTokens: 8000,
+                });
+                if (j.stop === "max_tokens") throw Error("The judge's answer was cut off.");
+                checks.push(parseJudge(j.text));
+              }
+              res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools, r.warnings));
+            } catch (e) {
+              res.cases[k].runs.push({ ok: false, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: errorText(e) });
             }
-            res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools, r.warnings));
-          } catch (e) {
-            res.cases[k].runs.push({ ok: false, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: errorText(e) });
-          }
+          },
         });
     });
-    triggers.forEach((t, k) => {
-      for (let i = 0; i < suite.runs; i++)
-        jobs.push(async () => {
-          try {
-            const r = await call("chat", {
-              provider: prof.provider,
-              model: prof.id,
-              effort: res.config.effort,
-              maxTokens: 8000,
-              messages: [{ role: "user", content: triggerPrompt(fm, t.prompt, ci * 31 + k * 7 + i) }],
-            });
-            if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
-            res.triggers[k].picks.push(pickedSkill(r.text, fm.name));
-          } catch (e) {
-            res.triggers[k].errors!.push(errorText(e));
-          }
-        });
-    });
+    if (run.has("t"))
+      triggers.forEach((t, k) => {
+        for (let i = 0; i < suite.runs; i++)
+          jobs.push({
+            cell: "t|" + ci,
+            go: async () => {
+              try {
+                const r = await call("chat", {
+                  provider: prof.provider,
+                  model: prof.id,
+                  effort: res.config.effort,
+                  maxTokens: 8000,
+                  messages: [{ role: "user", content: triggerPrompt(fm, t.prompt, ci * 31 + k * 7 + i) }],
+                });
+                if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
+                res.triggers[k].picks.push(pickedSkill(r.text, fm.name));
+              } catch (e) {
+                res.triggers[k].errors!.push(errorText(e));
+              }
+            },
+          });
+      });
   });
-  testing = { done: 0, total: jobs.length, stop: false };
+  for (const j of jobs) pending.set(j.cell, (pending.get(j.cell) ?? 0) + 1);
+  // A rerun clears the old diagnosis of the rows it runs.
+  for (const k of run) if (k.startsWith("c:")) diagOf(w).delete(k.slice(2));
+  const onlySug = [...run].every((k) => k.startsWith("s:"));
+  const label =
+    run.size === all.length ? "All cases" : onlySug ? `${run.size} suggested case${run.size === 1 ? "" : "s"}` : `${run.size} of ${all.length} rows`;
+  testing = { done: 0, total: jobs.length, stop: false, label, partial: run.size < all.length, pending, started };
+  testResults.set(w.id, { at: Date.now(), results });
+  uiOf(w).menu = false;
   draw();
   const queue = [...jobs];
   await Promise.all(
     Array.from({ length: 3 }, async () => {
       while (queue.length && !testing?.stop) {
-        await queue.shift()!();
+        const j = queue.shift()!;
+        started.add(j.cell);
+        draw();
+        await j.go();
+        pending.set(j.cell, pending.get(j.cell)! - 1);
         if (testing) testing.done++;
         draw();
       }
@@ -3205,283 +3348,963 @@ async function runTests(w: Workspace) {
   const stopped = testing?.stop;
   testing = null;
   testResults.set(w.id, { at: Date.now(), results });
-  if (!stopped) setMetrics(w, results, suite.runs);
+  if (!stopped && run.size === all.length) setMetrics(w, keptResults(results, suite), suite.runs);
   persist();
   changed();
+  // Each kept case that failed somewhere gets a diagnosis: is the test wrong, or the skill?
+  if (!stopped)
+    for (const c of suite.cases)
+      if (run.has("c:" + c.name) && results.some((r) => r.cases.find((x) => x.name === c.name)?.runs.some((x) => !x.ok && !x.error)))
+        await diagnose(w, c.name);
+}
+async function diagnose(w: Workspace, name: string) {
+  const { suite } = suiteOf(w);
+  const c = suite?.cases.find((x) => x.name === name);
+  const t = testResults.get(w.id);
+  if (!suite || !c || !t) return;
+  const failures = t.results
+    .map((r) => ({ setup: setupName(r.config), runs: (r.cases.find((x) => x.name === name)?.runs ?? []).filter((x) => !x.ok && !x.error) }))
+    .filter((f) => f.runs.length);
+  if (!failures.length) return;
+  const st: DiagState = { busy: true };
+  diagOf(w).set(name, st);
+  draw();
+  try {
+    st.d = parseDiagnosis(await assistantJson(diagnosePrompt(c, failures, await mainText(w), w.kind)));
+  } catch (e) {
+    st.error = errorText(e);
+  } finally {
+    st.busy = false;
+    draw();
+  }
+}
+/** Applies a diagnosis's fix, then reruns just that case. */
+async function applyFix(w: Workspace, name: string) {
+  const d = diagOf(w).get(name)?.d;
+  if (!d || testing) return;
+  try {
+    let row = "c:" + name;
+    if (d.fixSkill) await setFileText(w, mainRel(w), insertAfter(await mainText(w), d.fixSkill.after, d.fixSkill.add), "applied a fix from a test diagnosis", "assistant");
+    if (d.fixCase) {
+      await writeSuite(w, replaceCase(suiteText(w), name, d.fixCase), "applied a fix from a test diagnosis", "assistant");
+      row = "c:" + d.fixCase.name;
+      const u = uiOf(w);
+      if (u.active === "c:" + name) u.active = row;
+    }
+    diagOf(w).delete(name);
+    await runTests(w, [row]);
+  } catch (e) {
+    testError = errorText(e);
+    draw();
+  }
+}
+function resultsText(w: Workspace) {
+  const t = testResults.get(w.id);
+  if (!t) return "";
+  return t.results
+    .map((r) => `${setupName(r.config)}: ` + r.cases.map((c) => `${c.name} ${pct(passRate(c.runs))}`).join(", "))
+    .join("\n");
+}
+async function suggestCases(w: Workspace) {
+  const a = adviceOf(w);
+  const { suite, problem } = suiteOf(w);
+  if (a.busy) return;
+  if (!suite) {
+    a.error = problem;
+    return draw();
+  }
+  a.busy = true;
+  a.error = "";
+  draw();
+  try {
+    const r = parseAdvice(await assistantJson(advisePrompt(suite, await mainText(w), resultsText(w), w.kind)), suite);
+    const have = new Set(a.add.map((x) => x.name));
+    a.add.push(...r.add.filter((x) => !have.has(x.name)));
+    a.retire = r.retire;
+    if (!r.add.length && !r.retire.length) a.error = "The advisor has nothing to add: the cases cover the skill well.";
+  } catch (e) {
+    a.error = errorText(e);
+  } finally {
+    a.busy = false;
+    draw();
+  }
+}
+async function keepSuggestion(w: Workspace, name: string) {
+  const a = adviceOf(w);
+  const x = a.add.find((y) => y.name === name);
+  if (!x) return;
+  await writeSuite(w, appendCase(suiteText(w), x), "kept a suggested test case");
+  a.add = a.add.filter((y) => y !== x);
+  const u = uiOf(w);
+  if (u.sel.delete("s:" + name)) u.sel.add("c:" + name);
+  if (u.active === "s:" + name) u.active = "c:" + name;
+  draw();
+}
+function discardSuggestion(w: Workspace, name: string) {
+  const a = adviceOf(w);
+  a.add = a.add.filter((y) => y.name !== name);
+  const u = uiOf(w);
+  u.sel.delete("s:" + name);
+  if (u.active === "s:" + name) u.active = "";
+  for (const r of testResults.get(w.id)?.results ?? []) r.cases = r.cases.filter((c) => c.name !== name);
+  draw();
+}
+async function retire(w: Workspace, r: Retire) {
+  const text = suiteText(w);
+  await writeSuite(w, r.kind === "case" ? removeCase(text, r.name) : removeTrigger(text, r.name), r.kind === "case" ? "removed a test case" : "removed a trigger test");
+  const a = adviceOf(w);
+  a.retire = a.retire.filter((x) => x !== r);
+  const u = uiOf(w);
+  if (r.kind === "case") {
+    u.sel.delete("c:" + r.name);
+    if (u.active === "c:" + r.name) u.active = "";
+  }
+  draw();
+}
+/** Hands a case to the assistant: fills in the question box without sending. */
+function askAboutCase(c: Pick<Case, "name" | "input" | "expect">, d?: Diagnosis) {
+  question = `Help me with this test case${d ? `. The test diagnosis says: ${d.summary}` : ""}\n\n\`\`\`yaml\n${caseYaml(c)}\n\`\`\`\n\n`;
+  if (!s.assistant) {
+    s.assistant = true;
+    changed();
+  } else draw();
+  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask the assistant"]')?.focus());
 }
 const pct = (n: number | null | undefined) => (n == null ? "—" : Math.round(n * 100) + "%");
-function TestsView({ w }: { w: Workspace }) {
-  const text = suiteText(w);
-  let suite: ReturnType<typeof parseSuite> | null = null,
-    problem = "";
-  try {
-    suite = parseSuite(text);
-  } catch (e) {
-    problem = errorText(e);
-  }
-  const t = testResults.get(w.id);
-  const configs: Config[] = suite?.configs.length ? suite.configs : [{ model: w.target ?? s.assistantModel }];
-  const update = (next: Config[], runs = suite?.runs ?? 3) => void writeSuite(w, setConfigs(text || TEMPLATE, next, runs), "changed test settings");
-  const skillDoc = w.docs.find((d) => relOf(w, d) === "SKILL.md");
-  const triggersOn = w.kind !== "prompt" && (!skillDoc || !!frontmatter(skillDoc.text).description);
-  const count = suite ? configs.length * (suite.cases.length + (triggersOn ? suite.triggers.length : 0)) * suite.runs : 0;
-  const summaries = t?.results.map((r) => ({ r, sm: summarize(r) })) ?? [];
-  const top = Math.max(0, ...summaries.map((x) => x.sm.pass));
-  const best = summaries
-    .filter((x) => x.sm.pass >= top && x.sm.cost != null)
-    .sort((a, b) => a.sm.cost! - b.sm.cost!)[0];
+const rateClass = (n: number) => (n >= 1 ? "all" : n <= 0 ? "none" : "some");
+const lines = (v: string) =>
+  v
+    .split(/\n|,/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+/** One result cell: the share of runs that passed, or its live state. */
+function Cell({ cell, runs, na, rate, errors }: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number }) {
+  if (na) return <span className="rate na" title="Mocked tools run on the Anthropic API only">n/a</span>;
+  if ((testing?.pending.get(cell) ?? 0) > 0)
+    return testing!.started.has(cell) ? (
+      <span className="rate running" title="Running">…</span>
+    ) : (
+      <span className="rate queued" title="Waiting to run">–</span>
+    );
+  if (rate == null)
+    return errors ? (
+      <span className="rate none" title={`${errors} run${errors === 1 ? "" : "s"} couldn't complete`}>!</span>
+    ) : (
+      <span className="rate empty" title={runs ? "" : "Not run yet"}>—</span>
+    );
+  return <span className={"rate " + rateClass(rate)}>{pct(rate)}</span>;
+}
+const CAUSE: Record<string, [string, string]> = { test: ["TEST", "The test is wrong"], skill: ["SKILL", "The skill is wrong"], both: ["BOTH", "Partly the test, partly the skill"] };
+function Verdict({ v }: { v: string }) {
   return (
-    <div className="view tests" data-screen>
-      <h2>Tests</h2>
-      <p className="lede">
-        Each case is a sample request and what a good answer looks like. Cases run several times on each model, so you can
-        see how consistent, fast and cheap the {w.kind === "prompt" ? "prompt" : "skill"} is. Tests live in {evalsRel(w)}.
-      </p>
-      {!text ? (
-        <div className="empty-tests">
-          <p>No tests yet.</p>
-          <div className="row">
-            <button className="primary" disabled={drafting} onClick={() => void draftTests(w)}>
-              {drafting ? "Drafting…" : "Draft tests with the assistant"}
-            </button>
-            <button onClick={() => void openSuite(w)}>Start from a template</button>
-          </div>
+    <span className={"verdict " + v} title={CAUSE[v][1]}>
+      {CAUSE[v][0]}
+    </span>
+  );
+}
+function SetupsPanel({ w, suite, text }: { w: Workspace; suite: Suite | null; text: string }) {
+  const u = uiOf(w);
+  const configs: Config[] = suite?.configs.length ? suite.configs : [{ model: w.target ?? s.assistantModel }];
+  const runs = suite?.runs ?? 3;
+  const update = (next: Config[], r = runs) => void writeSuite(w, setConfigs(text || TEMPLATE, next, r), "changed test settings");
+  const last = new Map((testResults.get(w.id)?.results ?? []).map((r) => [cfgKey(r.config), summarize(r).cost]));
+  const perPass = (c: Config) => {
+    const each = last.get(cfgKey(c));
+    if (each == null || !suite) return "—";
+    return money(each * runCount(w, suite, suite.cases.map((x) => "c:" + x.name), [c]));
+  };
+  const on = configs.filter((c) => !c.off);
+  const total = suite ? runCount(w, suite, rowKeys(w, suite, true), on) : 0;
+  return (
+    <>
+      <div className="backdrop" onClick={() => ((u.gear = false), draw())} />
+      <div className="setups-panel" role="dialog" aria-label="Setups">
+        <div className="row">
+          <h3>Setups</h3>
+          <button aria-label="Close" title="Close" onClick={() => ((u.gear = false), draw())}>
+            <X size={14} />
+          </button>
         </div>
-      ) : (
-        <>
-          {problem && <p className="bad">{problem}</p>}
-          <h3>Run on</h3>
-          <ul className="configs">
+        <p className="hint">Each case runs on every setup that's on. Untick one to skip it without losing it.</p>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">On</th>
+              <th scope="col">Model</th>
+              <th scope="col">Effort</th>
+              <th scope="col">Runs through</th>
+              <th scope="col">Per pass</th>
+              <th scope="col">
+                <span className="sr-only">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
             {configs.map((c, i) => {
               const prof = profileOf(c.model);
+              const via = routeOf(c.model);
               return (
-                <li key={i}>
-                  <select
-                    aria-label={"Model " + (i + 1)}
-                    value={c.model}
-                    onChange={(e) => update(configs.map((x, j) => (j === i ? { model: e.target.value } : x)))}
-                  >
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  {prof && prof.effort?.length > 0 && (
+                <tr key={i}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={"Use setup " + (i + 1)}
+                      checked={!c.off}
+                      onChange={(e) => update(configs.map((x, j) => (j === i ? { ...x, off: !e.target.checked || undefined } : x)))}
+                    />
+                  </td>
+                  <td>
                     <select
-                      aria-label={"Effort " + (i + 1)}
-                      value={c.effort ?? ""}
-                      onChange={(e) => update(configs.map((x, j) => (j === i ? { ...x, effort: e.target.value || undefined } : x)))}
+                      aria-label={"Model " + (i + 1)}
+                      value={c.model}
+                      onChange={(e) => update(configs.map((x, j) => (j === i ? { model: e.target.value, off: x.off } : x)))}
                     >
-                      <option value="">default effort ({prof.defaultEffort})</option>
-                      {prof.effort.map((e) => (
-                        <option key={e} value={e}>
-                          {e} effort
+                      {profiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
                         </option>
                       ))}
                     </select>
-                  )}
-                  {prof && !ready_providers.includes(prof.provider) && <small className="warn">needs setup</small>}
-                  {configs.length > 1 && (
-                    <button aria-label="Remove" title="Remove" onClick={() => update(configs.filter((_, j) => j !== i))}>
-                      <X size={14} />
-                    </button>
+                  </td>
+                  <td>
+                    {prof && prof.effort?.length > 0 ? (
+                      <select
+                        aria-label={"Effort " + (i + 1)}
+                        value={c.effort ?? ""}
+                        onChange={(e) => update(configs.map((x, j) => (j === i ? { ...x, effort: e.target.value || undefined } : x)))}
+                      >
+                        <option value="">default ({prof.defaultEffort})</option>
+                        {prof.effort.map((e) => (
+                          <option key={e} value={e}>
+                            {e}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                  <td>
+                    {prof && !ready_providers.includes(prof.provider) ? (
+                      <small className="warn">needs setup</small>
+                    ) : (
+                      <>
+                        {via ? ROUTE_LABEL[via] ?? "Anthropic API" : "…"}
+                        {via && via !== "anthropic" && suite && (suite.tools.length > 0 || suite.mocks.length > 0 || suite.cases.some((x) => x.mocks.length)) && (
+                          <small className="warn">no mocked tools</small>
+                        )}
+                      </>
+                    )}
+                  </td>
+                  <td className="n">{perPass(c)}</td>
+                  <td>
+                    {configs.length > 1 && (
+                      <button aria-label={"Remove setup " + (i + 1)} title="Remove" onClick={() => update(configs.filter((_, j) => j !== i))}>
+                        <X size={14} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <div className="row">
+          <button onClick={() => update([...configs, { model: configs.at(-1)!.model }])}>
+            <Plus size={14} /> Add a setup
+          </button>
+          <span className="grow" />
+          <label className="field inline">
+            <span>Runs per case</span>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              aria-label="Runs per case"
+              value={runs}
+              onChange={(e) => update(configs, Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+            />
+          </label>
+        </div>
+        <div className="row foot">
+          <span className="grow">
+            <b>{total} runs</b> a full pass on {on.length} setup{on.length === 1 ? "" : "s"}
+            <small className="muted">Judging rubrics uses the assistant's model; that isn't counted.</small>
+          </span>
+          <button className="primary" onClick={() => ((u.gear = false), draw())}>
+            Done
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+function CaseForm({ w, c, suggested }: { w: Workspace; c: Case; suggested: boolean }) {
+  const save = (next: Case) => {
+    if (suggested) {
+      const a = adviceOf(w);
+      const x = a.add.find((y) => y.name === c.name);
+      if (x) Object.assign(x, { name: next.name, input: next.input, expect: next.expect });
+      const u = uiOf(w);
+      if (u.active === "s:" + c.name) u.active = "s:" + next.name;
+      return draw();
+    }
+    void writeSuite(w, replaceCase(suiteText(w), c.name, next), "edited a test case").then(() => {
+      const u = uiOf(w);
+      if (u.active === "c:" + c.name) u.active = "c:" + next.name;
+      draw();
+    });
+  };
+  const field = (label: string, value: string, change: (v: string) => Case, rows = 1) => {
+    const id = "case-" + label.replace(/\W+/g, "-").toLowerCase();
+    const props = {
+      id,
+      defaultValue: value,
+      key: c.name + "|" + value,
+      onBlur: (e: { target: { value: string } }) => e.target.value !== value && save(change(e.target.value)),
+    };
+    return (
+      <label className="field" htmlFor={id}>
+        <span>{label}</span>
+        {rows > 1 ? <textarea rows={rows} {...props} /> : <input {...props} />}
+      </label>
+    );
+  };
+  const e = c.expect;
+  return (
+    <div className="case-form">
+      {field("Name", c.name, (v) => ({ ...c, name: v.trim() || c.name }))}
+      {field("Sends", c.input, (v) => ({ ...c, input: v }), 4)}
+      {field("Must include (one per line)", (e.includes ?? []).join("\n"), (v) => ({ ...c, expect: { ...e, includes: lines(v) } }), 2)}
+      {field("Must avoid (one per line)", (e.excludes ?? []).join("\n"), (v) => ({ ...c, expect: { ...e, excludes: lines(v) } }), 2)}
+      {field("Judge passes it when", e.rubric ?? "", (v) => ({ ...c, expect: { ...e, rubric: v.trim() || undefined } }), 2)}
+      {e.equals !== undefined && field("Exact answer", e.equals, (v) => ({ ...c, expect: { ...e, equals: v } }), 2)}
+      <p className="hint">
+        {suggested ? "Changes stay with the suggestion until you keep it." : "Changes are saved to the tests file when you leave a field."}
+        {c.mocks.length > 0 && " Its mocks are edited in the tests file."}
+      </p>
+    </div>
+  );
+}
+function RunsList({ w, name, configs }: { w: Workspace; name: string; configs: Config[] }) {
+  const t = testResults.get(w.id);
+  const by = new Map((t?.results ?? []).map((r) => [cfgKey(r.config), r]));
+  return (
+    <div className="runs-list">
+      {configs.map((cfg) => {
+        const cr = by.get(cfgKey(cfg))?.cases.find((x) => x.name === name);
+        return (
+          <div className="runs-setup" key={cfgKey(cfg)}>
+            <h4>
+              {setupName(cfg)} <span className="muted">{cr?.na ? "can't run here" : pct(passRate(cr?.runs ?? []))}</span>
+            </h4>
+            {!cr?.runs.length ? (
+              <p className="muted">{cr?.na ? "Mocked tools run on the Anthropic API only." : "Not run yet."}</p>
+            ) : (
+              cr.runs.map((x, i) => {
+                const calls = toolCalls(x.tools);
+                return (
+                  <details key={i}>
+                    <summary>
+                      <span className={x.ok ? "good" : "bad"}>{x.ok ? "✓" : "✗"}</span> Run {i + 1}
+                      {x.error ? <span className="bad"> · {x.error}</span> : <span className="muted"> · {(x.ms / 1000).toFixed(1)}s</span>}
+                    </summary>
+                    {x.checks.map((k, j) => (
+                      <p key={j} className={k.ok ? "muted" : "bad"}>
+                        {k.ok ? "✓" : "✗"} {k.label}
+                      </p>
+                    ))}
+                    {x.warnings?.map((m, j) => (
+                      <p key={j} className="warn tool-warn">
+                        ⚠ {m}
+                      </p>
+                    ))}
+                    {calls.length > 0 && (
+                      <div className="tool-calls compact">
+                        <small className="muted">Tool calls:</small>
+                        <ul>
+                          {calls.map((k, j) => (
+                            <li key={j}>
+                              <code>{k.name}</code> <span className="muted">{shortInput(k.input)}</span> <ToolTags call={k} />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {x.text && <pre>{x.text.slice(0, 4000)}</pre>}
+                  </details>
+                );
+              })
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+function Inspector({ w, suite, configs, triggersOn }: { w: Workspace; suite: Suite; configs: Config[]; triggersOn: boolean }) {
+  const u = uiOf(w);
+  const key = u.active;
+  const close = () => ((u.active = ""), draw());
+  const head = (sub: string, title: string, tabs: string[]) => {
+    const tab = tabs.includes(u.tab) ? u.tab : tabs[0];
+    return {
+      tab,
+      el: (
+        <div className="inspector-head">
+          <div className="row">
+            <small className={key.startsWith("s:") ? "suggested-note" : "muted"}>{sub}</small>
+            <span className="grow" />
+            <button aria-label="Close" title="Close" onClick={close}>
+              <X size={14} />
+            </button>
+          </div>
+          <h3>{title}</h3>
+          <div className="tabs" role="tablist">
+            {tabs.map((x) => (
+              <button key={x} role="tab" aria-selected={x === tab} onClick={() => ((u.tab = x), draw())}>
+                {x}
+              </button>
+            ))}
+          </div>
+        </div>
+      ),
+    };
+  };
+  if (key === "t") {
+    const t = testResults.get(w.id);
+    const { el } = head("Trigger tests", "Does the description pick the skill?", ["Prompts"]);
+    const retiring = adviceOf(w).retire.filter((r) => r.kind === "trigger");
+    return (
+      <aside className="inspector" aria-label="Trigger tests">
+        {el}
+        <div className="body">
+          {!triggersOn && <p className="warn">Trigger tests need a description in SKILL.md's frontmatter to run.</p>}
+          <ul className="trigger-list">
+            {suite.triggers.map((tr) => {
+              const r = retiring.find((x) => x.name === tr.prompt);
+              return (
+                <li key={tr.prompt}>
+                  <div>
+                    <strong>{tr.should === "use" ? "Should use" : "Should skip"}:</strong> {tr.prompt}
+                  </div>
+                  <div className="row">
+                    {(t?.results ?? []).map((res) => {
+                      const x = res.triggers.find((y) => y.prompt === tr.prompt);
+                      const ok = x?.picks.filter((p) => p === (tr.should === "use")).length ?? 0;
+                      return (
+                        <small key={cfgKey(res.config)} className="muted">
+                          {setupName(res.config)}: {x?.picks.length ? `${ok}/${x.picks.length}` : "—"}
+                        </small>
+                      );
+                    })}
+                  </div>
+                  {r && (
+                    <div className="row">
+                      <small className="warn">Advisor: {r.why}</small>
+                      <button className="small" onClick={() => void retire(w, r)}>
+                        Remove
+                      </button>
+                    </div>
                   )}
                 </li>
               );
             })}
           </ul>
+          <p className="hint">Add or edit trigger tests in the tests file.</p>
+        </div>
+      </aside>
+    );
+  }
+  const sug = key.startsWith("s:");
+  const name = key.slice(2);
+  const c = sug ? suggestedCases(w).find((x) => x.name === name) : suite.cases.find((x) => x.name === name);
+  if (!c) return null;
+  if (sug) {
+    const x = adviceOf(w).add.find((y) => y.name === name)!;
+    const { tab, el } = head("Suggested by the test advisor", c.name, ["Why", "Case", "Runs"]);
+    const rates = (testResults.get(w.id)?.results ?? []).map((r) => passRate(r.cases.find((y) => y.name === name)?.runs ?? []));
+    const ran = rates.some((r) => r != null);
+    const gap = rates.some((r) => r != null && r < 1);
+    return (
+      <aside className="inspector" aria-label={"Suggested case " + c.name}>
+        {el}
+        <div className="body">
+          {tab === "Why" && (
+            <>
+              <h4>Why it was suggested</h4>
+              <p>{x.why || "It covers something the other cases don't."}</p>
+              <h4>What the last run showed</h4>
+              <p>
+                {!ran
+                  ? "It hasn't run yet. Tick it and press Run to see whether it catches anything."
+                  : gap
+                    ? "It fails on some setups, so it catches a real gap: worth keeping."
+                    : "It passes on every setup, so it may not add much."}
+              </p>
+            </>
+          )}
+          {tab === "Case" && <CaseForm w={w} c={c} suggested />}
+          {tab === "Runs" && <RunsList w={w} name={name} configs={configs} />}
           <div className="row">
-            <button onClick={() => update([...configs, { model: configs.at(-1)!.model }])}>
-              <Plus size={14} /> Add a model to compare
+            <button className="primary keep" onClick={() => void keepSuggestion(w, name)}>
+              Keep: add to my tests
             </button>
-            <label className="field inline">
-              <span>Runs per case</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                aria-label="Runs per case"
-                value={suite?.runs ?? 3}
-                onChange={(e) => update(configs, Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
-              />
-            </label>
+            <button onClick={() => discardSuggestion(w, name)}>Discard</button>
+            <button onClick={() => askAboutCase(c)}>Ask the assistant</button>
           </div>
-          <h3>Cases</h3>
-          <ul className="case-list">
-            {suite?.cases.map((c, i) => (
-              <li key={i}>
-                <strong>{c.name}</strong>
-                <span className="muted">{c.input.split("\n")[0].slice(0, 90)}</span>
-                <small className="muted">
-                  {[
-                    c.expect.equals !== undefined && "exact answer",
-                    c.expect.includes?.length && `${c.expect.includes.length} must include`,
-                    c.expect.excludes?.length && `${c.expect.excludes.length} must avoid`,
-                    c.expect.rubric && "rubric",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "no checks"}
-                </small>
-              </li>
-            ))}
-            {w.kind !== "prompt" && suite && suite.triggers.length > 0 && (
-              <li>
-                <strong>Trigger tests</strong>
-                {!triggersOn ? (
-                  <span className="warn">Need a description in SKILL.md's frontmatter to run.</span>
-                ) : (
-                <span className="muted">
-                  {suite.triggers.filter((x) => x.should === "use").length} should use the skill,{" "}
-                  {suite.triggers.filter((x) => x.should === "skip").length} should skip it
-                </span>
-                )}
-              </li>
-            )}
-          </ul>
-          <div className="row">
-            <button onClick={() => void openSuite(w)}>Edit tests</button>
-            <button
-              onClick={() =>
-                void writeSuite(
-                  w,
-                  appendCase(text, { name: "New case", input: "A realistic request", expect: { rubric: "What a good answer does" } }),
-                  "added a test case",
-                ).then(() => openSuite(w))
-              }
-            >
-              Add case
-            </button>
-            <button disabled={drafting} onClick={() => void draftTests(w)}>
-              {drafting ? "Drafting…" : "Redraft with the assistant"}
-            </button>
-          </div>
-          <div className="run-bar">
-            {testing ? (
-              <>
-                <progress value={testing.done} max={testing.total} />
-                <span>
-                  {testing.done} of {testing.total}
-                </span>
-                <button onClick={() => testing && ((testing.stop = true), draw())}>Stop</button>
-              </>
-            ) : (
-              <button className="primary" disabled={!count} onClick={() => void runTests(w)}>
-                Run {count} test{count === 1 ? "" : "s"}
-              </button>
-            )}
-          </div>
-        </>
-      )}
-      {testError && <p className="bad">{testError}</p>}
-      {t && (
-        <>
-          <h3>Results</h3>
-          <table className="results">
-            <thead>
-              <tr>
-                <th>Model</th>
-                <th>Pass rate</th>
-                <th>Triggers</th>
-                <th>Time</th>
-                <th>Tokens</th>
-                <th>Cost per run</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summaries.map(({ r, sm }, i) => (
-                <tr key={i} className={best?.r === r ? "best" : ""}>
-                  <td>
-                    {profileOf(r.config.model)?.name ?? r.config.model}
-                    {r.config.effort && <small className="muted"> · {r.config.effort}</small>}
-                    {best?.r === r && summaries.length > 1 && <small className="good"> · best value</small>}
-                  </td>
-                  <td className={"n " + (sm.pass >= 0.9 ? "good" : sm.pass >= 0.6 ? "warn" : "bad")}>{pct(sm.pass)}</td>
-                  <td className="n">{pct(sm.triggerPass)}</td>
-                  <td className="n">{sm.time.toFixed(1)}s</td>
-                  <td className="n">{fmtTokens(sm.tokens)}</td>
-                  <td className="n">{money(sm.cost)}</td>
-                </tr>
+        </div>
+      </aside>
+    );
+  }
+  const st = diagOf(w).get(name);
+  const failing = (testResults.get(w.id)?.results ?? []).some((r) => r.cases.find((y) => y.name === name)?.runs.some((y) => !y.ok && !y.error));
+  const tabs = st || failing ? ["Diagnosis", "Case", "Runs"] : ["Case", "Runs"];
+  const i = suite.cases.indexOf(c);
+  const { tab, el } = head(`Case ${i + 1} of ${suite.cases.length}`, c.name, tabs);
+  const d = st?.d;
+  return (
+    <aside className="inspector" aria-label={"Case " + c.name}>
+      {el}
+      <div className="body">
+        {tab === "Diagnosis" &&
+          (st?.busy ? (
+            <p className="muted">Reading the failing runs…</p>
+          ) : st?.error ? (
+            <>
+              <p className="bad">{st.error}</p>
+              <button onClick={() => void diagnose(w, name)}>Try again</button>
+            </>
+          ) : !d ? (
+            <>
+              <p className="muted">Not diagnosed yet.</p>
+              <button onClick={() => void diagnose(w, name)}>Diagnose</button>
+            </>
+          ) : (
+            <>
+              <div className="row">
+                <Verdict v={d.verdict} />
+                <strong>{CAUSE[d.verdict][1]}</strong>
+              </div>
+              <p>{d.summary}</p>
+              {d.groups.map((g, j) => (
+                <div key={j} className="diag-group">
+                  <div className="row">
+                    <Verdict v={g.cause} />
+                    <strong>{g.setups.join(", ")}</strong>
+                  </div>
+                  <p>{g.why}</p>
+                </div>
               ))}
-            </tbody>
-          </table>
-          {summaries.some((x) => x.sm.errors) && (
-            <p className="warn">
-              {summaries.reduce((a, x) => a + x.sm.errors, 0)} runs couldn't complete (see below) and aren't counted in these
-              numbers.
+              {d.fixCase && (
+                <>
+                  <h4>Suggested change to the case</h4>
+                  <pre className="diff">
+                    {diffLines(caseYaml(c), caseYaml(d.fixCase))
+                      .map((o, j) => (
+                        <span key={j} className={o.type}>
+                          {(o.type === "add" ? "+ " : o.type === "del" ? "- " : "  ") + o.text + "\n"}
+                        </span>
+                      ))}
+                  </pre>
+                </>
+              )}
+              {d.fixSkill && (
+                <>
+                  <h4>Suggested addition to {mainRel(w)}</h4>
+                  {d.fixSkill.after && <p className="hint">After the line “{d.fixSkill.after}”</p>}
+                  <pre className="diff">
+                    {d.fixSkill.add.split("\n").map((l, j) => (
+                      <span key={j} className="add">
+                        {"+ " + l + "\n"}
+                      </span>
+                    ))}
+                  </pre>
+                </>
+              )}
+              <div className="row">
+                {(d.fixCase || d.fixSkill) && (
+                  <button className="primary" disabled={!!testing} onClick={() => void applyFix(w, name)}>
+                    Apply &amp; rerun this case
+                  </button>
+                )}
+                <button onClick={() => askAboutCase(c, d)}>Ask the assistant</button>
+                <button onClick={() => ((st!.dismissed = true), (u.tab = "Case"), draw())}>Dismiss</button>
+              </div>
+            </>
+          ))}
+        {tab === "Case" && <CaseForm w={w} c={c} suggested={false} />}
+        {tab === "Runs" && <RunsList w={w} name={name} configs={configs} />}
+      </div>
+    </aside>
+  );
+}
+function TestsView({ w }: { w: Workspace }) {
+  const text = suiteText(w);
+  const { suite, problem } = suiteOf(w);
+  const u = uiOf(w);
+  const t = testResults.get(w.id);
+  const configs = activeConfigs(w, suite);
+  const allConfigs: Config[] = suite?.configs.length ? suite.configs : configs;
+  const skillDoc = w.docs.find((d) => relOf(w, d) === "SKILL.md");
+  const triggersOn = w.kind !== "prompt" && (!skillDoc || !!frontmatter(skillDoc.text).description);
+  const a = adviceOf(w);
+  const sug = suggestedCases(w);
+  const keys = suite ? rowKeys(w, suite, triggersOn) : [];
+  for (const k of [...u.sel]) if (!keys.includes(k)) u.sel.delete(k);
+  const sel = keys.filter((k) => u.sel.has(k));
+  const allRuns = suite ? runCount(w, suite, keys, configs) : 0;
+  const selRuns = suite ? runCount(w, suite, sel, configs) : 0;
+  const byCfg = (c: Config) => t?.results.find((r) => cfgKey(r.config) === cfgKey(c));
+  const kept = keptResults(t?.results ?? [], suite);
+  const summaries = configs.map((c) => {
+    const r = kept.find((x) => cfgKey(x.config) === cfgKey(c));
+    return r && r.cases.some((x) => x.runs.length) ? summarize(r) : null;
+  });
+  const top = Math.max(0, ...summaries.map((x) => x?.pass ?? 0));
+  const bestI = summaries
+    .map((x, i) => ({ x, i }))
+    .filter(({ x }) => x && x.pass >= top && x.cost != null)
+    .sort((p, q) => p.x!.cost! - q.x!.cost!)[0]?.i;
+  const errors = (t?.results ?? []).reduce((n, r) => n + summarize(r).errors, 0);
+  const diags = diagOf(w);
+  const counts = { test: 0, skill: 0 };
+  for (const c of suite?.cases ?? []) {
+    const d = diags.get(c.name);
+    if (d?.d && !d.dismissed) {
+      if (d.d.verdict !== "skill") counts.test++;
+      if (d.d.verdict !== "test") counts.skill++;
+    }
+  }
+  const toggle = (k: string) => (u.sel.has(k) ? u.sel.delete(k) : u.sel.add(k), draw());
+  const open = (k: string) => ((u.active = u.active === k ? "" : k), (u.tab = ""), draw());
+  const runAll = () => {
+    u.sel = new Set(keys);
+    u.menu = false;
+    void runTests(w);
+  };
+  const empty = !text || (suite && !suite.cases.length && !suite.triggers.length && !sug.length);
+  const caseRow = (c: Case, suggested: boolean) => {
+    const k = (suggested ? "s:" : "c:") + c.name;
+    const st = diags.get(c.name);
+    const ret = a.retire.find((r) => r.kind === "case" && r.name === c.name);
+    const running = configs.some((_, ci) => (testing?.pending.get(k + "|" + ci) ?? 0) > 0);
+    const rates = configs.map((cfg) => byCfg(cfg)?.cases.find((x) => x.name === c.name));
+    const errs = rates.reduce((n, r) => n + (r?.runs.filter((x) => x.error).length ?? 0), 0);
+    const ran = rates.some((r) => r?.runs.some((x) => !x.error));
+    const gap = rates.some((r) => !r?.na && passRate(r?.runs ?? []) != null && passRate(r!.runs)! < 1);
+    const n = configs.filter((cfg) => canRun(suite!, c, cfg)).length * suite!.runs;
+    const checks =
+      [
+        c.expect.equals !== undefined && "exact answer",
+        c.expect.includes?.length && `${c.expect.includes.length} must include`,
+        c.expect.excludes?.length && `${c.expect.excludes.length} must avoid`,
+        c.expect.rubric && "rubric",
+        c.mocks.length && "mocked tools",
+      ]
+        .filter(Boolean)
+        .join(" · ") || "no checks";
+    return (
+      <tr key={k} className={(suggested ? "suggested " : "") + (u.active === k ? "active" : "")}>
+        <th scope="row">
+          <div className="case-cell">
+            <input type="checkbox" aria-label={"Select " + c.name} checked={u.sel.has(k)} onChange={() => toggle(k)} />
+            <button className="case-name" onClick={() => open(k)}>
+              {suggested && <span className="tag suggested">Suggested</span>}
+              <strong>{c.name}</strong>{" "}
+              <small>
+                {suggested ? (a.add.find((x) => x.name === c.name)?.why || checks) : checks} · {n} run{n === 1 ? "" : "s"}
+              </small>
+            </button>
+          </div>
+        </th>
+        {configs.map((cfg, ci) => {
+          const r = rates[ci];
+          return (
+            <td key={ci} className="c">
+              <Cell
+                cell={k + "|" + ci}
+                runs={r?.runs.length ?? 0}
+                na={r?.na ?? !canRun(suite!, c, cfg)}
+                rate={passRate(r?.runs ?? [])}
+                errors={r?.runs.filter((x) => x.error).length ?? 0}
+              />
+            </td>
+          );
+        })}
+        <td className="diag">
+          {suggested ? (
+            <div className="stack">
+              <span className={running ? "muted" : !ran ? "muted" : gap ? "good" : "warn"}>
+                {running ? "Running…" : !ran ? "Not run yet" : gap ? "Catches a real gap" : "Passes everywhere: may not add much"}
+              </span>
+              <div className="row">
+                <button className="small keep" onClick={() => void keepSuggestion(w, c.name)}>
+                  Keep
+                </button>
+                <button className="small" onClick={() => discardSuggestion(w, c.name)}>
+                  Discard
+                </button>
+              </div>
+            </div>
+          ) : running ? (
+            <span className="muted">Running…</span>
+          ) : st?.busy ? (
+            <span className="muted">Diagnosing…</span>
+          ) : st?.d && !st.dismissed ? (
+            <button className="diag-link" onClick={() => ((u.active = k), (u.tab = "Diagnosis"), draw())}>
+              <Verdict v={st.d.verdict} /> <span>{st.d.summary}</span>
+            </button>
+          ) : st?.error ? (
+            <span className="bad">Couldn't diagnose</span>
+          ) : ret ? (
+            <div className="row">
+              <span className="warn" title={ret.why}>
+                Low value: {ret.why}
+              </span>
+              <button className="small" onClick={() => void retire(w, ret)}>
+                Remove
+              </button>
+            </div>
+          ) : errs ? (
+            <span className="warn">
+              {errs} run{errs === 1 ? "" : "s"} couldn't complete
+            </span>
+          ) : null}
+        </td>
+      </tr>
+    );
+  };
+  return (
+    <div className="view tests" data-screen>
+      <h2>Tests</h2>
+      {suite && !empty ? (
+        <p className="lede">
+          {suite.cases.length} case{suite.cases.length === 1 ? "" : "s"}
+          {triggersOn && suite.triggers.length ? ` and ${suite.triggers.length} trigger test${suite.triggers.length === 1 ? "" : "s"}` : ""} · {configs.length} setup
+          {configs.length === 1 ? "" : "s"} · {suite.runs} run{suite.runs === 1 ? "" : "s"} each ·{" "}
+          {runCount(w, suite, keys.filter((k) => !k.startsWith("s:")), configs)} runs in all. Tests live in {evalsRel(w)}.
+        </p>
+      ) : (
+        <p className="lede">
+          Each case is a sample request and what a good answer looks like. Cases run several times on each model, so you can see
+          how consistent, fast and cheap the {w.kind === "prompt" ? "prompt" : "skill"} is. Tests live in {evalsRel(w)}.
+        </p>
+      )}
+      {empty ? (
+        <div className="empty-tests">
+          <p>No tests yet.</p>
+          {problem && <p className="bad">{problem}</p>}
+          <div className="row">
+            <button className="primary" disabled={drafting} onClick={() => void draftTests(w)}>
+              {drafting ? "Drafting…" : "Draft tests with the assistant"}
+            </button>
+            <button onClick={() => void openSuite(w)}>Open tests file</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {problem && <p className="bad">{problem}</p>}
+          <div className="tests-main">
+            <div className="tests-table">
+              {testing ? (
+                <div className="live-panel" role="status">
+                  <span className="live">
+                    <i aria-hidden="true" /> Live · {testing.label} · {testing.done} of {testing.total} runs
+                  </span>
+                  <progress value={testing.done} max={testing.total} aria-label="Test progress" />
+                  {testing.partial && <small className="muted">Other rows show their last run</small>}
+                  <button onClick={() => testing && ((testing.stop = true), draw())}>Stop</button>
+                </div>
+              ) : (
+                <div className="run-bar">
+                  <span className="count">
+                    {sel.length} of {keys.length} selected
+                  </span>
+                  <div className="split">
+                    <button className="primary" disabled={!(sel.length ? selRuns : allRuns)} onClick={() => (sel.length ? void runTests(w, sel) : runAll())}>
+                      <Play size={13} /> {sel.length ? `Run selected · ${selRuns} runs` : `Run all · ${allRuns} runs`}
+                    </button>
+                    <button
+                      className="primary caret"
+                      aria-label="More run options"
+                      aria-haspopup="menu"
+                      aria-expanded={u.menu}
+                      onClick={() => ((u.menu = !u.menu), draw())}
+                    >
+                      <ChevronDown size={14} />
+                    </button>
+                    {u.menu && (
+                      <>
+                        <div className="backdrop" onClick={() => ((u.menu = false), draw())} />
+                        <div className="menu" role="menu">
+                          <button role="menuitem" disabled={!sel.length} onClick={() => void runTests(w, sel)}>
+                            <strong>Run selected</strong>
+                            <small>
+                              {sel.length} row{sel.length === 1 ? "" : "s"} · {selRuns} runs
+                            </small>
+                          </button>
+                          <button role="menuitem" onClick={runAll}>
+                            <strong>Run all</strong>
+                            <small>Ticks every row first · {allRuns} runs</small>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  {sel.length > 0 && <button onClick={() => (u.sel.clear(), draw())}>Clear</button>}
+                </div>
+              )}
+              {testError && <p className="bad">{testError}</p>}
+              <div className="matrix-wrap">
+                {u.gear && <SetupsPanel w={w} suite={suite} text={text} />}
+                <div className="scroll-x">
+                  <table className="matrix">
+                  <thead>
+                    <tr>
+                      <th scope="col" className="corner">
+                        <div className="row">
+                          <button className="gear" aria-label="Setups" aria-expanded={u.gear} onClick={() => ((u.gear = !u.gear), draw())}>
+                            <Settings size={14} /> {configs.length} setup{configs.length === 1 ? "" : "s"} · {suite?.runs ?? 3} runs
+                          </button>{" "}
+                          <span>Case</span>
+                        </div>
+                      </th>
+                      {configs.map((c, i) => (
+                        <th scope="col" key={i} className={"c" + (bestI === i && configs.length > 1 ? " best" : "")}>
+                          {profileOf(c.model)?.name ?? c.model}{" "}
+                          <small>{c.effort ?? (profileOf(c.model)?.effort?.length ? "default effort" : "")}</small>
+                        </th>
+                      ))}
+                      <th scope="col" className="diag">
+                        Diagnosis
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {suite?.cases.map((c) => caseRow(c, false))}
+                    {suite && suite.triggers.length > 0 && w.kind !== "prompt" && (
+                      <tr className={u.active === "t" ? "active" : ""}>
+                        <th scope="row">
+                          <div className="case-cell">
+                            <input
+                              type="checkbox"
+                              aria-label="Select trigger tests"
+                              disabled={!triggersOn}
+                              checked={u.sel.has("t")}
+                              onChange={() => toggle("t")}
+                            />
+                            <button className="case-name" onClick={() => open("t")}>
+                              <strong>Trigger tests</strong>{" "}
+                              <small>
+                                {suite.triggers.filter((x) => x.should === "use").length} use · {suite.triggers.filter((x) => x.should === "skip").length} skip ·{" "}
+                                {suite.triggers.length * suite.runs * configs.length} runs
+                              </small>
+                            </button>
+                          </div>
+                        </th>
+                        {configs.map((c, ci) => {
+                          const tr = byCfg(c)?.triggers ?? [];
+                          const picks = tr.flatMap((x) => x.picks.map((p) => p === (x.should === "use")));
+                          return (
+                            <td key={ci} className="c">
+                              <Cell
+                                cell={"t|" + ci}
+                                runs={picks.length}
+                                rate={picks.length ? picks.filter(Boolean).length / picks.length : null}
+                                errors={tr.reduce((n, x) => n + (x.errors?.length ?? 0), 0)}
+                              />
+                            </td>
+                          );
+                        })}
+                        <td className="diag">
+                          {!triggersOn ? (
+                            <span className="warn">Need a description in SKILL.md's frontmatter to run.</span>
+                          ) : a.retire.some((r) => r.kind === "trigger") ? (
+                            <button className="diag-link" onClick={() => open("t")}>
+                              <span className="warn">
+                                Advisor: {a.retire.filter((r) => r.kind === "trigger").length} to retire
+                              </span>
+                            </button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    )}
+                    {sug.map((c) => caseRow(c, true))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <th scope="row">
+                        <div className="lines">
+                          <b>Pass rate</b> <span>Avg cost per run</span> <span>Avg time</span> <i>kept cases only</i>
+                        </div>
+                      </th>
+                      {configs.map((c, i) => {
+                        const sm = summaries[i];
+                        return (
+                          <td key={i} className={"c" + (bestI === i && configs.length > 1 ? " best" : "")}>
+                            <div className="lines">
+                              <b className={sm ? (sm.pass >= 0.9 ? "good" : sm.pass >= 0.6 ? "warn" : "bad") : ""}>{pct(sm?.pass)}</b>{" "}
+                              <span>{sm ? money(sm.cost) : "—"}</span> <span>{sm ? sm.time.toFixed(1) + "s" : "—"}</span>{" "}
+                              <i className="good">{bestI === i && configs.length > 1 ? "best value" : " "}</i>
+                            </div>
+                          </td>
+                        );
+                      })}
+                      <td className="diag">
+                        <div className="lines">
+                          <span>
+                            {counts.test} test fix{counts.test === 1 ? "" : "es"}
+                          </span>{" "}
+                          <span>
+                            {counts.skill} skill fix{counts.skill === 1 ? "" : "es"}
+                          </span>{" "}
+                          <span>{sug.length} to review</span>
+                        </div>
+                      </td>
+                    </tr>
+                  </tfoot>
+                  </table>
+                </div>
+              </div>
+              <div className="row">
+                <button
+                  onClick={() => {
+                    const base = "New case";
+                    let name = base,
+                      n = 2;
+                    while (suite?.cases.some((c) => c.name === name)) name = `${base} ${n++}`;
+                    void writeSuite(w, appendCase(text, { name, input: "A realistic request", expect: { rubric: "What a good answer does" } }), "added a test case").then(() => {
+                      u.active = "c:" + name;
+                      u.tab = "Case";
+                      draw();
+                    });
+                  }}
+                >
+                  <Plus size={14} /> Add case
+                </button>
+                <button className="advise" disabled={a.busy} onClick={() => void suggestCases(w)}>
+                  <Sparkles size={14} /> {a.busy ? "Suggesting…" : "Suggest more cases"}
+                </button>
+                <button onClick={() => void openSuite(w)}>Open tests file</button>
+                {sug.length > 0 && <small className="muted">Suggested cases aren't saved to your tests until you keep them.</small>}
+              </div>
+              {a.error && <p className={a.add.length || a.retire.length ? "bad" : "muted"}>{a.error}</p>}
+              {errors > 0 && (
+                <p className="warn">
+                  {errors} runs couldn't complete and aren't counted in these numbers. Open a case's Runs to see why.
+                </p>
+              )}
+              <p className="hint">Judging rubrics and diagnosing failures use the assistant's model; that cost isn't counted in the cost per run.</p>
+            </div>
+            {suite && u.active && <Inspector w={w} suite={suite} configs={configs} triggersOn={triggersOn} />}
+          </div>
+          {allConfigs.length > configs.length && (
+            <p className="hint">
+              {allConfigs.length - configs.length} setup{allConfigs.length - configs.length === 1 ? " is" : "s are"} off. Turn{" "}
+              {allConfigs.length - configs.length === 1 ? "it" : "them"} on with the gear in the table's corner.
             </p>
           )}
-          <p className="hint">Judging rubrics uses the assistant's model; that cost isn't counted in the cost per run.</p>
-          {t.results.map((r, i) => (
-            <details key={i} open={t.results.length === 1}>
-              <summary>
-                {profileOf(r.config.model)?.name ?? r.config.model}
-                {r.config.effort ? " · " + r.config.effort : ""}
-              </summary>
-              <ul className="case-results">
-                {r.cases.map((c) => {
-                  const failed = c.runs.find((x) => !x.ok);
-                  const warned = c.runs.filter((x) => x.warnings?.length);
-                  const failedCalls = toolCalls(failed?.tools);
-                  return (
-                    <li key={c.name}>
-                      <span className="dots" aria-label={`${c.runs.filter((x) => x.ok).length} of ${c.runs.length} passed`}>
-                        {c.runs.map((x, j) => (
-                          <i key={j} className={x.ok ? "good" : x.error ? "err" : "bad"} title={x.error} />
-                        ))}
-                      </span>
-                      <strong>{c.name}</strong>
-                      {warned.length > 0 && (
-                        <p className="warn tool-warn">
-                          ⚠ {warned[0].warnings![0]}
-                          {warned.length > 1 ? ` (${warned.length} runs)` : ""}
-                        </p>
-                      )}
-                      {failed && (
-                        <div className="why">
-                          {failed.error ? (
-                            <p className="bad">{failed.error}</p>
-                          ) : (
-                            failed.checks
-                              .filter((k) => !k.ok)
-                              .map((k, j) => (
-                                <p key={j} className="bad">
-                                  ✗ {k.label}
-                                </p>
-                              ))
-                          )}
-                          {failedCalls.length ? (
-                            <div className="tool-calls compact">
-                              <small className="muted">Tool calls:</small>
-                              <ul>
-                                {failedCalls.map((x, j) => (
-                                  <li key={j}>
-                                    <code>{x.name}</code> <span className="muted">{shortInput(x.input)}</span> <ToolTags call={x} />
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ) : null}
-                          {failed.text && <pre>{failed.text.slice(0, 2000)}</pre>}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-                {r.triggers.map((tr) => (
-                  <li key={tr.prompt}>
-                    <span className="dots">
-                      {tr.picks.map((p, j) => (
-                        <i key={j} className={p === (tr.should === "use") ? "good" : "bad"} />
-                      ))}
-                    </span>
-                    <strong>{tr.should === "use" ? "Should use" : "Should skip"}:</strong> <span className="muted">{tr.prompt}</span>
-                    {tr.errors?.length ? <p className="bad">{tr.errors[0]}</p> : null}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ))}
         </>
       )}
     </div>
