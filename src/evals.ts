@@ -12,7 +12,7 @@ export type SuiteTool = "web_fetch" | DeclaredTool;
 export type ToolCall = { name: string; input: Record<string, unknown>; output: string; error?: boolean; mocked: boolean };
 export type Case = { name: string; input: string; expect: Expect; mocks: Mock[] };
 export type Trigger = { prompt: string; should: "use" | "skip" };
-export type Config = { model: string; effort?: string };
+export type Config = { model: string; effort?: string; off?: boolean };
 export type Suite = { configs: Config[]; runs: number; cases: Case[]; triggers: Trigger[]; tools: SuiteTool[]; mocks: Mock[] };
 export type Check = { ok: boolean; label: string };
 export type RunResult = {
@@ -29,7 +29,8 @@ export type RunResult = {
 export const BUILTIN_TOOLS = ["read_file", "run_script", "web_fetch"];
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-export type CaseResult = { name: string; runs: RunResult[] };
+/** `na`: the case can't run on this setup (mocked tools need the Anthropic API). */
+export type CaseResult = { name: string; runs: RunResult[]; na?: boolean };
 export type TriggerResult = { prompt: string; should: "use" | "skip"; picks: boolean[]; errors?: string[] };
 export type ConfigResult = { config: Config; cases: CaseResult[]; triggers: TriggerResult[] };
 export type Summary = { pass: number; runs: number; time: number; tokens: number; cost: number | null; triggerPass: number | null; errors: number };
@@ -205,7 +206,7 @@ export function parseSuite(text: string): Suite {
   const mocks = parseMocks(j.mocks, "");
   const configs: Config[] = (Array.isArray(j.configs) ? j.configs : [])
     .filter((c: any) => c && typeof c.model === "string")
-    .map((c: any) => ({ model: c.model, effort: typeof c.effort === "string" ? c.effort : undefined }));
+    .map((c: any) => ({ model: c.model, effort: typeof c.effort === "string" ? c.effort : undefined, ...(c.off === true ? { off: true } : {}) }));
   const triggers: Trigger[] = (Array.isArray(j.triggers) ? j.triggers : []).map(readTrigger).filter((t: Trigger | null): t is Trigger => !!t);
   const runs = Math.max(1, Math.min(20, Math.round(Number(j.runs) || 3)));
   return { configs, runs, cases, triggers, tools, mocks };
@@ -216,7 +217,7 @@ export function setConfigs(text: string, configs: Config[], runs: number) {
   doc.set("runs", runs);
   doc.set(
     "configs",
-    configs.map((c) => (c.effort ? { model: c.model, effort: c.effort } : { model: c.model })),
+    configs.map((c) => ({ model: c.model, ...(c.effort ? { effort: c.effort } : {}), ...(c.off ? { off: true } : {}) })),
   );
   return doc.toString();
 }
@@ -507,5 +508,167 @@ export function mergeDraft(current: string, draft: string) {
   );
   doc.set("triggers", d.triggers);
   return doc.toString();
+}
+
+// Tests page: editing one case, diagnosing failures and suggesting cases ----------------
+/** A case's expect block as written to YAML, without empty lists. */
+function expectOut(e: Expect) {
+  return Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined && v !== "" && !(Array.isArray(v) && !v.length)));
+}
+/** Whether a case's runs need tools, which only the Anthropic API can run. */
+export const needsTools = (suite: Pick<Suite, "tools" | "mocks">, c: Pick<Case, "mocks">) => suite.tools.length > 0 || suite.mocks.length > 0 || c.mocks.length > 0;
+const caseIndex = (items: any[], name: string) => items.findIndex((x, k) => readCase(x?.toJSON?.() ?? x, k).name === name);
+/** Replaces the case named `name`, keeping its mocks and the rest of the file. */
+export function replaceCase(text: string, name: string, c: Pick<Case, "name" | "input" | "expect">) {
+  const doc = parseDocument(text || "{}");
+  const list: any = doc.get("cases");
+  const items: any[] = list?.items ?? [];
+  const i = caseIndex(items, name);
+  if (i < 0) throw Error(`There's no case named “${name}” in the tests file any more.`);
+  const old: any = items[i];
+  old.set("name", c.name);
+  old.set("input", c.input);
+  old.set("expect", doc.createNode(expectOut(c.expect)));
+  return doc.toString();
+}
+/** Removes the case named `name`. */
+export function removeCase(text: string, name: string) {
+  const doc = parseDocument(text || "{}");
+  const list: any = doc.get("cases");
+  const i = caseIndex(list?.items ?? [], name);
+  if (i >= 0) list.delete(i);
+  return doc.toString();
+}
+/** Removes the trigger test with this prompt. */
+export function removeTrigger(text: string, prompt: string) {
+  const doc = parseDocument(text || "{}");
+  const list: any = doc.get("triggers");
+  const items: any[] = list?.items ?? [];
+  const i = items.findIndex((x) => (x?.toJSON?.() ?? x)?.prompt === prompt);
+  if (i >= 0) list.delete(i);
+  return doc.toString();
+}
+/** A case as YAML, for prompts and for showing a suggested change. */
+export function caseYaml(c: Pick<Case, "name" | "input" | "expect">) {
+  return stringify([{ name: c.name, input: c.input, expect: expectOut(c.expect) }]).trimEnd();
+}
+/** Share of completed runs that passed, or null when none completed. */
+export function passRate(runs: RunResult[]) {
+  const done = runs.filter((x) => !x.error);
+  return done.length ? done.filter((x) => x.ok).length / done.length : null;
+}
+/** Adds `add` on the line after the first line containing `after`, or at the end. */
+export function insertAfter(text: string, after: string, add: string) {
+  const nl = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const at = after.trim() ? lines.findIndex((l) => l.includes(after.trim())) : -1;
+  const block = add.trimEnd().split(/\r?\n/);
+  if (at < 0) {
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return [...lines, "", ...block, ""].join(nl);
+  }
+  lines.splice(at + 1, 0, ...block);
+  return lines.join(nl);
+}
+const json = (reply: string) => {
+  const m = /\{[\s\S]*\}/.exec(reply);
+  return JSON.parse(m ? m[0] : reply);
+};
+export type Cause = "test" | "skill";
+export type Diagnosis = {
+  verdict: Cause | "both";
+  summary: string;
+  groups: { setups: string[]; cause: Cause; why: string }[];
+  /** A rewritten case, when the test is wrong. */
+  fixCase?: Pick<Case, "name" | "input" | "expect">;
+  /** Text to add to the skill, after the line containing `after`, when the skill is wrong. */
+  fixSkill?: { after: string; add: string };
+};
+export type Failure = { setup: string; runs: { checks: Check[]; text: string }[] };
+export function diagnosePrompt(c: Case, failures: Failure[], skill: string, kind: "skill" | "prompt" | "folder" = "skill") {
+  const what = kind === "prompt" ? "prompt" : "skill";
+  const runs = failures
+    .map(
+      (f) =>
+        `Setup ${f.setup}:\n` +
+        f.runs
+          .map((r, i) => `  Run ${i + 1} failed: ${r.checks.filter((k) => !k.ok).map((k) => k.label).join("; ") || "no check passed"}\n  Answer: """${r.text.slice(0, 1500)}"""`)
+          .join("\n"),
+    )
+    .join("\n\n");
+  return `A test case for an AI ${what} failed. Decide, for each setup, whether the TEST is wrong (the answer was good, but a check is too strict, too literal or contradictory, or its mocks don't match what a good answer does) or the ${what.toUpperCase()} is wrong (the answer really is bad, and the instructions should change).
+
+The ${what}:
+"""
+${skill.slice(0, 12000)}
+"""
+
+The test case:
+${caseYaml(c)}
+
+Failing runs:
+${runs}
+
+Reply with only JSON:
+{"verdict": "test" | "skill" | "both",
+ "summary": one or two plain sentences a non-programmer understands,
+ "groups": [{"setups": [setup names exactly as given], "cause": "test" | "skill", "why": one sentence}],
+ "fixCase": the whole corrected case {"name", "input", "expect": {"includes": [], "excludes": [], "rubric": ""}} when the test is wrong, else null,
+ "fixSkill": {"after": an exact line from the ${what} to add after, or "" for the end, "add": the text to add} when the ${what} is wrong, else null}`;
+}
+const cause = (v: unknown): Cause => (v === "test" ? "test" : "skill");
+export function parseDiagnosis(reply: string): Diagnosis {
+  const j = json(reply);
+  const groups = (Array.isArray(j.groups) ? j.groups : [])
+    .filter((g: any) => g && Array.isArray(g.setups))
+    .map((g: any) => ({ setups: g.setups.map(String), cause: cause(g.cause), why: String(g.why ?? "") }));
+  const verdict = j.verdict === "test" || j.verdict === "both" ? j.verdict : "skill";
+  const out: Diagnosis = { verdict, summary: String(j.summary ?? ""), groups };
+  if (j.fixCase && typeof j.fixCase === "object" && typeof j.fixCase.input === "string") {
+    const { name, input, expect } = readCase(j.fixCase, 0);
+    out.fixCase = { name, input, expect };
+  }
+  if (j.fixSkill && typeof j.fixSkill === "object" && typeof j.fixSkill.add === "string" && j.fixSkill.add.trim())
+    out.fixSkill = { after: String(j.fixSkill.after ?? ""), add: j.fixSkill.add };
+  return out;
+}
+export type Suggested = Pick<Case, "name" | "input" | "expect"> & { why: string };
+export type Retire = { kind: "case" | "trigger"; name: string; why: string };
+export type Advice = { add: Suggested[]; retire: Retire[] };
+export function advisePrompt(suite: Suite, skill: string, results: string, kind: "skill" | "prompt" | "folder" = "skill") {
+  const what = kind === "prompt" ? "prompt" : "skill";
+  return `You review the test suite of an AI ${what}. Suggest up to 3 new test cases that would catch problems the current cases miss (a rule in the ${what} nothing checks, a tricky or edge input, a realistic mistake users make), and name cases or trigger tests that aren't pulling their weight (duplicates, or checks other cases already cover). Don't suggest a case that repeats one that exists. Name nothing to retire unless you're sure.
+
+The ${what}:
+"""
+${skill.slice(0, 12000)}
+"""
+
+The tests:
+${stringify({ cases: suite.cases.map((c) => ({ name: c.name, input: c.input, expect: expectOut(c.expect) })), triggers: suite.triggers }).trimEnd()}
+
+Last results:
+${results || "No runs yet."}
+
+Reply with only JSON:
+{"add": [{"name": short name, "input": a realistic request, "expect": {"includes": [only words a correct answer must contain], "excludes": [], "rubric": what a good answer does}, "why": one sentence on what it catches}],
+ "retire": [{"kind": "case" | "trigger", "name": the case's name or the trigger's prompt exactly, "why": one sentence}]}`;
+}
+export function parseAdvice(reply: string, suite: Suite): Advice {
+  const j = json(reply);
+  const names = new Set(suite.cases.map((c) => c.name));
+  const add: Suggested[] = (Array.isArray(j.add) ? j.add : [])
+    .filter((a: any) => a && typeof a.input === "string" && a.input.trim())
+    .map((a: any, i: number) => {
+      const { name, input, expect } = readCase(a, i);
+      return { name, input, expect, why: String(a.why ?? "") };
+    })
+    .filter((a: Suggested) => !names.has(a.name));
+  const prompts = new Set(suite.triggers.map((t) => t.prompt));
+  const retire: Retire[] = (Array.isArray(j.retire) ? j.retire : [])
+    .filter((r: any) => r && typeof r.name === "string")
+    .map((r: any) => ({ kind: r.kind === "trigger" ? "trigger" : "case", name: r.name, why: String(r.why ?? "") }))
+    .filter((r: Retire) => (r.kind === "case" ? names.has(r.name) : prompts.has(r.name)));
+  return { add, retire };
 }
 export { stringify };
