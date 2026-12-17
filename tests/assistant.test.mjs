@@ -44,6 +44,11 @@ test("questions on other pages carry what's on screen instead of the file text",
   assert.doesNotMatch(cut, /x{11}/);
   assert.match(systemPrompt(), /On screen/);
 });
+test("the assistant always knows the test format and how to write good cases", () => {
+  for (const p of [systemPrompt(), systemPrompt({ name: "Claude Haiku 5.5", guide: "Be explicit." })]) {
+    for (const s of ["cases.yaml", "rubric", "includes", "skip", "realistic", "word for word"]) assert.ok(p.includes(s), s);
+  }
+});
 test("the assistant width stays between 280px and 60% of the window", () => {
   assert.equal(clampAssistantWidth(undefined, 1280), 360);
   assert.equal(clampAssistantWidth(100, 1280), 280);
