@@ -259,7 +259,14 @@ export type Issue = {
   verified?: boolean;
   /** The text the verified rewrite replaces, when it isn't the quote. */
   fixQuote?: string;
+  /**
+   * A fix that wasn't checked, or didn't pass checking: the exact text it replaces (which may not be
+   * the quote), its replacement, and why it isn't checked, in plain words. Never offered by Accept all
+   * or Optimize, and never carried into a new review's fixes.
+   */
+  draft?: Draft;
 };
+export type Draft = { quote: string; rewrite: string; why: string };
 export type Verdict = {
   id: string;
   pass: boolean;
@@ -601,7 +608,18 @@ function carry(prev: { text: string; verdicts: Verdict[] }, text: string, fresh:
 
 // Scores ------------------------------------------------------------------------------------
 export type Score = { area: Area; score: number; passed: number; total: number; note: string; /** The score before rounding. */ exact?: number };
-export type Comment = { check?: string; key?: string; quote: string; severity: Severity; comment: string; rewrite?: string };
+export type Comment = {
+  check?: string;
+  key?: string;
+  quote: string;
+  severity: Severity;
+  comment: string;
+  rewrite?: string;
+  /** Set when the rewrite wasn't checked: why, in plain words. A rewrite without it was checked. */
+  unchecked?: string;
+};
+/** Whether a comment's fix was checked: the only fixes Accept all and Optimize apply. */
+export const checkedFix = (c: Pick<Comment, "rewrite" | "unchecked">) => c.rewrite !== undefined && !c.unchecked;
 export type Review = {
   summary: string;
   scores: Score[];
@@ -638,14 +656,19 @@ export function assemble(verdicts: Verdict[], skillFile: boolean, ahead?: Verdic
   const by = (id: string) => verdicts.find((v) => v.id === id);
   const failed = checks.filter((c) => by(c.id)?.pass === false).sort((a, b) => RANK[a.severity] - RANK[b.severity]);
   const comments: Comment[] = failed.flatMap((c) =>
-    (by(c.id)!.issues?.length ? by(c.id)!.issues! : [{ comment: "" } as Issue]).map((i, k) => ({
-      check: c.id,
-      key: keyOf(c.id, k),
-      quote: (i.verified && i.fixQuote) || i.quote || "",
-      severity: c.severity,
-      comment: i.comment || c.text,
-      rewrite: i.verified ? i.rewrite : undefined,
-    })),
+    (by(c.id)!.issues?.length ? by(c.id)!.issues! : [{ comment: "" } as Issue]).map((i, k) => {
+      // A checked fix wins; otherwise a fix the checking dropped (or one written on request), labelled.
+      const d = !i.verified ? i.draft : undefined;
+      return {
+        check: c.id,
+        key: keyOf(c.id, k),
+        quote: (i.verified && i.fixQuote) || d?.quote || i.quote || "",
+        severity: c.severity,
+        comment: i.comment || c.text,
+        rewrite: i.verified ? i.rewrite : d?.rewrite,
+        ...(d ? { unchecked: d.why } : {}),
+      };
+    }),
   );
   const scores = scoresOf(verdicts, checks);
   const passed = checks.length - failed.length;
@@ -720,6 +743,51 @@ export function unfinished(old: string, edited: string): boolean {
     return next === undefined || !next.trim() || /^\s*([-*+]\s|\d+[.)]\s|#)/.test(next);
   });
 }
+/** A check's text for a reason line, cut to 80 characters. */
+function named(id: string) {
+  const t = CHECKS.find((c) => c.id === id)?.text ?? id;
+  return t.length > 80 ? t.slice(0, 79).trimEnd() + "…" : t;
+}
+/** Why a fix isn't checked, as the user reads it. */
+export const WHY = {
+  unfinished: "It may leave a sentence unfinished.",
+  code: (id: string) => `It makes another check fail: “${named(id)}”.`,
+  unconfirmed: "Checking didn't confirm it fixes this problem.",
+  breaks: (id: string) => `It may make another check fail: “${named(id)}”.`,
+  still: "With all the fixes in, this problem was still found.",
+  ahead: (id: string) => `With all the fixes in, it may make another check fail: “${named(id)}”.`,
+  unplaced: "With all the fixes in, another check failed.",
+  overlap: "It overlaps another fix, so the two weren't checked together.",
+  none: "No set of fixes passed checking together.",
+  written: "Written on request; not checked by the reviewers.",
+};
+/**
+ * Asks for one fix for a comment, on request: one repair request, then the checks code can make for
+ * free (a sentence left unfinished, the code checks). Null when nothing usable comes back. The fix is
+ * never verified, so it's offered as not checked, with the reason. Throws when the request fails or
+ * the reply doesn't parse.
+ */
+export async function writeFix(o: {
+  skillFile: boolean;
+  target: string;
+  text: string;
+  ask: Ask;
+  verdicts: Verdict[];
+  comment: Pick<Comment, "check" | "comment" | "quote">;
+}): Promise<Draft | null> {
+  const checks = checksFor(o.skillFile);
+  const passing = o.verdicts.filter((v) => v.pass).map((v) => v.id);
+  const problem = { n: 1, id: o.comment.check ?? "", comment: o.comment.comment, quote: o.comment.quote || undefined };
+  const reply = await o.ask(repairPrompt(o.skillFile, o.target, passing, [problem]), o.text);
+  const f = parseRepair(reply, [1]).get(1);
+  if (!f || f.rewrite === f.quote || typeof findSource(o.text, f.quote) === "string") return null;
+  const edited = applyComment(o.text, f);
+  if (edited === null) return null;
+  if (unfinished(o.text, edited)) return { ...f, why: WHY.unfinished };
+  const now = new Set(codeVerdicts(checks, o.text).filter((v) => v.pass).map((v) => v.id));
+  const broken = codeVerdicts(checks, edited).find((v) => !v.pass && now.has(v.id));
+  return { ...f, why: broken ? WHY.code(broken.id) : WHY.written };
+}
 /** Fixes offered by a review, as edits, in the order they're listed. */
 export function offered(verdicts: Verdict[]): Edit[] {
   let n = 0;
@@ -764,7 +832,7 @@ export function afterFixes(prev: Previous, text: string): Verdict[] | null {
   return prev.verdicts.map((v) => {
     if (v.pass) return v;
     const left = (v.issues ?? []).filter((_, k) => !prev.accepted!.includes(keyOf(v.id, k)));
-    if (left.length) return { ...v, issues: left.map(({ verified, fixQuote, rewrite, ...i }) => ({ ...i, rewrite })) };
+    if (left.length) return { ...v, issues: left.map(({ verified, fixQuote, draft, rewrite, ...i }) => ({ ...i, rewrite })) };
     return prev.ahead?.find((a) => a.id === v.id) ?? { id: v.id, pass: true };
   });
 }
@@ -791,8 +859,9 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
       samples.push(...(await Promise.all(Array.from({ length: Math.min(STEP, MAX_SAMPLES - samples.length) }, () => sample(ask, prompt, text, checks)))));
     return settled(vote(samples, checks, text), text, o.skillFile);
   };
-  // Fixes carried from the last review were checked against the old text, so they're checked again.
-  const unverify = (v: Verdict): Verdict => (v.issues ? { ...v, issues: v.issues.map(({ verified, fixQuote, ...i }) => i) } : v);
+  // Fixes carried from the last review were checked against the old text, so they're checked again;
+  // unchecked ones (drafts) were made for the old text too, and are dropped.
+  const unverify = (v: Verdict): Verdict => (v.issues ? { ...v, issues: v.issues.map(({ verified, fixQuote, draft, ...i }) => i) } : v);
   const derived = prev && afterFixes(prev, o.text);
   let model: Verdict[];
   if (derived) model = derived.filter((v) => !isCode(v.id));
@@ -809,6 +878,13 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
   type Item = { key: string; id: string; issue: Issue };
   const itemsOf = (vs: Verdict[]): Item[] => vs.flatMap((v) => (v.issues ?? []).map((issue, k) => ({ key: keyOf(v.id, k), id: v.id, issue })));
   let n = 0;
+  // Fixes the checking drops are kept, with the first reason, and shown as not checked.
+  const drafts = new Map<string, Draft>();
+  const drop = (e: Edit, why: string) => {
+    if (!drafts.has(e.key)) drafts.set(e.key, { quote: e.quote, rewrite: e.rewrite, why });
+  };
+  /** Every edit that survived checking on its own, so one dropped later without a reason still gets one. */
+  const tried: Edit[] = [];
 
   // 1. A candidate fix for every issue: the judge's rewrite, or one asked for now.
   // 2. Each fix on its own: the verifiers vote, and code checks run on the edited text.
@@ -836,17 +912,22 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
     const replies = await Promise.all(Array.from({ length: VERIFIERS }, () => ask(prompt, o.text).catch(() => "")));
     const votes = parseVerify(replies, edits, passing);
     const count = (vs: Verdict[], id: string) => vs.find((v) => v.id === id)?.issues?.length ?? 0;
-    return edits.filter((e) => {
+    const kept = edits.filter((e) => {
       const edited = applyComment(o.text, e);
       if (edited === null) return (o.trace?.(`verify drops ${e.key}: doesn't apply`), false);
-      if (unfinished(o.text, edited)) return (o.trace?.(`verify drops ${e.key}: leaves a sentence unfinished`), false);
+      if (unfinished(o.text, edited)) return (drop(e, WHY.unfinished), o.trace?.(`verify drops ${e.key}: leaves a sentence unfinished`), false);
       const after = codeVerdicts(checks, edited);
-      if (after.some((v) => !v.pass && passing.includes(v.id))) return (o.trace?.(`verify drops ${e.key}: fails a code check`), false);
+      const broken = after.find((v) => !v.pass && passing.includes(v.id));
+      if (broken) return (drop(e, WHY.code(broken.id)), o.trace?.(`verify drops ${e.key}: fails a code check`), false);
       const r = votes.get(e.n)!;
       const fixes = isCode(e.id) ? count(after, e.id) < count(code, e.id) : r.fixes;
+      if (!fixes) drop(e, WHY.unconfirmed);
+      else if (r.breaks.length) drop(e, WHY.breaks(r.breaks[0]));
       if (!fixes || r.breaks.length) o.trace?.(`verify drops ${e.key}: ${!fixes ? "doesn't fix" : "breaks " + r.breaks.join(",")}`);
       return fixes && !r.breaks.length;
     });
+    tried.push(...kept);
+    return kept;
   };
 
   // 3. All the fixes together: review the file as it would be with every one accepted. A fix is
@@ -854,8 +935,11 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
   // failing, or when a check that passes now fails on its lines; then the rest are tried again.
   const lookahead = async (edits: Edit[], round: number | string) => {
     const { text: t, applied, region } = applyAll(o.text, edits);
+    // Every edit here applied alone (candidates made sure), so one left out overlaps another.
+    for (const e of edits) if (!applied.includes(e)) drop(e, WHY.overlap);
     const after = [...anchor({ text: o.text, verdicts: model }, t, await judgeAll(t), checks), ...codeVerdicts(checks, t)];
     const bad = new Set<number>();
+    const blame = (e: Edit, why: string) => (bad.add(e.n), drop(e, why));
     for (const v of after) {
       const c = checks.find((x) => x.id === v.id)!;
       if (v.pass) {
@@ -864,11 +948,13 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
         const was = model.find((m) => m.id === v.id);
         const at = v.minority && (!c.instances || isNew(o.text, v.minority)) ? placeIssue(t, v.minority) : null;
         if (at && was && credit(v) < credit(was))
-          applied.filter((e) => meets(region.get(e.n)!, at)).forEach((e) => (bad.add(e.n), o.trace?.(`lookahead ${round} drops ${e.key}: ${v.id} loses credit on its lines (${v.minority!.quote})`)));
+          applied
+            .filter((e) => meets(region.get(e.n)!, at))
+            .forEach((e) => (blame(e, WHY.ahead(v.id)), o.trace?.(`lookahead ${round} drops ${e.key}: ${v.id} loses credit on its lines (${v.minority!.quote})`)));
         continue;
       }
       const mine = applied.filter((e) => e.id === v.id);
-      if (mine.length && !c.instances && !c.code) mine.forEach((e) => (bad.add(e.n), o.trace?.(`lookahead ${round} drops ${e.key}: ${v.id} still fails`)));
+      if (mine.length && !c.instances && !c.code) mine.forEach((e) => (blame(e, WHY.still), o.trace?.(`lookahead ${round} drops ${e.key}: ${v.id} still fails`)));
       for (const i of v.issues ?? []) {
         // A problem that was already there, word for word, isn't any fix's doing.
         if (c.instances && !isNew(o.text, i)) continue;
@@ -876,8 +962,8 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
         if (c.code && !passing.includes(v.id)) continue;
         const at = placeIssue(t, i);
         const blamed = at ? applied.filter((e) => meets(region.get(e.n)!, at)) : [];
-        if (blamed.length) blamed.forEach((e) => (bad.add(e.n), o.trace?.(`lookahead ${round} drops ${e.key}: ${v.id} fails on its lines (${i.quote})`)));
-        else if (passing.includes(v.id)) applied.forEach((e) => bad.add(e.n)), o.trace?.(`lookahead ${round} drops all: ${v.id} newly fails, unplaced (${i.quote})`);
+        if (blamed.length) blamed.forEach((e) => (blame(e, WHY.ahead(v.id)), o.trace?.(`lookahead ${round} drops ${e.key}: ${v.id} fails on its lines (${i.quote})`)));
+        else if (passing.includes(v.id)) applied.forEach((e) => blame(e, WHY.unplaced)), o.trace?.(`lookahead ${round} drops all: ${v.id} newly fails, unplaced (${i.quote})`);
       }
     }
     return { applied, after, bad };
@@ -896,7 +982,10 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
     }
     ok = ok.filter((e) => !r.bad.has(e.n));
     // Out of rounds without a clean lookahead: nothing is offered that wasn't checked together.
-    if (round === LOOKAHEADS - 1) ok = [];
+    if (round === LOOKAHEADS - 1) {
+      ok.forEach((e) => drop(e, WHY.none));
+      ok = [];
+    }
   }
   // Nothing survived together: offer the most important fix that is clean on its own, trying two.
   if (!ok.length)
@@ -953,6 +1042,8 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
     }
   }
 
+  // Anything checked on its own but left out since (not picked, or dropped with the fixes it went with).
+  for (const e of tried) if (!ok.some((x) => x.key === e.key)) drop(e, WHY.none);
   const fix = (v: Verdict): Verdict =>
     v.pass
       ? v
@@ -960,7 +1051,10 @@ export async function review(o: ReviewOptions): Promise<{ review: Review; calls:
           ...v,
           issues: (v.issues ?? []).map((i, k) => {
             const e = ok.find((x) => x.key === keyOf(v.id, k));
-            if (!e) return { quote: i.quote, also: i.also, comment: i.comment };
+            if (!e) {
+              const draft = drafts.get(keyOf(v.id, k));
+              return { quote: i.quote, also: i.also, comment: i.comment, ...(draft ? { draft } : {}) };
+            }
             return { ...i, rewrite: e.rewrite, verified: true, ...(e.quote !== i.quote ? { fixQuote: e.quote } : {}) };
           }),
         };
