@@ -43,7 +43,7 @@ Make the Run page a usable place to try a skill or prompt:
   - `runScript` and `webFetch` in `desktop/tools.ts`
   - `runCase`
 - **Live log:** a new shared module `src/runlog.ts` holds the `RunEvent` type and the pure parsers for Claude Code `stream-json` lines and Codex `--json` lines. `spawnCli` reports stdout line by line. The agent loop sends an event for each turn and each tool call.
-- **Permissions:** new Claude Code and Codex flags in `desktop/cli.ts`, a new consent rule in `riskyTools`/`runOnce`, path normalisation in `checkRoot`/`register`, and denied tools surfaced as warnings.
+- **Permissions:** new Claude Code and Codex flags in `desktop/cli.ts`, a new consent rule in `riskyTools`/`runOnce`, path normalisation in `checkRoot`/`register` (only if the reproduction shows a root mismatch), and denied tools surfaced as warnings.
 - **Attachments:**
   - Picker, drop and paste on the Run page.
   - An `attachments` field on `CaseRequest`.
@@ -53,7 +53,7 @@ Make the Run page a usable place to try a skill or prompt:
 - **Docs:** `docs/design.md` § Running, and a new `docs/decisions/0056-run-page.md`.
 
 ## Non-goals
-- Any change to the Tests page. Its `runCase` call (`src/app.tsx:4565`) stays as it is, so every new `CaseRequest` field is optional and leaving it out gives today's behaviour. A Stop for test runs is not part of this work (the Tests page already has its own `testing.stop`).
+- Any change to the Tests page or the assistant chat. The Tests page's `runCase` call (`src/app.tsx:4565`) stays as it is. Every new `CaseRequest` and `CliRun` field is optional, and leaving it out gives today's behaviour, including today's exact Claude Code and Codex arguments. A Stop for test runs is not part of this work (the Tests page already has its own `testing.stop`).
 - Streaming the answer text token by token. The answer still appears when the run ends. The log shows progress, not partial answers.
 - Showing raw `stream-json` or Codex events.
 - Per-call tool approval in the middle of a run. Consent stays once per skill per session (decision 0030).
@@ -120,7 +120,7 @@ Make the Run page a usable place to try a skill or prompt:
   4. clears `st.runId`
 
   The UI changes at once and doesn't wait for main.
-- When `call("runCase")` settles, `runOnce` first checks that `st.runId` is still the id it started. If it isn't (the run was stopped, or a newer run started), it drops the result or error silently.
+- When `call("runCase")` settles, `runOnce` first checks that `st.runId` is still the id it started. If it isn't (the run was stopped, or a newer run started), it drops the result or error silently. In that case its `finally` must not touch `busy` either, or a stopped run's late settle would clear the next run's state.
 - Pressing **Esc** while the focus is inside the Run page and a run is busy works like Stop. When no run is busy, Esc keeps its existing meaning.
 - Switching to another page or workspace doesn't stop the run, as today. Events keep landing in that workspace's `RunState`, and the page shows the live state when the user comes back.
 
@@ -204,22 +204,28 @@ export type RunEvent = {
 **Step zero.** Reproduce the failure on both Claude Code and Codex with a skill whose instructions write a file and run a command, and record the exact error in `docs/decisions/0056-run-page.md`. The changes below go in whatever the cause turns out to be.
 
 1. **Unsaved edits.** `runOnce` already sends the editor text of open documents (`snapshotFiles`, `src/app.tsx:1369`). A renderer test now proves this.
-2. **Root check.** `register` and `checkRoot` in `desktop/main.ts` key `roots` by a normalised path:
+2. **Root check (only if step zero shows "Open this skill first.").** If the cause is a root mismatch, key `roots` in `desktop/main.ts` by a normalised path:
    - `path.resolve`
    - trailing separators removed
    - lower-cased on Windows and macOS
 
-   A workspace whose root differs from the registered one only in case or separators no longer gets "Open this skill first."
-3. **Claude Code tools** (`claudeCode`, when `run.files` is set):
-   - `--tools Read,Glob,Grep,Edit,Write` (plus `,Bash` when `run.scripts`)
-   - `--allowedTools Read,Glob,Grep` (plus `,Bash` when `run.scripts`)
-   - `--permission-mode acceptEdits`, so edits inside the working folder (the temporary copy) are accepted and edits outside it are denied
-   - `--max-turns 30`
+   Before changing it, audit every use of `roots`: `register` (`main.ts:99`), the "Open this file first." check (about line 118), `checkRoot`, the session-restore loop (`main.ts:321-323`) and the `kind` action (about line 506). The paths the renderer sends must keep working. If step zero doesn't show this error, leave `roots` alone.
+3. **Claude Code tools** (`claudeCode`). The new flags apply only when a new optional `CliRun.live` field is `true`. Only the Run page sets it, and only after consent; it maps to `runCase`'s `scripts && live`.
+   - **Without `live`:** today's arguments, byte for byte. The Tests page, the assistant chat and Run without consent all get `Read,Glob,Grep` with `dontAsk` and `--max-turns 12`.
+   - **With `live`:**
+     - `--tools Read,Glob,Grep,Edit,Write,Bash`
+     - `--allowedTools Read,Glob,Grep,Bash`
+     - `--permission-mode acceptEdits`, so edits inside the working folder (the temporary copy) are accepted and edits outside it are denied
+     - `--max-turns 30`
 
-   Verify `acceptEdits` behaviour in print mode by hand. If it doesn't deny edits outside the working folder, fall back to `dontAsk` with path-scoped `Edit(./**)` and `Write(./**)` rules.
-4. **Consent.** `riskyTools` returns `scripts: ["Bash"]` for the Claude Code route and `["shell commands"]` for the Codex route for every skill or folder, not only when `scripts/` exists. When consent is given, `runCase` passes `scripts: true`, which adds Bash for Claude Code and gives Codex `--sandbox workspace-write`. The dialog text for the CLI routes:
+     Verify `acceptEdits` behaviour in print mode by hand. If it doesn't deny edits outside the working folder, fall back to `dontAsk` with path-scoped `Edit(./**)` and `Write(./**)` rules.
+   - **Streaming:** `stream-json --verbose` is used only when `CliRun.onEvent` is passed. Without it, `--output-format json` and today's parsing stay.
+   - **Codex:** `--sandbox workspace-write` when `CliRun.live` is set, and today's rule (`files && scripts`) otherwise.
+
+   Edit, Write and Bash sit behind the same consent on both routes. Without consent, a write or command the model tries is denied, and the denial shows as a warning (point 5).
+4. **Consent.** `riskyTools` returns `scripts: ["Bash"]` for the Claude Code route and `["shell commands"]` for the Codex route for every skill or folder, not only when `scripts/` exists. When consent is given, `runCase` passes `scripts: true, live: true` to `viaCli` as `CliRun.live`. The dialog text for the CLI routes:
    - Title: "Let this run use live tools?"
-   - Detail: "<Claude Code|Codex> can run commands on this computer. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder. This isn't a security sandbox: only allow skills you trust."
+   - Detail: "<Claude Code|Codex> can edit files and run commands on this computer. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder. This isn't a security sandbox: only allow skills you trust."
    - Buttons: unchanged (Cancel / Run without live tools / Allow live tools).
    - The Anthropic API dialog text is unchanged.
 5. **Denials are surfaced.**
@@ -251,11 +257,12 @@ export type RunEvent = {
   - `codexEvents` on `item.started`/`item.completed` for `command_execution` (ok and failed), `file_change`, `agent_message`, `turn.completed`, `error`.
   - `toolLine` formatting and the 300-character cut.
 - **`tests/cli.test.mjs`:**
-  - `claudeCode` args: `stream-json`, `--verbose`, `acceptEdits`, `--tools` with and without `scripts`, `--max-turns 30`.
+  - `claudeCode` and `codex` with no `live` and no `onEvent` give exactly today's args (pinned list). This guards the Tests page and the assistant chat.
+  - With `onEvent`: `stream-json` and `--verbose`. With `live`: `Edit,Write,Bash`, `acceptEdits`, `--max-turns 30`.
   - A fake `Spawner` that calls `onLine` for each line ends up with the same `ChatResult` as before.
   - `permission_denials` become warnings, with the consent and no-consent wording.
   - `error_max_turns` gives the new message.
-  - `codex` with `scripts` → `workspace-write`, and `--image` for image attachments.
+  - `codex` with `live` → `workspace-write`, and `--image` for image attachments.
   - `spawnCli` with a real child (`node -e` that prints lines slowly):
     - `onLine` gets whole lines, including a split multi-byte character.
     - Aborting rejects with `AbortError` after `close`.
@@ -284,10 +291,12 @@ export type RunEvent = {
 
 ## Risks
 - **Security (highest):**
-  - Consent now offers Bash or `workspace-write` for every skill on CLI routes, and file edits are allowed without consent. Edits stay inside the temporary copy if `acceptEdits` behaves as documented, but Bash is not confined. This reverses part of decision 0030 ("only when something can actually run"), so the decision file must record why.
+  - Consent now offers edits and Bash, or `workspace-write`, for every skill on CLI routes, not only skills with `scripts/`. Edits stay inside the temporary copy if `acceptEdits` behaves as documented, but Bash is not confined. This reverses part of decision 0030 ("only when something can actually run"), so the decision file must record why.
+  - Without consent nothing changes, so a skill that needs to write or run commands still can't. The difference is that it now says so in a warning.
   - If `acceptEdits` in print mode doesn't deny edits outside the working folder, the fallback in Behaviour 5.3 is required before merging.
 - **CLI output formats:** `stream-json` event shapes and the Codex item types are not stable interfaces. The parsers ignore what they don't know, so the run still finishes even if the log is thin. The result-line fallback keeps today's error text.
 - **Process-tree kill on Windows:** `taskkill /T` relies on parent links. A process that re-parents itself could survive. The test checks the shim case.
-- **Size of the change:** five features touch the run path that the Tests page also uses. Every new field is optional, and a runner test pins today's results for requests without them. The build goes in four separately committed phases, so a later phase can be dropped without undoing an earlier one.
+- **Size of the change:** five features touch the run path that the Tests page and the assistant chat also use. Every new field is optional. A runner test pins today's results for requests without them, and a cli test pins today's CLI args.
+- **Existing renderer cases:** the Run page cases (`tests/renderer.mjs` around lines 1834-1923) will meet the new CLI consent dialog and the changed hint text. Update them in the same phase. The build goes in four separately committed phases, so a later phase can be dropped without undoing an earlier one.
 - **Memory:** a 5 MB image becomes about 6.7 MB of base64, sent over IPC on each run. Ten of them is acceptable for a desktop app but not free, which is why the limits exist.
 - **Unverified cause of item 5:** if the reproduction shows something else (for example the nested-skill case), the fixes above still go in, but item 5 might stay open. Say so on the issue.

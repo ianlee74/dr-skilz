@@ -46,7 +46,7 @@ Every control on the Model / Effort / Tools / Mocks from row is 30 px tall and c
 
 ### Consent dialog (Claude Code / Codex routes, any skill or folder)
 - Title: **Let this run use live tools?**
-- Text: "Claude Code can run commands on this computer. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder. This isn't a security sandbox: only allow skills you trust." (The text says "Codex" on that route.)
+- Text: "Claude Code can edit files and run commands on this computer. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder. This isn't a security sandbox: only allow skills you trust." (The text says "Codex" on that route.)
 - Buttons: **Cancel** · **Run without live tools** · **Allow live tools** (primary, focused).
 - The Anthropic API dialog is unchanged.
 
@@ -67,6 +67,6 @@ Every control on the Model / Effort / Tools / Mocks from row is 30 px tall and c
 ## User docs (`docs/design.md` § Running)
 Replace the first sentence of the Running bullet with:
 
-> The **Run** page runs the open skill or prompt once, Live or Mocked, with the editor's current text (unsaved edits included). Attach text files or images with **Attach**, by dropping them on the input, or by pasting an image: up to 10 files, text up to 1 MB and PNG, JPEG, GIF or WebP images up to 5 MB. Images go to the model as images on the API routes, and into an `attachments/` folder in the run's temporary copy on Claude Code and Codex. While it runs, a live log shows each step with the elapsed time, tokens and estimated cost. **Stop** (or Esc) ends the run at once. On Claude Code and Codex the model can edit files in the temporary copy; after you allow live tools once per skill per session, it can also run commands. Commands aren't confined to that copy. Tools it wasn't allowed to use are listed as warnings.
+> The **Run** page runs the open skill or prompt once, Live or Mocked, with the editor's current text (unsaved edits included). Attach text files or images with **Attach**, by dropping them on the input, or by pasting an image: up to 10 files, text up to 1 MB and PNG, JPEG, GIF or WebP images up to 5 MB. Images go to the model as images on the API routes, and into an `attachments/` folder in the run's temporary copy on Claude Code and Codex. While it runs, a live log shows each step with the elapsed time, tokens and estimated cost. **Stop** (or Esc) ends the run at once. On Claude Code and Codex the model can read the skill's files. Once you allow live tools (asked once per skill per session), it can also edit files in the run's temporary copy, which are thrown away afterwards, and run commands, which aren't confined to that copy. Tools it wasn't allowed to use are listed as warnings.
 
 The rest of the bullet (`web_fetch` limits, MCP and `web_search` later) stays.

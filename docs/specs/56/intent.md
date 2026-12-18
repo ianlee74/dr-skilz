@@ -30,10 +30,11 @@ Feature. Most of this is new capability (attachments, live log, Stop) plus UI po
 
 ## Open questions and the defaults this spec chose
 1. **What does the item 5 screenshot show, and should consent grant broader Claude Code tools?** The screenshot couldn't be read. The first build step for item 5 reproduces the failure and records the exact error. Whatever the cause turns out to be, the spec makes these changes:
-   - File edits are allowed inside the temporary copy.
-   - After consent, `Bash` is allowed (Codex gets `workspace-write`) whether or not the skill has `scripts/`.
-   - Workspace roots are compared after normalising the path.
+   - After consent, Claude Code may edit files in the temporary copy and use `Bash`, and Codex gets `workspace-write`. This applies whether or not the skill has `scripts/`.
+   - Without consent, today's read-only tools stay.
    - Denied tools are reported instead of being dropped silently.
+   - Workspace roots are compared after normalising the path, but only if the reproduction shows "Open this skill first."
+   - The Tests page and the assistant chat keep today's exact CLI arguments.
 2. **Attachments: copy into the workspace or send inline? What limits?**
    - Text files go inline in the request on every route.
    - Images go as image content on the API routes. On Claude Code and Codex they're written to `attachments/` in the run's temporary copy.

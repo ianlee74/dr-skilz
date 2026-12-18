@@ -30,9 +30,13 @@ The work is in four phases. Commit at the end of each phase, so any later phase 
 4. **Claude Code and Codex parsing.**
    - Files: `desktop/cli.ts`, `tests/cli.test.mjs`.
    - Work:
-     - Switch `claudeCode` to `--output-format stream-json --verbose`, take the last `result` line, and pass `onEvent` and `signal` through `CliRun`.
-     - Send `codex` lines to `codexEvents`.
-   - Check: the fake-spawner tests give the same `ChatResult` as before, plus the expected events. Run one real `claude -p` by hand to confirm whether `--verbose` is needed.
+     - Add optional `onEvent` and `signal` to `CliRun`.
+     - When `onEvent` is passed, switch `claudeCode` to `--output-format stream-json --verbose` and take the last `result` line. Without it, keep `json` and today's parsing.
+     - Send `codex` lines to `codexEvents` when `onEvent` is passed.
+   - Check:
+     - A pinned-args test shows that without the new fields the args are exactly today's.
+     - The fake-spawner tests give the same `ChatResult` as before, plus the expected events.
+     - Run one real `claude -p` by hand to confirm whether `--verbose` is needed.
 5. **Abortable API calls and agent events.**
    - Files: `desktop/providers.ts`, `desktop/tools.ts`, `tests/providers.test.mjs`.
    - Work:
@@ -64,7 +68,9 @@ The work is in four phases. Commit at the end of each phase, so any later phase 
      - Add the 1 s ticker, which runs only while some run is busy.
      - Replace the spinner with the stats line and the `.run-log` list.
      - The Run button turns into Stop (`danger`) while busy, and Esc does the same.
-     - Show the "Stopped after …" state, ignore stale results, and keep the collapsed log after the run.
+     - Show the "Stopped after …" state.
+     - Ignore stale results: when the id is stale, `finally` must not touch `busy` either.
+     - Keep the collapsed log after the run.
    - Check:
      - Renderer cases for the live log, Stop (`cancelRun` gets the id; a late result is ignored) and the stats text.
      - Run `npm run test:renderer`.
@@ -78,15 +84,19 @@ The work is in four phases. Commit at the end of each phase, so any later phase 
      - Also try a root whose case differs from how it was opened.
      - Record the exact errors.
    - Check: the cause is written down. If it's the nested-skill case (a non-goal), comment on the issue before going further.
-10. **Root normalisation.**
+10. **Root normalisation (only if step 9 showed "Open this skill first.").**
     - Files: `desktop/main.ts`.
-    - Work: add a `normRoot()` helper used by `register`, `checkRoot` and the session-restore loop (`main.ts:321-323`).
+    - Work:
+      - Audit every use of `roots` first: `register`, the "Open this file first." check, `checkRoot`, session restore (`main.ts:321-323`) and the `kind` action.
+      - Then add a `normRoot()` helper and use it at all of them.
+      - Skip this step if step 9 shows a different cause.
     - Check: build, then by hand reopen a skill through a differently-cased path and Run it.
 11. **CLI flags, consent and denials.**
     - Files: `desktop/cli.ts`, `src/app.tsx` (`riskyTools`, `runOnce` dialog text, CLI hint), `tests/cli.test.mjs`, `tests/renderer.mjs`.
     - Work:
-      - Claude Code: `--tools` with `Edit,Write`, `--permission-mode acceptEdits` and `--max-turns 30`.
-      - Codex: `workspace-write` when `scripts` is set.
+      - Add a new optional `CliRun.live`, set only from the Run page after consent.
+      - With it, Claude Code gets `--tools` with `Edit,Write,Bash`, `--permission-mode acceptEdits` and `--max-turns 30`, and Codex gets `workspace-write`. Without it, today's args stay.
+      - Update the existing Run page renderer cases (about lines 1834-1923) for the new dialog and hint text.
       - `permission_denials` and `error_max_turns` give the new warning and error text, plus `denied` events.
       - `riskyTools` offers Bash or shell commands for every skill on CLI routes, with the new dialog wording.
     - Check:
