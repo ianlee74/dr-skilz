@@ -23,10 +23,47 @@ export type CaseRequest = {
   mocks?: { suite: Mock[]; case: Mock[] };
   /** Consent for risky tools (web_fetch, scripts) in live runs. */
   live?: boolean;
+  /** The file a missing mock should be added to, for the error the model sees. */
+  suiteFile?: string;
+  /** Other skill folders the test names (relative to `root`), copied into the run as skills/<name>/ under `files`. */
+  skills?: string[];
+  /** The baseline: run the request with no skill at all (no system prompt, no skill files), to measure what the skill adds. */
+  baseline?: boolean;
 };
 export type RunDeps = { fetch: typeof fetch; timeoutMs?: number };
 export type CaseResult = ChatResult & { tools?: ToolCall[] | string[]; warnings?: string[] };
 const SKIP = new Set([".git", "node_modules", "__pycache__", ".venv", "evals"]);
+const MAX_SKILL_FILES = 200;
+const MAX_FILE = 1_000_000;
+/**
+ * The text files of other skills a test names, as skills/<name>/<path>. Each folder must hold a SKILL.md;
+ * dot files, evals/ and the usual tool folders are left out, and binary or large files are skipped.
+ */
+export function skillFiles(root: string, dirs: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const d of dirs) {
+    const abs = path.resolve(root, d);
+    if (!fs.existsSync(path.join(abs, "SKILL.md"))) throw Error(`The other skill ${d} isn't a skill folder: it has no SKILL.md.`);
+    const name = path.basename(abs);
+    let n = 0;
+    const walk = (dir: string, rel: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.name.startsWith(".") || SKIP.has(e.name) || n >= MAX_SKILL_FILES) continue;
+        const p = path.join(dir, e.name);
+        const r = rel ? rel + "/" + e.name : e.name;
+        if (e.isDirectory()) walk(p, r);
+        else if (e.isFile() && fs.statSync(p).size <= MAX_FILE) {
+          const buf = fs.readFileSync(p);
+          if (buf.includes(0)) continue;
+          out[`skills/${name}/${r}`] = buf.toString("utf8");
+          n++;
+        }
+      }
+    };
+    walk(abs, "");
+  }
+  return out;
+}
 /** A fresh copy of the skill folder with the current edits written over it. */
 export function workspaceCopy(root: string, files: Record<string, string>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-"));
@@ -56,12 +93,17 @@ export function skillSystem(files: Record<string, string>, tools: boolean | "cli
           ? " Use read_file to open one."
           : "";
   const extra = names.filter((n) => n !== "read_file" && n !== "run_script");
+  // Other skills a test copied in (skills/<name>/), which this skill may rely on.
+  const deps = others.filter((r) => /^skills\/[^/]+\/SKILL\.md$/.test(r)).map((r) => r.split("/")[1]);
+  const depHint = deps.length
+    ? `\nOther skills are installed beside this one: ${deps.join(", ")}. When this skill relies on one, read skills/<name>/SKILL.md and follow it.`
+    : "";
   return `You have decided to use this skill to handle the user's request. Follow it.
 
 <skill>
 ${files["SKILL.md"] ?? ""}
 </skill>
-${others.length ? `\nOther files in the skill folder: ${others.join(", ")}.${fileHint}` : ""}${extra.length ? `\nYou can also use these tools: ${extra.join(", ")}.` : ""}`;
+${others.length ? `\nOther files in the skill folder: ${others.join(", ")}.${fileHint}` : ""}${depHint}${extra.length ? `\nYou can also use these tools: ${extra.join(", ")}.` : ""}`;
 }
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const ROUTE_NAME: Partial<Record<ProviderId, string>> = { "claude-code": "Claude Code", codex: "Codex", openai: "OpenAI", ollama: "Ollama" };
@@ -71,6 +113,10 @@ export function noToolsError(via: ProviderId) {
   return `Mocked tools need an Anthropic API key. This run would go through ${ROUTE_NAME[via] ?? via}, ${own ? "which uses its own tools" : "which has no tool support in Dr Skilz"}.`;
 }
 export async function runCase(providers: Providers, r: CaseRequest, deps: RunDeps = { fetch: globalThis.fetch }): Promise<CaseResult> {
+  // Without the skill: a plain request with no system prompt and no skill files; declared tools and mocks still apply.
+  if (r.baseline) return runCase(providers, { ...r, baseline: false, skills: [], kind: "prompt", files: { "": "" }, scripts: false }, deps);
+  // Other skills go in first, so a test's fixture files (already in r.files) can replace their files.
+  if (r.skills?.length && r.kind !== "prompt") r = { ...r, skills: [], files: { ...skillFiles(r.root, r.skills), ...r.files } };
   const effort = r.effort as "low" | "medium" | "high" | "xhigh" | "max" | undefined;
   const mode = r.mode ?? "mocked";
   const suiteTools = r.tools ?? [];
@@ -103,7 +149,7 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
   const names = defs.map((d) => d.name);
   const system = r.kind === "prompt" ? (Object.values(r.files)[0] ?? "") : skillSystem(r.files, names);
   if (r.kind === "prompt" && !defs.length) return { ...(await providers.chat({ provider: r.provider, model: r.model, effort, system, messages })), tools: [] };
-  const suiteFile = r.kind === "prompt" ? path.basename(r.root) + ".evals.yaml" : "evals/cases.yaml";
+  const suiteFile = r.suiteFile ?? (r.kind === "prompt" ? path.basename(r.root) + ".evals.yaml" : "evals/cases.yaml");
   const warnings: string[] = [];
   const warned = new Set<string>();
   const dir = r.kind === "prompt" ? fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-")) : workspaceCopy(r.root, r.files);

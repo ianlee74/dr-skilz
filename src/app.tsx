@@ -86,10 +86,35 @@ import { estimate, sections, skillParts, perRun } from "./tokens";
 import { addEntry, changeOf, chart, entryOf, sameSetup, HISTORY_FILES, type HistoryEntry } from "./scores";
 import { questionsPrompt, parseQuestions, buildPrompt, parseBuilt, type Question } from "./interview";
 import {
+  isFolderSuite,
+  suiteRel,
+  parseFolder,
+  explainFolderFile,
+  convertYaml,
+  folderTemplate,
+  folderAppendCase,
+  folderReplaceCase,
+  folderRemoveCase,
+  folderRemoveTrigger,
+  folderSetConfigs,
+  folderSetBaseline,
+  folderMergeDraft,
+  drskilzOnly,
+  caseDirOf,
+  joinFront,
+  SIDE,
+  type SuiteFiles,
+  type Changes,
+  type CaseEdit,
+} from "./folder";
+import {
   parseSuite,
   setConfigs,
   appendCase,
   grade,
+  gradeGraders,
+  llmCriteria,
+  meanDelta,
   judgePrompt,
   parseJudge,
   runResult,
@@ -110,6 +135,7 @@ import {
   removeCase,
   removeTrigger,
   caseYaml,
+  caseContext,
   passRate,
   insertAfter,
   diagnosePrompt,
@@ -466,6 +492,7 @@ async function refreshTree(w = ws()) {
   try {
     trees.set(w.root, await call("tree", w.root));
     w.kind = await call("kind", w.root);
+    if (w.kind !== "prompt" && (folderCache.has(w.id) || isFolderSuite(skillRels(w)))) await loadFolderFiles(w);
   } catch (e) {
     fail(e);
   }
@@ -543,7 +570,7 @@ async function commit() {
     const c = counts(diffLines(d.created ? "" : d.base, d.text));
     return {
       label: relOf(w, d),
-      note: d.conflict ? "changed on disk — committing replaces it" : d.created ? "new file" : `+${c.add} −${c.del}`,
+      note: d.removed ? "removed" : d.conflict ? "changed on disk — committing replaces it" : d.created ? "new file" : `+${c.add} −${c.del}`,
       kind: d.conflict ? ("warn" as const) : undefined,
     };
   });
@@ -557,7 +584,21 @@ async function commit() {
     buttons: [{ label: "Cancel" }, { label: "Commit", kind: "primary" }],
   });
   if (choice !== 1) return;
-  for (const d of list) if (!(await save(d, !!d.conflict))) return;
+  for (const d of list) {
+    if (d.removed) {
+      try {
+        await call("remove", d.path);
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      w.docs = w.docs.filter((x) => x !== d);
+      continue;
+    }
+    if (!(await save(d, !!d.conflict))) return;
+  }
+  void refreshTree();
+  persist();
   storeHistory(w, blank());
   picked = [];
   draw();
@@ -578,7 +619,7 @@ async function discard(d = current()) {
     const disk = await call("read", d.path).catch(() => null);
     if (!disk) return closeDoc(w, d);
     Object.assign(d, { text: disk.text, base: disk.text, time: disk.time, conflict: false });
-  } else Object.assign(d, { text: d.base, conflict: false });
+  } else Object.assign(d, { text: d.base, conflict: false, removed: false });
   if (current() === d) version++;
   persist();
   changed();
@@ -597,7 +638,7 @@ async function discardAll() {
   for (const d of list) {
     track(w, d, d.text, d.created ? null : d.base, "discarded");
     if (d.created) w.docs = w.docs.filter((x) => x !== d);
-    else Object.assign(d, { text: d.base, conflict: false });
+    else Object.assign(d, { text: d.base, conflict: false, removed: false });
   }
   if (!w.docs.some((d) => d.id === w.active)) w.active = w.docs[0]?.id ?? "";
   version++;
@@ -1161,7 +1202,8 @@ function FileNode({ t, w, depth }: { t: Tree; w: Workspace; depth: number }) {
   );
 }
 function Files({ w }: { w: Workspace }) {
-  const entries = [...(trees.get(w.root) ?? [])];
+  const removed = new Set(w.docs.filter((d) => d.removed).map((d) => relOf(w, d)));
+  const entries = (trees.get(w.root) ?? []).filter((e) => !removed.has(e.rel));
   for (const d of w.docs)
     if (d.created) {
       const rel = relative(w.root, d.path);
@@ -1262,6 +1304,7 @@ async function snapshotFiles(w: Workspace): Promise<Record<string, string>> {
       : (trees.get(w.root) ?? []).filter((e) => !e.dir && e.size < 1_000_000).map((e) => e.rel).slice(0, 300);
   for (const rel of rels) {
     const d = open.get(rel);
+    if (d?.removed) continue;
     if (d) out[rel] = d.text;
     else
       await call("read", w.kind === "prompt" ? w.root : join(w.root, rel))
@@ -1284,10 +1327,25 @@ async function setFileText(w: Workspace, rel: string, text: string | null, label
   const path = pathOf(w, rel);
   let d = w.docs.find((x) => x.path === path);
   if (text === null) {
-    if (!d?.created) return;
-    track(w, d, d.text, null, label, author);
-    w.docs = w.docs.filter((x) => x !== d);
-    if (w.active === d.id) w.active = w.docs[0]?.id ?? "";
+    if (!d) {
+      // A file on disk: keep it as a doc marked removed, which a commit moves to the trash.
+      const disk = await call("read", path).catch(() => null);
+      if (!disk) return;
+      d = { ...fresh(), path, text: disk.text, base: disk.text, time: disk.time, raw: !markdownFile(path) };
+      w.docs.push(d);
+    }
+    if (d.removed) return;
+    const gone = d;
+    track(w, gone, gone.text, null, label, author);
+    if (gone.created) w.docs = w.docs.filter((x) => x !== gone);
+    else gone.removed = true;
+    if (w.active === gone.id) w.active = w.docs.find((x) => x !== gone && !x.removed)?.id ?? "";
+    return;
+  }
+  if (d?.removed) {
+    track(w, d, null, text, label, author);
+    d.removed = false;
+    d.text = text;
     return;
   }
   if (!d) {
@@ -2348,7 +2406,11 @@ function ReviewMargin({ w, d }: { w: Workspace; d: Doc }) {
   );
 }
 // Test notes beside the evals file -----------------------------------------------
-const isEvalsDoc = (w: Workspace, d: Doc) => relOf(w, d) === evalsRel(w);
+const isEvalsDoc = (w: Workspace, d: Doc) => {
+  const rel = relOf(w, d);
+  if (!folderMode(w)) return rel === evalsRel(w);
+  return suiteRel(rel) && (rel === SIDE || !!caseDirOf(rel, suiteFiles(w)));
+};
 function noteOptions(w: Workspace) {
   const skillDoc = w.kind === "prompt" ? undefined : w.docs.find((x) => relOf(w, x) === "SKILL.md");
   return { kind: w.kind, skill: skillDoc ? frontmatter(skillDoc.text) : undefined, model: w.target ?? s.assistantModel };
@@ -2361,7 +2423,8 @@ function notesFor(w: Workspace, d: Doc, fresh = false): Explained {
   const o = noteOptions(w);
   const key = JSON.stringify([d.text, o]);
   if (noteCache?.doc === d.id && (noteCache.key === key || !fresh)) return noteCache.ex;
-  noteCache = { doc: d.id, key, ex: explainSuite(d.text, o) };
+  const ex = folderMode(w) ? explainFolderFile(relOf(w, d), { ...suiteFiles(w), [relOf(w, d)]: d.text }, o) : explainSuite(d.text, o);
+  noteCache = { doc: d.id, key, ex };
   return noteCache.ex;
 }
 /** The notes margin shows for the evals file while notes are on and the review margin isn't showing. */
@@ -2444,7 +2507,7 @@ function layoutNotes(c: Controller, d: Doc) {
 function explainNote(w: Workspace, d: Doc, note: Note) {
   const lines = d.text.split(/\r?\n/).slice(note.line - 1, note.endLine).join("\n");
   const what = note.kind === "trigger" ? "this trigger test" : "this test case";
-  question = `Explain ${what} from ${relOf(w, d)} and how I could make it better:\n\n\`\`\`yaml\n${lines}\n\`\`\`\n\n`;
+  question = `Explain ${what} from ${relOf(w, d)} and how I could make it better:\n\n\`\`\`${relOf(w, d).endsWith(".md") ? "markdown" : "yaml"}\n${lines}\n\`\`\`\n\n`;
   notePop = "";
   if (!s.assistant) {
     s.assistant = true;
@@ -3032,11 +3095,84 @@ function CostView({ w }: { w: Workspace }) {
   );
 }
 // Tests --------------------------------------------------------------------
+/** Text of a skill's case folder test files (evals/**), as last read from disk. Open docs win over it. */
+const folderCache = new Map<string, SuiteFiles>();
+/** Paths in the skill folder now, counting new files and leaving out removed ones. */
+function skillRels(w: Workspace) {
+  const removed = new Set(w.docs.filter((d) => d.removed).map((d) => relOf(w, d)));
+  const rels = new Set((trees.get(w.root) ?? []).filter((e) => !e.dir && !removed.has(e.rel)).map((e) => e.rel));
+  for (const d of w.docs) if (!d.removed) rels.add(relOf(w, d));
+  return rels;
+}
+/**
+ * Whether a skill's tests are case folders (the claude plugin eval layout). Skills without an old
+ * evals/cases.yaml use them, so new tests start as folders; prompts keep their single .evals.yaml file.
+ */
+function folderMode(w: Workspace) {
+  if (w.kind === "prompt") return false;
+  const rels = skillRels(w);
+  // Until the folder's file list has loaded, only clear signs count, so an old cases.yaml skill never gets folders.
+  if (!trees.has(w.root)) return isFolderSuite(rels);
+  return isFolderSuite(rels) || !rels.has("evals/cases.yaml");
+}
+/** The case folder test files, with uncommitted edits. */
+function suiteFiles(w: Workspace): SuiteFiles {
+  const out: SuiteFiles = { ...(folderCache.get(w.id) ?? {}) };
+  for (const d of w.docs) {
+    const rel = relOf(w, d);
+    if (!suiteRel(rel)) continue;
+    if (d.removed) delete out[rel];
+    else out[rel] = d.text;
+  }
+  return out;
+}
+/** Reads the case folder test files on disk into the cache. */
+async function loadFolderFiles(w: Workspace) {
+  const files: SuiteFiles = {};
+  for (const e of trees.get(w.root) ?? [])
+    if (!e.dir && suiteRel(e.rel) && e.size < 1_000_000)
+      await call("read", join(w.root, e.rel))
+        .then((r: { text: string }) => (files[e.rel] = r.text))
+        .catch(() => {});
+  folderCache.set(w.id, files);
+}
 async function refreshSuite(w: Workspace) {
+  if (w.kind !== "prompt") await loadFolderFiles(w);
   const p = pathOf(w, evalsRel(w));
-  const open = w.docs.find((d) => d.path === p);
+  const open = w.docs.find((d) => d.path === p && !d.removed);
   if (open) suiteCache.set(w.id, open.text);
   else suiteCache.set(w.id, (await call("read", p).catch(() => null))?.text ?? "");
+  draw();
+}
+/** Writes changes to case folder test files (null removes a file), as one labelled edit each. */
+async function writeChanges(w: Workspace, changes: Changes, label: string, author: "you" | "assistant" = "you") {
+  for (const [rel, text] of Object.entries(changes)) await setFileText(w, rel, text, label, author);
+  version++;
+  persist();
+  changed();
+}
+/** Edits the tests in whichever format the skill uses: the single YAML file, or case folders. */
+async function changeSuite(w: Workspace, label: string, yaml: (text: string) => string, folder: (files: SuiteFiles) => Changes, author: "you" | "assistant" = "you") {
+  if (folderMode(w)) await writeChanges(w, folder(suiteFiles(w)), label, author);
+  else await writeSuite(w, yaml(suiteText(w)), label, author);
+}
+const skillName = (w: Workspace) => frontmatter(w.docs.find((d) => relOf(w, d) === "SKILL.md")?.text ?? "").name || nameOf(w.root);
+/** Converts the old evals/cases.yaml into case folders; nothing is written to disk until commit. */
+async function convertTests(w: Workspace) {
+  const choice = await confirm({
+    title: "Convert these tests to case folders?",
+    detail:
+      "Each case and trigger test becomes a folder in evals/ with a prompt.md and graders, the layout the claude plugin eval runner reads. Setups, runs, tools and mocks move to evals/drskilz.yaml, and evals/cases.yaml is removed. Nothing is written to disk until you commit, and you can undo this from History.",
+    focus: 1,
+    buttons: [{ label: "Cancel" }, { label: "Convert", kind: "primary" }],
+  });
+  if (choice !== 1) return;
+  try {
+    await writeChanges(w, convertYaml(suiteText(w), skillName(w), suiteFiles(w)), "converted tests to case folders");
+    testResults.delete(w.id);
+  } catch (e) {
+    testError = errorText(e);
+  }
   draw();
 }
 function suiteText(w: Workspace) {
@@ -3057,6 +3193,11 @@ async function writeSuite(w: Workspace, text: string, label: string, author: "yo
   changed();
 }
 async function openSuite(w: Workspace) {
+  if (folderMode(w)) {
+    if (!Object.keys(suiteFiles(w)).length) await writeChanges(w, folderTemplate(skillName(w)), "created tests");
+    else if (suiteFiles(w)[SIDE] == null) await writeChanges(w, folderSetConfigs(suiteFiles(w), [{ model: "claude-haiku-5-5", effort: "low" }], 3), "created test settings");
+    return openFile(pathOf(w, SIDE));
+  }
   if (!suiteText(w)) await writeSuite(w, TEMPLATE, "created tests");
   await openFile(pathOf(w, evalsRel(w)));
 }
@@ -3068,7 +3209,7 @@ async function draftTests(w: Workspace) {
   draw();
   try {
     const r = await askModel(w, d, DRAFT, []);
-    await writeSuite(w, mergeDraft(suiteText(w), r.text), "drafted tests", "assistant");
+    await changeSuite(w, "drafted tests", (t) => mergeDraft(t, r.text), (f) => folderMergeDraft(f, r.text, skillName(w)), "assistant");
   } catch (e) {
     testError = errorText(e);
   } finally {
@@ -3104,7 +3245,13 @@ async function writeResults(w: Workspace) {
         avgSeconds: Math.round(sm.time * 100) / 100,
         avgTokens: sm.tokens,
         avgCostUSD: sm.cost,
-        cases: r.cases.map((c) => ({ name: c.name, passed: c.runs.filter((x) => x.ok).length, runs: c.runs.length })),
+        ...(r.cases.some((c) => c.without?.length) ? { meanDelta: meanDelta(r) } : {}),
+        cases: r.cases.map((c) => ({
+          name: c.name,
+          passed: c.runs.filter((x) => x.ok).length,
+          runs: c.runs.length,
+          ...(c.without?.length ? { passedWithout: c.without.filter((x) => x.ok).length, runsWithout: c.without.length } : {}),
+        })),
       };
     }),
   };
@@ -3164,19 +3311,41 @@ function suggestedCases(w: Workspace): Case[] {
 function rowKeys(w: Workspace, suite: Suite, triggersOn: boolean) {
   return [...suite.cases.map((c) => "c:" + c.name), ...(triggersOn && suite.triggers.length ? ["t"] : []), ...adviceOf(w).add.map((x) => "s:" + x.name)];
 }
-/** How many runs a set of rows takes on the setups that are on. */
+/** Whether each case also runs without the skill: case folder suites of skills, unless turned off. */
+const baselineOn = (w: Workspace, suite: Suite | null) => w.kind !== "prompt" && suite?.format === "folder" && suite.baseline !== false;
+/** Runs per setup for one case: its own runs (prompt.md) or the suite's. */
+const caseRuns = (suite: Suite, c: Pick<Case, "runs">) => c.runs ?? suite.runs;
+/** How many runs a set of rows takes on the setups that are on, counting runs without the skill. */
 function runCount(w: Workspace, suite: Suite, keys: string[], configs: Config[]) {
   const cases = [...suite.cases, ...suggestedCases(w)];
+  const arms = baselineOn(w, suite) ? 2 : 1;
   let n = 0;
   for (const k of keys)
     for (const cfg of configs) {
       if (k === "t") n += suite.triggers.length * suite.runs;
       else {
         const c = cases.find((x) => x.name === k.slice(2));
-        if (c && canRun(suite, c, cfg)) n += suite.runs;
+        if (c && canRun(suite, c, cfg)) n += caseRuns(suite, c) * arms;
       }
     }
   return n;
+}
+/** A case's files for a run: the skill's files with the suite's fixture files, then the case's, written over them. */
+async function caseFilesFor(w: Workspace, base: Record<string, string>, suite: Suite, c: Case, cache: Map<string, string>) {
+  const out = { ...base };
+  for (const map of [suite.files, c.files])
+    for (const [dest, src] of Object.entries(map ?? {})) {
+      if ("content" in src) out[dest] = src.content;
+      else {
+        if (!cache.has(src.from)) {
+          const r = await call("read", join(w.root, "evals/" + src.from)).catch(() => null);
+          if (!r) throw Error(`The fixture file evals/${src.from} for ${dest} doesn't exist.`);
+          cache.set(src.from, r.text);
+        }
+        out[dest] = cache.get(src.from)!;
+      }
+    }
+  return out;
 }
 /** Results for kept cases only: suggested cases don't count until they're kept. */
 function keptResults(results: ConfigResult[], suite: Suite | null) {
@@ -3186,13 +3355,12 @@ function keptResults(results: ConfigResult[], suite: Suite | null) {
 async function runTests(w: Workspace, keys?: string[]) {
   if (testing) return;
   testError = "";
-  let suite: Suite;
-  try {
-    suite = parseSuite(suiteText(w));
-  } catch (e) {
-    testError = errorText(e);
+  const got = suiteOf(w);
+  if (!got.suite) {
+    testError = got.problem;
     return draw();
   }
+  const suite = got.suite;
   const sug = suggestedCases(w);
   if (!suite.cases.length && !suite.triggers.length && !sug.length) {
     testError = "Add at least one test case first.";
@@ -3210,6 +3378,15 @@ async function runTests(w: Workspace, keys?: string[]) {
   }
   const files = await snapshotFiles(w);
   delete files[evalsRel(w)];
+  // Fixture sources come from the files as edited here, including ones not committed yet.
+  const fixtures = new Map<string, string>(
+    Object.entries(files)
+      .filter(([k]) => k.startsWith("evals/"))
+      .map(([k, v]) => [k.slice("evals/".length), v]),
+  );
+  for (const d of w.docs) if (!d.removed && relOf(w, d).startsWith("evals/")) fixtures.set(relOf(w, d).slice("evals/".length), d.text);
+  if (w.kind !== "prompt") for (const k of Object.keys(files)) if (k.startsWith("evals/")) delete files[k];
+  const arms = baselineOn(w, suite);
   let scripts = false;
   if (w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/"))) {
     if (scriptsOk.has(w.id)) scripts = true;
@@ -3245,7 +3422,13 @@ async function runTests(w: Workspace, keys?: string[]) {
       cases: cases.map((c) => {
         const na = needsTools(suite, c) && !!routesFor[ci] && routesFor[ci] !== "anthropic";
         const was = old?.cases.find((x) => x.name === c.name);
-        return { name: c.name, runs: run.has(rowOf(c)) || !was ? [] : was.runs, ...(na ? { na } : {}) };
+        const fresh = run.has(rowOf(c)) || !was;
+        return {
+          name: c.name,
+          runs: fresh ? [] : was.runs,
+          ...(arms ? { without: fresh ? [] : (was.without ?? []) } : {}),
+          ...(na ? { na } : {}),
+        };
       }),
       triggers: keepTriggers
         ? old!.triggers
@@ -3260,43 +3443,52 @@ async function runTests(w: Workspace, keys?: string[]) {
     cases.forEach((c, k) => {
       const row = rowOf(c);
       if (!run.has(row) || res.cases[k].na) return;
-      for (let i = 0; i < suite.runs; i++)
-        jobs.push({
-          cell: row + "|" + ci,
-          go: async () => {
-            try {
-              const r = await call("runCase", {
-                root: w.root,
-                kind: w.kind,
-                provider: prof.provider,
-                model: prof.id,
-                effort: res.config.effort,
-                input: c.input,
-                files,
-                scripts,
-                // Tests are always mocked: web_fetch and declared tools answer from mocks, never for real.
-                mode: "mocked",
-                tools: suite.tools,
-                mocks: { suite: suite.mocks, case: c.mocks },
-              });
-              if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
-              const checks = grade(r.text, c.expect);
-              if (c.expect.rubric && judge) {
-                const j = await call("chat", {
-                  provider: judge.provider,
-                  model: judge.id,
-                  messages: [{ role: "user", content: judgePrompt(c.expect.rubric, c.input, r.text) }],
-                  maxTokens: 8000,
+      for (const arm of arms ? (["with", "without"] as const) : (["with"] as const))
+        for (let i = 0; i < caseRuns(suite, c); i++)
+          jobs.push({
+            cell: row + "|" + ci,
+            go: async () => {
+              const into = arm === "with" ? res.cases[k].runs : res.cases[k].without!;
+              try {
+                const r = await call("runCase", {
+                  root: w.root,
+                  kind: w.kind,
+                  provider: prof.provider,
+                  model: prof.id,
+                  effort: res.config.effort,
+                  input: c.input,
+                  files: arm === "with" ? await caseFilesFor(w, files, suite, c, fixtures) : {},
+                  skills: arm === "with" ? [...(suite.skills ?? []), ...(c.skills ?? [])] : [],
+                  scripts,
+                  // Tests are always mocked: web_fetch and declared tools answer from mocks, never for real.
+                  mode: "mocked",
+                  tools: suite.tools,
+                  mocks: { suite: suite.mocks, case: c.mocks },
+                  baseline: arm === "without",
+                  ...(c.dir ? { suiteFile: `evals/${c.dir}/drskilz.yaml` } : {}),
                 });
-                if (j.stop === "max_tokens") throw Error("The judge's answer was cut off.");
-                checks.push(parseJudge(j.text));
+                if (r.stop === "max_tokens") throw Error("The answer was cut off at the output limit.");
+                const checks = grade(r.text, c.expect);
+                checks.push(...gradeGraders(r.text, c.graders ?? [], { tools: toolCalls(r.tools), skill: fm.name || skillName(w), arm }));
+                const rubrics = [...(c.expect.rubric ? [{ name: "", criteria: c.expect.rubric }] : []), ...llmCriteria(c.graders ?? [], arm)];
+                if (judge)
+                  for (const rb of rubrics) {
+                    const j = await call("chat", {
+                      provider: judge.provider,
+                      model: judge.id,
+                      messages: [{ role: "user", content: judgePrompt(rb.criteria, c.input, r.text) }],
+                      maxTokens: 8000,
+                    });
+                    if (j.stop === "max_tokens") throw Error("The judge's answer was cut off.");
+                    const v = parseJudge(j.text);
+                    checks.push(rb.name ? { ...v, label: v.label.replace(/^Rubric/, rb.name) } : v);
+                  }
+                into.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools, r.warnings));
+              } catch (e) {
+                into.push({ ok: false, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: errorText(e) });
               }
-              res.cases[k].runs.push(runResult(r.text, checks, r.ms, r.usage, prof, r.tools, r.warnings));
-            } catch (e) {
-              res.cases[k].runs.push({ ok: false, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, error: errorText(e) });
-            }
-          },
-        });
+            },
+          });
     });
     if (run.has("t"))
       triggers.forEach((t, k) => {
@@ -3386,7 +3578,8 @@ async function applyFix(w: Workspace, name: string) {
     let row = "c:" + name;
     if (d.fixSkill) await setFileText(w, mainRel(w), insertAfter(await mainText(w), d.fixSkill.after, d.fixSkill.add), "applied a fix from a test diagnosis", "assistant");
     if (d.fixCase) {
-      await writeSuite(w, replaceCase(suiteText(w), name, d.fixCase), "applied a fix from a test diagnosis", "assistant");
+      const fix = d.fixCase;
+      await changeSuite(w, "applied a fix from a test diagnosis", (t) => replaceCase(t, name, fix), (f) => folderReplaceCase(f, name, fix), "assistant");
       row = "c:" + d.fixCase.name;
       const u = uiOf(w);
       if (u.active === "c:" + name) u.active = row;
@@ -3433,7 +3626,7 @@ async function keepSuggestion(w: Workspace, name: string) {
   const a = adviceOf(w);
   const x = a.add.find((y) => y.name === name);
   if (!x) return;
-  await writeSuite(w, appendCase(suiteText(w), x), "kept a suggested test case");
+  await changeSuite(w, "kept a suggested test case", (t) => appendCase(t, x), (f) => folderAppendCase(f, x));
   a.add = a.add.filter((y) => y !== x);
   const u = uiOf(w);
   if (u.sel.delete("s:" + name)) u.sel.add("c:" + name);
@@ -3450,8 +3643,12 @@ function discardSuggestion(w: Workspace, name: string) {
   draw();
 }
 async function retire(w: Workspace, r: Retire) {
-  const text = suiteText(w);
-  await writeSuite(w, r.kind === "case" ? removeCase(text, r.name) : removeTrigger(text, r.name), r.kind === "case" ? "removed a test case" : "removed a trigger test");
+  await changeSuite(
+    w,
+    r.kind === "case" ? "removed a test case" : "removed a trigger test",
+    (t) => (r.kind === "case" ? removeCase(t, r.name) : removeTrigger(t, r.name)),
+    (f) => (r.kind === "case" ? folderRemoveCase(f, r.name) : folderRemoveTrigger(f, r.name)),
+  );
   const a = adviceOf(w);
   a.retire = a.retire.filter((x) => x !== r);
   const u = uiOf(w);
@@ -3463,7 +3660,8 @@ async function retire(w: Workspace, r: Retire) {
 }
 /** Hands a case to the assistant: fills in the question box without sending. */
 function askAboutCase(c: Pick<Case, "name" | "input" | "expect">, d?: Diagnosis) {
-  question = `Help me with this test case${d ? `. The test diagnosis says: ${d.summary}` : ""}\n\n\`\`\`yaml\n${caseYaml(c)}\n\`\`\`\n\n`;
+  const where = "dir" in c && c.dir ? `evals/${c.dir}/` : "";
+  question = `Help me with this test case${where ? ` (${where})` : ""}${d ? `. The test diagnosis says: ${d.summary}` : ""}\n\n\`\`\`yaml\n${caseYaml(c)}\n\`\`\`\n${caseContext(c as Case)}\n`;
   if (!s.assistant) {
     s.assistant = true;
     changed();
@@ -3478,7 +3676,29 @@ const lines = (v: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 /** One result cell: the share of runs that passed, or its live state. */
-function Cell({ cell, runs, na, rate, errors }: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number }) {
+/** A gain in pass rate as signed points: "+67", "−10", "±0". */
+const points = (d: number) => {
+  const n = Math.round(d * 100);
+  return n > 0 ? "+" + n : n < 0 ? "−" + -n : "±0";
+};
+function Cell(props: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number; base?: number | null }) {
+  const { rate, base } = props;
+  const main = <RateCell {...props} />;
+  if (base === undefined || props.na || rate == null || (testing?.pending.get(props.cell) ?? 0) > 0) return main;
+  const d = base == null ? null : rate - base;
+  return (
+    <span className="arms">
+      {main}
+      <small className="muted" title="Pass rate without the skill">
+        {pct(base)}
+      </small>
+      <small className={d == null ? "muted" : d > 0 ? "good" : d < 0 ? "bad" : "muted"} title="How much the skill adds">
+        {d == null ? "—" : points(d)}
+      </small>
+    </span>
+  );
+}
+function RateCell({ cell, runs, na, rate, errors }: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number }) {
   if (na) return <span className="rate na" title="Mocked tools run on the Anthropic API only">n/a</span>;
   if ((testing?.pending.get(cell) ?? 0) > 0)
     return testing!.started.has(cell) ? (
@@ -3506,7 +3726,8 @@ function SetupsPanel({ w, suite, text }: { w: Workspace; suite: Suite | null; te
   const u = uiOf(w);
   const configs: Config[] = suite?.configs.length ? suite.configs : [{ model: w.target ?? s.assistantModel }];
   const runs = suite?.runs ?? 3;
-  const update = (next: Config[], r = runs) => void writeSuite(w, setConfigs(text || TEMPLATE, next, r), "changed test settings");
+  const update = (next: Config[], r = runs) =>
+    void changeSuite(w, "changed test settings", (t) => setConfigs(t || text || TEMPLATE, next, r), (f) => folderSetConfigs(f, next, r));
   const last = new Map((testResults.get(w.id)?.results ?? []).map((r) => [cfgKey(r.config), summarize(r).cost]));
   const perPass = (c: Config) => {
     const each = last.get(cfgKey(c));
@@ -3649,7 +3870,8 @@ function CaseForm({ w, c, suggested }: { w: Workspace; c: Case; suggested: boole
       if (u.active === "s:" + c.name) u.active = "s:" + next.name;
       return draw();
     }
-    void writeSuite(w, replaceCase(suiteText(w), c.name, next), "edited a test case").then(() => {
+    const edit: CaseEdit = { name: next.name, input: next.input, expect: next.expect, ...(folderMode(w) ? { files: next.files ?? {}, skills: next.skills ?? [] } : {}) };
+    void changeSuite(w, "edited a test case", (t) => replaceCase(t, c.name, next), (f) => folderReplaceCase(f, c.name, edit)).then(() => {
       const u = uiOf(w);
       if (u.active === "c:" + c.name) u.active = "c:" + next.name;
       draw();
@@ -3681,8 +3903,98 @@ function CaseForm({ w, c, suggested }: { w: Workspace; c: Case; suggested: boole
       {e.equals !== undefined && field("Exact answer", e.equals, (v) => ({ ...c, expect: { ...e, equals: v } }), 2)}
       <p className="hint">
         {suggested ? "Changes stay with the suggestion until you keep it." : "Changes are saved to the tests file when you leave a field."}
-        {c.mocks.length > 0 && " Its mocks are edited in the tests file."}
+        {c.mocks.length > 0 && (c.dir ? ` Its mocks are edited in evals/${c.dir}/drskilz.yaml.` : " Its mocks are edited in the tests file.")}
       </p>
+      {!suggested && c.dir && <CaseExtras w={w} c={c} save={save} />}
+    </div>
+  );
+}
+/** A case folder's graders beyond the plain checks, its fixture files and the other skills it can use. */
+function CaseExtras({ w, c, save }: { w: Workspace; c: Case; save: (next: Case) => void }) {
+  const dir = `evals/${c.dir}/`;
+  const files = Object.entries(c.files ?? {});
+  const setFiles = (next: [string, string][]) =>
+    save({ ...c, files: Object.fromEntries(next.filter(([d, f]) => d.trim() && f.trim()).map(([d, f]) => [d.trim(), { from: f.trim() }])) });
+  const addGrader = async () => {
+    let rel = dir + "graders/new-grader.md";
+    for (let i = 2; skillRels(w).has(rel); i++) rel = dir + `graders/new-grader-${i}.md`;
+    await writeChanges(w, { [rel]: joinFront({ type: "regex", pattern: "text the answer must contain", flags: "i" }, "") }, "added a grader");
+    void openFile(join(w.root, rel));
+  };
+  return (
+    <div className="case-extras">
+      <div className="row">
+        <h4>Graders</h4>
+        <span className="grow" />
+        <button className="small" onClick={() => void openFile(join(w.root, dir + "prompt.md"))}>
+          Open case folder
+        </button>
+      </div>
+      {c.graders?.length ? (
+        <ul className="grader-list">
+          {c.graders.map((g) => (
+            <li key={g.file}>
+              <span className="tag">{g.type}</span>{" "}
+              <button className="link" onClick={() => void openFile(join(w.root, dir + "graders/" + g.file))}>
+                {g.file}
+              </button>{" "}
+              <small className="muted">
+                {String(g.options.pattern ?? g.options.tool ?? (g.body || "").slice(0, 60))}
+                {g.arm ? ` · ${g.arm}` : ""}
+                {["file_exists", "baseline"].includes(g.type) ? " · not run in Dr Skilz" : ""}
+              </small>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">Only the checks above. Add a grader for tool use, tool order or a custom regex.</p>
+      )}
+      <button className="small" onClick={() => void addGrader()}>
+        <Plus size={12} /> Add grader
+      </button>
+      <h4>
+        Fixture files <span className="tag drskilz">Dr Skilz only</span>
+      </h4>
+      <p className="hint">Written over the skill's own files for this case's runs. Sources are files below evals/, such as files/sample-answers.md.</p>
+      {files.map(([dest, src], i) => (
+        <div className="row fixture-row" key={dest + i}>
+          <input
+            aria-label={"Fixture destination " + (i + 1)}
+            defaultValue={dest}
+            placeholder="references/answers.md"
+            onBlur={(e) => e.target.value !== dest && setFiles(files.map(([d, f], j) => [j === i ? e.target.value : d, "from" in f ? f.from : ""]))}
+          />
+          <span aria-hidden="true">←</span>
+          <input
+            aria-label={"Fixture source " + (i + 1)}
+            defaultValue={"from" in src ? src.from : ""}
+            placeholder="files/sample-answers.md"
+            disabled={"content" in src}
+            title={"content" in src ? "Inline content: edit it in drskilz.yaml" : ""}
+            onBlur={(e) => setFiles(files.map(([d, f], j) => [d, j === i ? e.target.value : "from" in f ? f.from : ""]))}
+          />
+          <button aria-label={"Remove fixture " + (i + 1)} title="Remove" onClick={() => setFiles(files.filter((_, j) => j !== i).map(([d, f]) => [d, "from" in f ? f.from : ""]))}>
+            <X size={12} />
+          </button>
+        </div>
+      ))}
+      <button className="small" onClick={() => setFiles([...files.map(([d, f]) => [d, "from" in f ? f.from : ""] as [string, string]), ["references/answers.md", "files/answers.md"]])}>
+        <Plus size={12} /> Add fixture file
+      </button>
+      <h4>
+        Other skills <span className="tag drskilz">Dr Skilz only</span>
+      </h4>
+      <label className="field">
+        <span>Skill folders, one per line (copied into each run as skills/&lt;name&gt;/)</span>
+        <textarea
+          rows={2}
+          key={(c.skills ?? []).join("|")}
+          defaultValue={(c.skills ?? []).join("\n")}
+          placeholder="../other-skill"
+          onBlur={(e) => e.target.value !== (c.skills ?? []).join("\n") && save({ ...c, skills: lines(e.target.value) })}
+        />
+      </label>
+      <p className="hint">To stand in for another skill, add a fixture file that replaces skills/&lt;name&gt;/SKILL.md.</p>
     </div>
   );
 }
@@ -3941,7 +4253,10 @@ function Inspector({ w, suite, configs, triggersOn }: { w: Workspace; suite: Sui
 }
 function TestsView({ w }: { w: Workspace }) {
   const text = suiteText(w);
+  const folders = folderMode(w);
   const { suite, problem } = suiteOf(w);
+  const arms = baselineOn(w, suite);
+  const where = folders ? "evals/ (a folder per case)" : evalsRel(w);
   const u = uiOf(w);
   const t = testResults.get(w.id);
   const configs = activeConfigs(w, suite);
@@ -3983,7 +4298,8 @@ function TestsView({ w }: { w: Workspace }) {
     u.menu = false;
     void runTests(w);
   };
-  const empty = !text || (suite && !suite.cases.length && !suite.triggers.length && !sug.length);
+  const empty = folders ? !suite || (!suite.cases.length && !suite.triggers.length && !sug.length) : !text || (suite && !suite.cases.length && !suite.triggers.length && !sug.length);
+  const oldFormat = !folders && w.kind !== "prompt" && !!text.trim();
   const caseRow = (c: Case, suggested: boolean) => {
     const k = (suggested ? "s:" : "c:") + c.name;
     const st = diags.get(c.name);
@@ -3993,13 +4309,17 @@ function TestsView({ w }: { w: Workspace }) {
     const errs = rates.reduce((n, r) => n + (r?.runs.filter((x) => x.error).length ?? 0), 0);
     const ran = rates.some((r) => r?.runs.some((x) => !x.error));
     const gap = rates.some((r) => !r?.na && passRate(r?.runs ?? []) != null && passRate(r!.runs)! < 1);
-    const n = configs.filter((cfg) => canRun(suite!, c, cfg)).length * suite!.runs;
+    const n = configs.filter((cfg) => canRun(suite!, c, cfg)).length * caseRuns(suite!, c) * (arms ? 2 : 1);
+    const only = suggested || !folders ? [] : drskilzOnly(c, suite!);
     const checks =
       [
         c.expect.equals !== undefined && "exact answer",
         c.expect.includes?.length && `${c.expect.includes.length} must include`,
         c.expect.excludes?.length && `${c.expect.excludes.length} must avoid`,
         c.expect.rubric && "rubric",
+        c.graders?.length && `${c.graders.length} other grader${c.graders.length === 1 ? "" : "s"}`,
+        c.files && `${Object.keys(c.files).length} fixture file${Object.keys(c.files).length === 1 ? "" : "s"}`,
+        c.skills && `${c.skills.length} other skill${c.skills.length === 1 ? "" : "s"}`,
         c.mocks.length && "mocked tools",
       ]
         .filter(Boolean)
@@ -4012,6 +4332,11 @@ function TestsView({ w }: { w: Workspace }) {
             <button className="case-name" onClick={() => open(k)}>
               {suggested && <span className="tag suggested">Suggested</span>}
               <strong>{c.name}</strong>{" "}
+              {only.length > 0 && (
+                <span className="tag drskilz" title={`Uses ${only.join(", ")}, which only Dr Skilz runs: the official claude plugin eval runner will run this case differently.`}>
+                  {only.join(" · ")}
+                </span>
+              )}{" "}
               <small>
                 {suggested ? (a.add.find((x) => x.name === c.name)?.why || checks) : checks} · {n} run{n === 1 ? "" : "s"}
               </small>
@@ -4028,6 +4353,7 @@ function TestsView({ w }: { w: Workspace }) {
                 na={r?.na ?? !canRun(suite!, c, cfg)}
                 rate={passRate(r?.runs ?? [])}
                 errors={r?.runs.filter((x) => x.error).length ?? 0}
+                {...(arms && !suggested ? { base: passRate(r?.without ?? []) } : {})}
               />
             </td>
           );
@@ -4083,13 +4409,22 @@ function TestsView({ w }: { w: Workspace }) {
           {suite.cases.length} case{suite.cases.length === 1 ? "" : "s"}
           {triggersOn && suite.triggers.length ? ` and ${suite.triggers.length} trigger test${suite.triggers.length === 1 ? "" : "s"}` : ""} · {configs.length} setup
           {configs.length === 1 ? "" : "s"} · {suite.runs} run{suite.runs === 1 ? "" : "s"} each ·{" "}
-          {runCount(w, suite, keys.filter((k) => !k.startsWith("s:")), configs)} runs in all. Tests live in {evalsRel(w)}.
+          {runCount(w, suite, keys.filter((k) => !k.startsWith("s:")), configs)} runs in all{arms ? ", counting runs without the skill" : ""}. Tests live in {where}.
         </p>
       ) : (
         <p className="lede">
           Each case is a sample request and what a good answer looks like. Cases run several times on each model, so you can see
-          how consistent, fast and cheap the {w.kind === "prompt" ? "prompt" : "skill"} is. Tests live in {evalsRel(w)}.
+          how consistent, fast and cheap the {w.kind === "prompt" ? "prompt" : "skill"} is. Tests live in {where}.
         </p>
+      )}
+      {oldFormat && (
+        <div className="convert-banner" role="status">
+          <span>
+            This skill's tests are in the old cases.yaml format. Case folders work with the official <code>claude plugin eval</code> runner too, and add
+            fixture files, other skills and runs without the skill.
+          </span>
+          <button onClick={() => void convertTests(w)}>Convert to case folders</button>
+        </div>
       )}
       {empty ? (
         <div className="empty-tests">
@@ -4099,7 +4434,7 @@ function TestsView({ w }: { w: Workspace }) {
             <button className="primary" disabled={drafting} onClick={() => void draftTests(w)}>
               {drafting ? "Drafting…" : "Draft tests with the assistant"}
             </button>
-            <button onClick={() => void openSuite(w)}>Open tests file</button>
+            <button onClick={() => void openSuite(w)}>{folders ? "Start with an example case" : "Open tests file"}</button>
           </div>
         </div>
       ) : (
@@ -4174,6 +4509,7 @@ function TestsView({ w }: { w: Workspace }) {
                         <th scope="col" key={i} className={"c" + (bestI === i && configs.length > 1 ? " best" : "")}>
                           {profileOf(c.model)?.name ?? c.model}{" "}
                           <small>{c.effort ?? (profileOf(c.model)?.effort?.length ? "default effort" : "")}</small>
+                          {arms && <small className="arms-head">with · without · gain</small>}
                         </th>
                       ))}
                       <th scope="col" className="diag">
@@ -4236,7 +4572,7 @@ function TestsView({ w }: { w: Workspace }) {
                     <tr>
                       <th scope="row">
                         <div className="lines">
-                          <b>Pass rate</b> <span>Avg cost per run</span> <span>Avg time</span> <i>kept cases only</i>
+                          <b>Pass rate</b> {arms && <span>Gain from the skill</span>} <span>Avg cost per run</span> <span>Avg time</span> <i>kept cases only</i>
                         </div>
                       </th>
                       {configs.map((c, i) => {
@@ -4245,6 +4581,11 @@ function TestsView({ w }: { w: Workspace }) {
                           <td key={i} className={"c" + (bestI === i && configs.length > 1 ? " best" : "")}>
                             <div className="lines">
                               <b className={sm ? (sm.pass >= 0.9 ? "good" : sm.pass >= 0.6 ? "warn" : "bad") : ""}>{pct(sm?.pass)}</b>{" "}
+                              {arms && <span>{(() => {
+                                const r = kept.find((x) => cfgKey(x.config) === cfgKey(c));
+                                const d = r ? meanDelta(r) : null;
+                                return d == null ? "—" : points(d) + " avg";
+                              })()}</span>}{" "}
                               <span>{sm ? money(sm.cost) : "—"}</span> <span>{sm ? sm.time.toFixed(1) + "s" : "—"}</span>{" "}
                               <i className="good">{bestI === i && configs.length > 1 ? "best value" : " "}</i>
                             </div>
@@ -4274,7 +4615,8 @@ function TestsView({ w }: { w: Workspace }) {
                     let name = base,
                       n = 2;
                     while (suite?.cases.some((c) => c.name === name)) name = `${base} ${n++}`;
-                    void writeSuite(w, appendCase(text, { name, input: "A realistic request", expect: { rubric: "What a good answer does" } }), "added a test case").then(() => {
+                    const blank = { name, input: "A realistic request", expect: { rubric: "What a good answer does" } };
+                    void changeSuite(w, "added a test case", (t) => appendCase(t || text, blank), (f) => folderAppendCase(f, blank)).then(() => {
                       u.active = "c:" + name;
                       u.tab = "Case";
                       draw();
@@ -4286,9 +4628,31 @@ function TestsView({ w }: { w: Workspace }) {
                 <button className="advise" disabled={a.busy} onClick={() => void suggestCases(w)}>
                   <Sparkles size={14} /> {a.busy ? "Suggesting…" : "Suggest more cases"}
                 </button>
-                <button onClick={() => void openSuite(w)}>Open tests file</button>
+                <button onClick={() => void openSuite(w)}>{folders ? "Open test settings" : "Open tests file"}</button>
                 {sug.length > 0 && <small className="muted">Suggested cases aren't saved to your tests until you keep them.</small>}
               </div>
+              {folders && w.kind !== "prompt" && suite && (
+                <label className="baseline-switch">
+                  <input
+                    type="checkbox"
+                    checked={suite.baseline !== false}
+                    onChange={(e) => void changeSuite(w, e.target.checked ? "turned on runs without the skill" : "turned off runs without the skill", (t) => t, (f) => folderSetBaseline(f, e.target.checked))}
+                  />{" "}
+                  Also run each case without the skill, to show how much it helps (doubles the model calls)
+                </label>
+              )}
+              {suite?.problems?.length ? (
+                <div className="warn suite-problems">
+                  <p>
+                    {suite.problems.length} problem{suite.problems.length === 1 ? "" : "s"} in the test files; the cases they're in aren't run:
+                  </p>
+                  <ul>
+                    {suite.problems.map((p, i) => (
+                      <li key={i}>{p}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {a.error && <p className={a.add.length || a.retire.length ? "bad" : "muted"}>{a.error}</p>}
               {errors > 0 && (
                 <p className="warn">
@@ -4348,6 +4712,7 @@ function routeOf(model: string): string | undefined {
 }
 function suiteOf(w: Workspace): { suite: Suite | null; problem: string } {
   try {
+    if (folderMode(w)) return { suite: parseFolder(suiteFiles(w)), problem: "" };
     return { suite: parseSuite(suiteText(w)), problem: "" };
   } catch (e) {
     return { suite: null, problem: errorText(e) };
@@ -4395,6 +4760,7 @@ async function runOnce(w: Workspace) {
   const mode = toolsOk ? st.mode : "live";
   const files = await snapshotFiles(w);
   delete files[evalsRel(w)];
+  if (w.kind !== "prompt") for (const k of Object.keys(files)) if (k.startsWith("evals/")) delete files[k];
   let live = false;
   if (mode === "live") {
     const risky = riskyTools(w, suite, files, via);
@@ -4776,6 +5142,20 @@ async function assistantCall(prompt: string, target?: Profile) {
   });
   return r.text as string;
 }
+/** A new skill's files with its drafted evals/cases.yaml turned into case folders. */
+function folderFiles(files: Record<string, string>, name: string) {
+  if (files["evals/cases.yaml"] == null) return files;
+  try {
+    const out = { ...files };
+    for (const [rel, text] of Object.entries(convertYaml(files["evals/cases.yaml"], name))) {
+      if (text === null) delete out[rel];
+      else out[rel] = text;
+    }
+    return out;
+  } catch {
+    return files;
+  }
+}
 async function startInterview(kind: "skill" | "prompt") {
   if (!describe.trim() || interview?.busy) return;
   interview = { kind, questions: [], answers: [], target: s.assistantModel, busy: "asking", error: "" };
@@ -4809,7 +5189,7 @@ async function buildFromInterview() {
     if (!where) return;
     const r =
       iv.kind === "skill"
-        ? await call("create", where, built.name, built.files)
+        ? await call("create", where, built.name, folderFiles(built.files, built.name))
         : await call("createPrompt", where, built.name + ".md", { text: built.files["prompt.md"], evals: built.files["tests.yaml"] });
     interview = null;
     describe = "";

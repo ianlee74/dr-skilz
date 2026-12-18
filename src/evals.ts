@@ -10,11 +10,49 @@ export type DeclaredTool = { name: string; description: string; input: Record<st
 export type SuiteTool = "web_fetch" | DeclaredTool;
 /** One tool call in a run. Mirrors the main process's type in desktop/tools.ts. */
 export type ToolCall = { name: string; input: Record<string, unknown>; output: string; error?: boolean; mocked: boolean };
-export type Case = { name: string; input: string; expect: Expect; mocks: Mock[] };
-export type Trigger = { prompt: string; should: "use" | "skip" };
+/** Which runs a grader counts in when the baseline (the run without the skill) is on. */
+export type Arm = "with-only" | "both";
+/**
+ * A grader file from a case folder (graders/<file>.md) that isn't one of the plain checks in `expect`:
+ * regex, llm, tool_used, tool_order, file_exists or baseline, with its frontmatter options and body.
+ */
+export type Grader = { file: string; type: string; options: Record<string, unknown>; body: string; arm?: Arm; weight?: number };
+/** Where a fixture file's text comes from: a file below evals/, or inline text. */
+export type FileSource = { from: string } | { content: string };
+export type Case = {
+  name: string;
+  input: string;
+  expect: Expect;
+  mocks: Mock[];
+  /** Case folder format only: the folder below evals/, graders beyond `expect`, fixture files and other skills. */
+  dir?: string;
+  graders?: Grader[];
+  files?: Record<string, FileSource>;
+  skills?: string[];
+  /** The case's own runs (prompt.md), over the suite's. */
+  runs?: number;
+};
+export type Trigger = { prompt: string; should: "use" | "skip"; dir?: string };
 export type Config = { model: string; effort?: string; off?: boolean };
-export type Suite = { configs: Config[]; runs: number; cases: Case[]; triggers: Trigger[]; tools: SuiteTool[]; mocks: Mock[] };
-export type Check = { ok: boolean; label: string };
+export type Suite = {
+  configs: Config[];
+  runs: number;
+  cases: Case[];
+  triggers: Trigger[];
+  tools: SuiteTool[];
+  mocks: Mock[];
+  /** "folder" for evals/<case>/prompt.md suites, the claude plugin eval layout. */
+  format?: "yaml" | "folder";
+  /** Also run each case without the skill and report the gain. Folder suites only; on unless turned off. */
+  baseline?: boolean;
+  /** Fixture files and other skills for every case. */
+  files?: Record<string, FileSource>;
+  skills?: string[];
+  /** Case folders that couldn't be read, with why. */
+  problems?: string[];
+};
+/** `skipped`: a check Dr Skilz can't run (shown, but not counted). */
+export type Check = { ok: boolean; label: string; skipped?: boolean };
 export type RunResult = {
   ok: boolean;
   checks: Check[];
@@ -29,8 +67,8 @@ export type RunResult = {
 export const BUILTIN_TOOLS = ["read_file", "run_script", "web_fetch"];
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-/** `na`: the case can't run on this setup (mocked tools need the Anthropic API). */
-export type CaseResult = { name: string; runs: RunResult[]; na?: boolean };
+/** `na`: the case can't run on this setup (mocked tools need the Anthropic API). `without`: runs without the skill (the baseline). */
+export type CaseResult = { name: string; runs: RunResult[]; na?: boolean; without?: RunResult[] };
 export type TriggerResult = { prompt: string; should: "use" | "skip"; picks: boolean[]; errors?: string[] };
 export type ConfigResult = { config: Config; cases: CaseResult[]; triggers: TriggerResult[] };
 export type Summary = { pass: number; runs: number; time: number; tokens: number; cost: number | null; triggerPass: number | null; errors: number };
@@ -72,7 +110,7 @@ triggers:
 #   - tool: lookup_order
 #     result: { id: "42", status: shipped }
 `;
-function parseMocks(v: unknown, where: string): Mock[] {
+export function parseMocks(v: unknown, where: string): Mock[] {
   if (v == null) return [];
   if (!Array.isArray(v)) throw Error(`cases.yaml: mocks${where} must be a list.`);
   return v.map((m: any) => {
@@ -177,7 +215,7 @@ export function shortInput(input: Record<string, unknown>, max = 60) {
 }
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x != null).map(String) : typeof v === "string" ? [v] : []);
 /** One item of `cases:` as the runner reads it; `i` is its index in the list. Shared by parseSuite and the explainer. */
-function readCase(c: any, i: number): Case {
+export function readCase(c: any, i: number): Case {
   const e = c?.expect ?? {};
   const name = String(c?.name ?? `Case ${i + 1}`);
   return {
@@ -239,6 +277,84 @@ export function grade(text: string, e: Expect): Check[] {
   for (const s of e.excludes ?? []) out.push({ ok: !norm(text).includes(norm(s)), label: `Avoids “${s}”` });
   return out;
 }
+/** Dr Skilz's tool names for the claude plugin eval runner's. */
+const TOOL_ALIAS: Record<string, string> = { Read: "read_file", Bash: "run_script", WebFetch: "web_fetch" };
+const toolName = (t: unknown) => TOOL_ALIAS[String(t)] ?? String(t);
+/** Which arm a run is in: with the skill, or the baseline without it. */
+export type RunArm = "with" | "without";
+const isSkillCheck = (g: Grader) => g.type === "tool_used" && String(g.options.tool) === "Skill";
+/** Whether a grader counts in this arm: with-only graders, and skill-fired checks unless marked both, count only with the skill. */
+export function countsIn(g: Grader, arm: RunArm) {
+  if (arm === "with") return true;
+  return g.arm === "both" || (g.arm !== "with-only" && !isSkillCheck(g));
+}
+function regexOf(pattern: unknown, flags: unknown) {
+  const f = String(flags ?? "").replace(/[^is]/g, "");
+  return new RegExp(String(pattern ?? ""), f + "g");
+}
+/**
+ * Checks for a case's graders beyond `expect`, other than llm graders (judged like a rubric).
+ * Graders Dr Skilz can't run (file_exists, baseline, file targets) are shown as skipped.
+ */
+export function gradeGraders(text: string, graders: Grader[], o: { tools?: ToolCall[]; skill?: string; arm?: RunArm } = {}): Check[] {
+  const arm = o.arm ?? "with";
+  const tools = o.tools ?? [];
+  const out: Check[] = [];
+  for (const g of graders) {
+    if (!countsIn(g, arm) || g.type === "llm") continue;
+    const name = g.file.replace(/\.md$/, "");
+    const skip = (why: string) => out.push({ ok: true, skipped: true, label: `${name}: not run in Dr Skilz (${why})` });
+    try {
+      if (g.type === "regex") {
+        const target = g.options.target ?? "last_message";
+        let hay: string;
+        if (target === "last_message") hay = text;
+        else if (target === "trace") hay = JSON.stringify(tools.map((t) => ({ name: t.name, input: t.input, output: t.output }))) + "\n" + text;
+        else if (target === "mock_calls") hay = JSON.stringify(tools.filter((t) => t.mocked).map((t) => ({ name: t.name, input: t.input })));
+        else {
+          skip("files after the run aren't kept");
+          continue;
+        }
+        const n = (hay.match(regexOf(g.options.pattern, g.options.flags)) ?? []).length;
+        const match = String(g.options.match ?? "contains");
+        const count = /^count:(\d+)$/.exec(match);
+        const ok = match === "not_contains" ? n === 0 : count ? n === Number(count[1]) : n > 0;
+        const what = match === "not_contains" ? "Avoids" : count ? `Matches ${count[1]} times:` : "Matches";
+        out.push({ ok, label: `${name}: ${what} /${g.options.pattern}/${count ? ` (found ${n})` : ""}` });
+      } else if (g.type === "tool_used") {
+        const want = String(g.options.tool ?? "");
+        const re = g.options.input_match != null ? regexOf(g.options.input_match, "") : null;
+        const hits =
+          want === "Skill"
+            ? arm === "with" && (!re || re.test(JSON.stringify({ skill: o.skill ?? "" })))
+              ? 1
+              : 0
+            : tools.filter((t) => toolName(t.name) === toolName(want) && (!re || ((re.lastIndex = 0), re.test(JSON.stringify(t.input))))).length;
+        const min = g.options.min == null ? 1 : Number(g.options.min);
+        const max = g.options.max == null ? Infinity : Number(g.options.max);
+        const never = max === 0;
+        out.push({ ok: hits >= min && hits <= max, label: never ? `${name}: never uses ${want}` : `${name}: uses ${want} (${hits} time${hits === 1 ? "" : "s"})` });
+      } else if (g.type === "tool_order") {
+        const first = (t: unknown) => tools.findIndex((x) => toolName(x.name) === toolName(t));
+        const a = first(g.options.before),
+          b = first(g.options.after);
+        out.push({ ok: a >= 0 && b >= 0 && a < b, label: `${name}: ${g.options.before} before ${g.options.after}` });
+      } else if (g.type === "file_exists") skip("files after the run aren't kept");
+      else if (g.type === "baseline") skip("baseline graders need the official runner");
+      else skip(`unknown grader type ${g.type}`);
+    } catch (e) {
+      out.push({ ok: false, label: `${name}: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
+  return out;
+}
+/** The rubric text of each llm grader that counts in this arm. */
+export function llmCriteria(graders: Grader[], arm: RunArm = "with") {
+  return graders
+    .filter((g) => g.type === "llm" && countsIn(g, arm))
+    .map((g) => ({ name: g.file.replace(/\.md$/, ""), criteria: [g.options.criteria, g.body].filter((x) => typeof x === "string" && x.trim()).join("\n\n") }))
+    .filter((x) => x.criteria);
+}
 export function judgePrompt(rubric: string, input: string, answer: string) {
   return `You grade answers produced by an AI skill. Decide whether the answer meets the rubric.
 
@@ -268,7 +384,7 @@ export function parseJudge(reply: string): Check {
 }
 export function runResult(text: string, checks: Check[], ms: number, usage: Usage, profile?: Profile, tools?: unknown, warnings?: string[]): RunResult {
   return {
-    ok: checks.every((c) => c.ok),
+    ok: checks.every((c) => c.ok || c.skipped),
     checks,
     text,
     ms,
@@ -360,7 +476,7 @@ const q = (s: string) => `“${s}”`;
 const and = (xs: string[]) => (xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 const builtin = (t: string) => t === "read_file" || t === "run_script";
-const hasText = (e: Expect) => e.equals !== undefined || !!e.includes?.length || !!e.excludes?.length;
+export const hasText = (e: Expect) => e.equals !== undefined || !!e.includes?.length || !!e.excludes?.length;
 function mockWhat(m: Mock) {
   const when = Object.entries(m.match ?? {}).map(([k, v]) => `${k} is ${JSON.stringify(v)}`);
   const gives = m.error !== undefined ? `returns an error ${q(cut(oneLine(m.error), 60))}` : `returns ${q(cut(oneLine(m.result ?? ""), 60))}`;
@@ -512,7 +628,7 @@ export function mergeDraft(current: string, draft: string) {
 
 // Tests page: editing one case, diagnosing failures and suggesting cases ----------------
 /** A case's expect block as written to YAML, without empty lists. */
-function expectOut(e: Expect) {
+export function expectOut(e: Expect) {
   return Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined && v !== "" && !(Array.isArray(v) && !v.length)));
 }
 /** Whether a case's runs need tools, which only the Anthropic API can run. */
@@ -547,6 +663,21 @@ export function removeTrigger(text: string, prompt: string) {
   const i = items.findIndex((x) => (x?.toJSON?.() ?? x)?.prompt === prompt);
   if (i >= 0) list.delete(i);
   return doc.toString();
+}
+/** What a case folder adds beyond its YAML: fixture files, other skills and other graders, for prompts. */
+export function caseContext(c: Partial<Pick<Case, "files" | "skills" | "graders">>) {
+  const out: string[] = [];
+  const files = Object.entries(c.files ?? {});
+  if (files.length)
+    out.push(
+      "Fixture files written over the skill's own files for this case's runs (the skill sees these, not the originals): " +
+        files.map(([d, s]) => `${d} <- ${"from" in s ? "evals/" + s.from : "inline text"}`).join("; ") +
+        ".",
+    );
+  if (c.skills?.length) out.push(`Other skills copied into the run as skills/<name>/: ${c.skills.join(", ")}.`);
+  if (c.graders?.length)
+    out.push(`Other graders: ${c.graders.map((g) => `${g.file} (${g.type}${Object.keys(g.options).length ? " " + JSON.stringify(g.options) : ""}${g.arm ? ", " + g.arm : ""})`).join("; ")}.`);
+  return out.length ? out.join("\n") + "\n" : "";
 }
 /** A case as YAML, for prompts and for showing a suggested change. */
 export function caseYaml(c: Pick<Case, "name" | "input" | "expect">) {
@@ -605,7 +736,7 @@ ${skill.slice(0, 12000)}
 
 The test case:
 ${caseYaml(c)}
-
+${caseContext(c)}
 Failing runs:
 ${runs}
 
@@ -672,3 +803,14 @@ export function parseAdvice(reply: string, suite: Suite): Advice {
   return { add, retire };
 }
 export { stringify };
+/** The skill's average gain on one setup: pass rate with it minus without it, over cases run both ways. */
+export function meanDelta(r: ConfigResult): number | null {
+  const ds = r.cases
+    .map((c) => {
+      const a = passRate(c.runs),
+        b = passRate(c.without ?? []);
+      return a == null || b == null ? null : a - b;
+    })
+    .filter((x): x is number => x != null);
+  return ds.length ? ds.reduce((a, x) => a + x, 0) / ds.length : null;
+}
