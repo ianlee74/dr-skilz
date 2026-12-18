@@ -42,6 +42,8 @@ import {
   Trash2,
   Flag,
   GitCommitHorizontal,
+  Paperclip,
+  Image as ImageIcon,
 } from "lucide-react";
 import {
   dirty,
@@ -207,6 +209,8 @@ import {
 import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
 import { copyText, onCopyFail, COPIED_MS } from "./copy";
+import type { RunEvent, RunUsage } from "./runlog";
+import { attachmentProblem, attachmentMime, toBase64, fmtSize, middle, isImage, MAX_ATTACHMENTS, type Attachment } from "./attachments";
 declare global {
   interface Window {
     drskilz: {
@@ -214,6 +218,8 @@ declare global {
       call: (key: string, ...args: unknown[]) => Promise<any>;
       persist: (s: Session) => string;
       listen: (f: (cmd: string, args?: string[]) => void) => void;
+      /** Live log events for Run page runs, by run id (#56). */
+      progress?: (f: (id: string, ev: RunEvent) => void) => void;
     };
   }
 }
@@ -334,8 +340,34 @@ type RunOutcome = {
   tools: ToolCall[];
   warnings: string[];
   input: string;
+  /** The names of the files attached to the run. */
+  attachments?: string[];
 };
-type RunState = { input: string; model: string; effort: string; mode: "live" | "mocked"; from: string; busy: boolean; error: string; result?: RunOutcome };
+type RunState = {
+  input: string;
+  model: string;
+  effort: string;
+  mode: "live" | "mocked";
+  from: string;
+  busy: boolean;
+  error: string;
+  result?: RunOutcome;
+  /** The run in flight (#56): its id (for Stop and the log events), and the model it runs on. */
+  runId?: string;
+  running?: { model: string };
+  /** The live log of the latest run, its last 500 events. */
+  log: RunEvent[];
+  /** Running token totals from the log's usage events; undefined until the first one. */
+  usage?: RunUsage;
+  startedAt: number;
+  /** Set when the user stopped the latest run, with how long it had run. */
+  stopped?: { ms: number };
+  /** Files and images attached to the request, kept until removed (not saved with the session). */
+  attachments: (Attachment & { size: number })[];
+  /** Why files weren't attached, one line each. */
+  attachWarn: string[];
+  dragging?: boolean;
+};
 const runState = new Map<string, RunState>();
 const liveOk = new Set<string>();
 const routes = new Map<string, string>();
@@ -537,6 +569,9 @@ async function forget(w: Workspace) {
   s.workspaces = s.workspaces.filter((x) => x !== w);
   if (s.current === w.id) s.current = "";
   if (s.previous === w.id) s.previous = "";
+  // Its Run page goes too: a run in flight is stopped, and late events find no run to land in.
+  stopRun(w);
+  runState.delete(w.id);
   changed();
 }
 async function refreshTree(w = ws()) {
@@ -912,6 +947,13 @@ window.addEventListener(
   (e) => {
     if (!ready || isAsking()) return;
     if (e.key === "Escape") {
+      // Esc on the Run page stops a busy run (#56).
+      const rw = ws();
+      if (rw && rw.view === "run" && runState.get(rw.id)?.busy && document.activeElement?.closest(".view.run")) {
+        e.preventDefault();
+        stopRun(rw);
+        return;
+      }
       if (chatsOpen) {
         closeChats(true);
         draw();
@@ -5894,7 +5936,7 @@ function runOf(w: Workspace): RunState {
   if (!st) {
     const ids = runModels().map((p) => p.id);
     const want = [w.target, s.assistantModel].find((m) => m && ids.includes(m)) ?? ids[0] ?? w.target ?? s.assistantModel;
-    st = { input: "", model: want, effort: "", mode: "live", from: "", busy: false, error: "" };
+    st = { input: "", model: want, effort: "", mode: "live", from: "", busy: false, error: "", log: [], startedAt: 0, attachments: [], attachWarn: [] };
     runState.set(w.id, st);
   }
   return st;
@@ -5923,8 +5965,11 @@ function suiteOf(w: Workspace): { suite: Suite | null; problem: string } {
 }
 /** The risky tools a live run would offer: web_fetch, run_script when there are scripts, and declared tools with a script. */
 function riskyTools(w: Workspace, suite: Suite | null, files: Record<string, string>, via: string) {
+  // Claude Code and Codex can edit files and run commands for any skill or folder, so their
+  // live tools are offered whether or not there's a scripts/ folder (#56). Prompts run without tools.
+  if (via === "claude-code" || via === "codex") return { web: false, scripts: w.kind === "prompt" ? [] : [via === "claude-code" ? "Bash" : "shell commands"] };
   // OpenAI and Ollama run as a plain chat, so nothing can run there.
-  const canScript = via === "anthropic" || via === "claude-code" || via === "codex";
+  const canScript = via === "anthropic";
   const scripts = canScript && w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/")) ? ["run_script"] : [];
   if (via !== "anthropic") return { web: false, scripts };
   for (const t of suite?.tools ?? []) if (t !== "web_fetch" && t.script) scripts.push(t.name);
@@ -5940,6 +5985,7 @@ function runContext(w: Workspace) {
     `Last run (${r.mode === "mocked" ? "Mocked" : "Live"}, ${profileOf(r.model)?.name ?? r.model}):`,
     "Input:",
     r.input,
+    ...(r.attachments?.length ? [`Attachments: ${r.attachments.join(", ")}`] : []),
     "Answer:",
     r.text,
     `Tool calls (${r.tools.length}):`,
@@ -5971,9 +6017,12 @@ async function runOnce(w: Workspace) {
       if (liveOk.has(w.id)) live = true;
       else {
         const can = [risky.web && "fetch web pages with web_fetch", risky.scripts.length && `run scripts from scripts/ (${risky.scripts.join(", ")})`].filter(Boolean);
+        const cliName = via === "claude-code" || via === "codex" ? ROUTE_LABEL[via] : "";
         const choice = await confirm({
           title: "Let this run use live tools?",
-          detail: `The model can ${can.join(", and ")} on this computer. Scripts run in a temporary copy of the skill folder, with a 30-second limit and no API keys in their environment. Anything these tools do is real, and web pages can try to steer the model. This isn't a security sandbox: only allow skills you trust.`,
+          detail: cliName
+            ? `${cliName} can edit files and run commands on this computer. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder. This isn't a security sandbox: only allow skills you trust.`
+            : `The model can ${can.join(", and ")} on this computer. Scripts run in a temporary copy of the skill folder, with a 30-second limit and no API keys in their environment. Anything these tools do is real, and web pages can try to steer the model. This isn't a security sandbox: only allow skills you trust.`,
           focus: 2,
           buttons: [{ label: "Cancel" }, { label: "Run without live tools" }, { label: "Allow live tools", kind: "primary" }],
         });
@@ -5984,11 +6033,18 @@ async function runOnce(w: Workspace) {
     }
   }
   const caseMocks = (mode === "mocked" && suite?.cases.find((c) => c.name === st.from)?.mocks) || [];
-  st.busy = true;
+  if (st.busy) return;
+  // A fresh run id: Stop and the live log find this run by it, and a stopped run's late answer is dropped.
+  const runId = newRunId();
+  Object.assign(st, { busy: true, error: "", runId, running: { model: prof.id }, log: [], usage: undefined, stopped: undefined, startedAt: Date.now() });
+  startRunTicker();
   draw();
-  const started = { input: st.input, model: prof.id, effort: st.effort || undefined, mode };
+  const attached = st.attachments.map(({ name, mime, data }) => ({ name, mime, data }));
+  const started = { input: st.input, model: prof.id, effort: st.effort || undefined, mode, ...(attached.length ? { attachments: attached.map((a) => a.name) } : {}) };
   try {
     const r = await call("runCase", {
+      runId,
+      ...(attached.length ? { attachments: attached } : {}),
       root: w.root,
       kind: w.kind,
       provider: prof.provider,
@@ -6003,6 +6059,7 @@ async function runOnce(w: Workspace) {
       // Only the Anthropic API runs Dr Skilz's tools. Live runs never use mocks.
       ...(toolsOk ? { tools: suite?.tools ?? [], ...(mode === "mocked" && suite ? { mocks: { suite: suite.mocks, case: caseMocks } } : {}) } : {}),
     });
+    if (st.runId !== runId) return;
     st.result = {
       ...started,
       via,
@@ -6014,11 +6071,123 @@ async function runOnce(w: Workspace) {
       warnings: Array.isArray(r.warnings) ? r.warnings : [],
     };
   } catch (e) {
+    if (st.runId !== runId) return;
     st.error = errorText(e);
   } finally {
-    st.busy = false;
-    draw();
+    // A stopped run (or one a newer run replaced) leaves the state alone.
+    if (st.runId === runId) {
+      st.busy = false;
+      st.runId = undefined;
+      draw();
+    }
   }
+}
+/** Adds files from the picker, a drop or a paste, checking each; rejected ones become warnings. */
+async function attachFiles(st: RunState, files: File[]) {
+  const warn: string[] = [];
+  for (const f of files) {
+    if (st.attachments.length >= MAX_ATTACHMENTS) {
+      warn.push(`You can attach up to ${MAX_ATTACHMENTS} files.`);
+      break;
+    }
+    const name = f.name || (isImage(f.type) ? "pasted-image." + f.type.split("/")[1] : "attachment.txt");
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const problem = attachmentProblem(name, f.type, bytes);
+    if (problem) warn.push(problem);
+    else st.attachments.push({ name, mime: attachmentMime(f.type), data: toBase64(bytes), size: bytes.length });
+  }
+  st.attachWarn = warn;
+  draw();
+}
+function newRunId() {
+  return typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+/** Stop: the page changes at once; main kills the process or aborts the request in the background. */
+function stopRun(w: Workspace) {
+  const st = runState.get(w.id);
+  if (!st?.busy || !st.runId) return;
+  void call("cancelRun", st.runId).catch(() => {});
+  const ms = Date.now() - st.startedAt;
+  st.busy = false;
+  st.stopped = { ms };
+  pushRunEvent(st, { t: ms, kind: "note", text: "Stopped by you." });
+  st.runId = undefined;
+  draw();
+}
+const RUN_LOG_MAX = 500;
+function pushRunEvent(st: RunState, ev: RunEvent) {
+  // Usage events carry running totals for the stats line; they aren't log rows.
+  if (ev.kind === "usage") {
+    if (ev.usage) st.usage = ev.usage;
+    return;
+  }
+  st.log.push(ev);
+  if (st.log.length > RUN_LOG_MAX) st.log.splice(0, st.log.length - RUN_LOG_MAX);
+}
+/** Log events from main, routed to the run with that id; events for old or unknown runs are dropped. */
+function onRunProgress(id: string, ev: RunEvent) {
+  for (const st of runState.values())
+    if (st.runId === id) {
+      pushRunEvent(st, ev);
+      draw();
+      return;
+    }
+}
+// The elapsed time ticks once a second, only while some run is busy.
+let runTicker = 0;
+function startRunTicker() {
+  if (runTicker) return;
+  runTicker = window.setInterval(() => {
+    if (![...runState.values()].some((x) => x.busy)) {
+      clearInterval(runTicker);
+      runTicker = 0;
+    }
+    draw();
+  }, 1000);
+}
+const secs = (ms: number) => (ms / 1000).toFixed(1) + " s";
+const clock = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `+${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+};
+/** "12.4 s · 3.2k tokens · ~$0.04", with "—" before the first usage and "cost unknown" without a price. */
+function runStats(st: RunState, ms: number) {
+  const prof = profileOf(st.running?.model ?? st.model);
+  const u = st.usage;
+  const priced = prof?.pricing?.input != null && prof?.pricing?.output != null;
+  const c = u ? cost(prof, u) : null;
+  return [secs(ms), u ? fmtTokens(u.input + u.output) + " tokens" : "— tokens", !priced ? "cost unknown" : c == null ? "—" : c === 0 ? "free" : "~" + money(c)].join(" · ");
+}
+function RunLog({ log }: { log: RunEvent[] }) {
+  const ref = useRef<HTMLOListElement>(null);
+  // Follows new rows unless the user has scrolled up.
+  const stick = useRef(true);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  });
+  const rows = log.filter((e) => e.kind !== "usage");
+  return (
+    <ol
+      className="run-log"
+      role="log"
+      aria-live="polite"
+      aria-label="Run log"
+      ref={ref}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+      }}
+    >
+      {rows.map((e, i) => (
+        <li key={i} className={"run-ev " + e.kind}>
+          <span className="t">{clock(e.t)}</span> {e.kind === "denied" || e.kind === "tool-error" ? "⚠ " : ""}
+          {e.text}
+        </li>
+      ))}
+      {!rows.length && <li className="run-ev muted">Waiting for the first step…</li>}
+    </ol>
+  );
 }
 function RunView({ w }: { w: Workspace }) {
   const isPrompt = w.kind === "prompt";
@@ -6051,16 +6220,44 @@ function RunView({ w }: { w: Workspace }) {
           : "";
   const r = st.result;
   const cli = r && (r.via === "claude-code" || r.via === "codex");
+  const logRows = st.log.filter((e) => e.kind !== "usage").length;
+  const logDetails = logRows > 0 && (
+    <details className="run-log-details">
+      <summary>
+        Log ({logRows} {logRows === 1 ? "event" : "events"})
+      </summary>
+      <RunLog log={st.log} />
+    </details>
+  );
   return (
     <div className="view run" data-screen>
       <h2>Run {w.name}</h2>
       <div className="run-form">
-        <label className="field">
-          <span>Input</span>
+        <div className="field run-input">
+          <div className="run-input-head">
+            <label htmlFor="run-input">Input</label>
+            <button className="attach" onClick={() => document.getElementById("run-attach")?.click()}>
+              <Paperclip size={14} aria-hidden /> Attach
+            </button>
+            <input
+              id="run-attach"
+              type="file"
+              multiple
+              hidden
+              aria-label="Attach files"
+              onChange={(e) => {
+                const files = [...(e.target.files ?? [])];
+                e.target.value = "";
+                void attachFiles(st, files);
+              }}
+            />
+          </div>
           <textarea
+            id="run-input"
             aria-label="Input"
             rows={5}
-            placeholder={`Type a request for this ${isPrompt ? "prompt" : "skill"}`}
+            className={st.dragging ? "dragging" : undefined}
+            placeholder={st.dragging ? "Drop files to attach" : `Type a request for this ${isPrompt ? "prompt" : "skill"}`}
             value={st.input}
             onChange={(e) => set({ input: e.target.value })}
             onKeyDown={(e) => {
@@ -6069,8 +6266,53 @@ function RunView({ w }: { w: Workspace }) {
                 void runOnce(w);
               }
             }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              if (!st.dragging) set({ dragging: true });
+            }}
+            onDragLeave={() => st.dragging && set({ dragging: false })}
+            onDrop={(e) => {
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              st.dragging = false;
+              void attachFiles(st, [...e.dataTransfer.files]);
+            }}
+            onPaste={(e) => {
+              // Pasted images are attached; pasted text goes in as usual.
+              const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+              if (!images.length) return;
+              e.preventDefault();
+              void attachFiles(st, images);
+            }}
           />
-        </label>
+          {st.attachments.length > 0 && (
+            <ul className="attachments" aria-label="Attachments">
+              {st.attachments.map((a, i) => (
+                <li key={i} className="chip" title={a.name}>
+                  {isImage(a.mime) ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                  <span className="name">{middle(a.name)}</span>
+                  <span className="size">{fmtSize(a.size)}</span>
+                  <button
+                    aria-label={"Remove " + a.name}
+                    onClick={() => {
+                      st.attachments.splice(i, 1);
+                      st.attachWarn = [];
+                      draw();
+                    }}
+                  >
+                    <X size={12} aria-hidden />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {st.attachWarn.map((x, i) => (
+            <p key={i} className="warn attach-warn">
+              ⚠ {x}
+            </p>
+          ))}
+        </div>
         <div className="row run-options">
           <label className="field inline">
             <span>Model</span>
@@ -6097,8 +6339,8 @@ function RunView({ w }: { w: Workspace }) {
             </label>
           )}
           <div className="field inline">
-            <span>Tools</span>
-            <div className="segmented" role="group" aria-label="Tools">
+            <span id="run-tools-label">Tools</span>
+            <div className="segmented" role="group" aria-labelledby="run-tools-label">
               <button aria-pressed={mode === "live"} className={mode === "live" ? "on" : ""} onClick={() => set({ mode: "live" })}>
                 Live
               </button>
@@ -6126,9 +6368,15 @@ function RunView({ w }: { w: Workspace }) {
               </select>
             </label>
           )}
-          <button className="primary" disabled={st.busy || !st.input.trim()} onClick={() => void runOnce(w)}>
-            {st.busy ? "Running…" : "Run"}
-          </button>
+          {st.busy ? (
+            <button className="danger run-go" title="Stop this run (Esc)" onClick={() => stopRun(w)}>
+              Stop
+            </button>
+          ) : (
+            <button className="primary run-go" disabled={!st.input.trim()} onClick={() => void runOnce(w)}>
+              Run
+            </button>
+          )}
         </div>
         {toolsOk && (
           <p className="tools-offered">
@@ -6155,15 +6403,27 @@ function RunView({ w }: { w: Workspace }) {
         {routeNote && <p className="hint route-note">{routeNote}</p>}
       </div>
       {st.busy ? (
-        <p className="running">
-          <span className="spinner" /> Running on {prof?.name ?? st.model}…
-        </p>
+        <div className="run-panel">
+          <p className="running run-stats">
+            <span className="spinner" /> Running on {profileOf(st.running?.model ?? st.model)?.name ?? st.running?.model ?? st.model} · {runStats(st, Date.now() - st.startedAt)}
+          </p>
+          <RunLog log={st.log} />
+        </div>
+      ) : st.stopped ? (
+        <div className="run-panel stopped">
+          <p className="run-stats">Stopped after {runStats(st, st.stopped.ms)}</p>
+          <RunLog log={st.log} />
+        </div>
       ) : st.error ? (
-        <p className="bad">{st.error}</p>
+        <div className="run-result">
+          {logDetails}
+          <p className="bad">{st.error}</p>
+        </div>
       ) : !r ? (
-        <p className="hint">The answer and every tool call show here.</p>
+        <p className="hint">The answer, a live log and every tool call show here.</p>
       ) : (
         <div className="run-result">
+          {logDetails}
           <p className="run-meta">
             <span className={"tag " + (r.mode === "mocked" ? "mocked" : "live")}>{r.mode === "mocked" ? "Mocked" : "Live"}</span>{" "}
             {[
@@ -6184,7 +6444,7 @@ function RunView({ w }: { w: Workspace }) {
             </p>
           ))}
           {cli ? (
-            <p className="hint">{ROUTE_LABEL[r.via]} doesn't report its tool calls.</p>
+            <p className="hint">{ROUTE_LABEL[r.via]} doesn't report its tool calls in detail; see the log.</p>
           ) : (
             <>
               <h3>Tool calls ({r.tools.length})</h3>
@@ -6765,6 +7025,7 @@ async function start() {
   // Redraw on window resize so the assistant panel keeps within 60% of the window.
   window.addEventListener("resize", draw);
   api.listen(command);
+  api.progress?.(onRunProgress);
   draw();
   void loadChats();
   const launched = (data.open ?? []) as { root: string; kind: Kind }[];

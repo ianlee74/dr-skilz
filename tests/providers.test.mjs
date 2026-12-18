@@ -314,3 +314,124 @@ test("the tool loop records each call: input, capped output, mocked and errors",
   assert.equal(bodies[1].messages.at(-1).content[0].content, long);
   assert.equal(bodies[3].messages.at(-1).content[0].is_error, true);
 });
+// #56: images on each API route.
+test("chat with images builds Anthropic image blocks, OpenAI image_url parts and Ollama images", async (t) => {
+  const bodies = {};
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.includes("anthropic")) {
+      bodies.anthropic = body;
+      return anthropicReply({ stop_reason: "end_turn", content: [{ type: "text", text: "a cat" }] });
+    }
+    if (url.includes("openai")) {
+      bodies.openai = body;
+      return new Response(JSON.stringify({ model: "gpt-5", choices: [{ message: { content: "a cat" }, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2 } }));
+    }
+    bodies.ollama = body;
+    return new Response(JSON.stringify({ model: "llava", message: { content: "a cat" }, done_reason: "stop" }));
+  };
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  p.setKey("openai", "sk-test");
+  const messages = [{ role: "user", content: "What is this?", images: [{ mime: "image/png", data: "iVBORw0KGgo=" }] }];
+  await p.chat({ provider: "anthropic", model: "claude-haiku-5-5", messages });
+  assert.deepEqual(bodies.anthropic.messages, [
+    { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }, { type: "text", text: "What is this?" }] },
+  ]);
+  await p.chat({ provider: "openai", model: "gpt-5", system: "S", messages });
+  assert.deepEqual(bodies.openai.messages, [
+    { role: "system", content: "S" },
+    { role: "user", content: [{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] },
+  ]);
+  await p.chat({ provider: "ollama", model: "llava", messages });
+  assert.deepEqual(bodies.ollama.messages, [{ role: "user", content: "What is this?", images: ["iVBORw0KGgo="] }]);
+  // Without images the messages are as before.
+  await p.chat({ provider: "openai", model: "gpt-5", messages: [{ role: "user", content: "hi" }] });
+  assert.deepEqual(bodies.openai.messages, [{ role: "user", content: "hi" }]);
+});
+test("a model that rejects images says so", async (t) => {
+  const fetcher = async () => new Response(JSON.stringify({ error: { message: "image input is not supported" } }), { status: 400 });
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("openai", "sk-test");
+  await assert.rejects(
+    p.chat({ provider: "openai", model: "gpt-text", messages: [{ role: "user", content: "x", images: [{ mime: "image/png", data: "AA==" }] }] }),
+    { message: "This model may not accept images: image input is not supported" },
+  );
+  await assert.rejects(p.chat({ provider: "openai", model: "gpt-text", messages: [{ role: "user", content: "x" }] }), { message: "image input is not supported" });
+});
+// #56: Stop and the live log.
+const anthropicReply = (msg) =>
+  new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", usage: { input_tokens: 5, output_tokens: 3 }, ...msg }), {
+    headers: { "content-type": "application/json" },
+  });
+test("the tool loop sends status, usage, tool and tool-error events in order", async (t) => {
+  let n = 0;
+  const fetcher = async () =>
+    anthropicReply(
+      ++n === 1
+        ? { stop_reason: "tool_use", content: [{ type: "tool_use", id: "a", name: "read_file", input: { path: "SKILL.md" } }, { type: "tool_use", id: "b", name: "web_fetch", input: { url: "https://x.test" } }] }
+        : { stop_reason: "end_turn", content: [{ type: "text", text: "done" }] },
+    );
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  const events = [];
+  const tools = [{ name: "read_file", description: "Read", input_schema: { type: "object", properties: {} } }];
+  await p.agent({ provider: "anthropic", model: "claude-haiku-5-5", messages: [{ role: "user", content: "hi" }] }, tools, async (name) => {
+    if (name === "read_file") return { output: "x", mocked: true };
+    throw Error("offline");
+  }, 8, { onEvent: (e) => events.push(e) });
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.text]),
+    [
+      ["status", "Turn 1"],
+      ["usage", ""],
+      ["tool", "read_file SKILL.md (mocked)"],
+      ["tool-error", "web_fetch https://x.test: offline"],
+      ["status", "Turn 2"],
+      ["usage", ""],
+    ],
+  );
+  assert.deepEqual(events.at(-1).usage, { input: 10, output: 6, cacheRead: 0 });
+});
+test("Stop during a tool call ends the loop before the next turn", async (t) => {
+  let requests = 0;
+  const fetcher = async () => (requests++, anthropicReply({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "a", name: "run_script", input: { path: "s.py" } }, { type: "tool_use", id: "b", name: "run_script", input: { path: "t.py" } }] }));
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  const ctl = new AbortController();
+  let ran = 0;
+  await assert.rejects(
+    p.agent({ provider: "anthropic", model: "claude-haiku-5-5", messages: [{ role: "user", content: "hi" }] }, [], async () => {
+      ran++;
+      ctl.abort();
+      return "[stopped]";
+    }, 8, { signal: ctl.signal }),
+    (e) => e.name === "AbortError" && e.message === "Stopped.",
+  );
+  assert.equal(requests, 1);
+  assert.equal(ran, 1, "the second tool call never starts");
+});
+test("an aborted API request rejects with AbortError", async (t) => {
+  const fetcher = (url, init) =>
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(Object.assign(Error("This operation was aborted"), { name: "AbortError" }))));
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  const ctl = new AbortController();
+  const run = p.chat({ provider: "anthropic", model: "claude-haiku-5-5", messages: [{ role: "user", content: "hi" }] }, { signal: ctl.signal });
+  setTimeout(() => ctl.abort(), 20);
+  await assert.rejects(run, { name: "AbortError", message: "Stopped." });
+});
+test("json() stopped by the signal rejects with AbortError, not a network error", async (t) => {
+  const fetcher = (url, init) =>
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(Object.assign(Error("This operation was aborted"), { name: "AbortError" }))));
+  const { p } = setup(t, vault, fetcher);
+  const ctl = new AbortController();
+  const events = [];
+  const run = p.chat({ provider: "ollama", model: "llama3.2", messages: [{ role: "user", content: "hi" }] }, { signal: ctl.signal, onEvent: (e) => events.push(e) });
+  setTimeout(() => ctl.abort(), 20);
+  await assert.rejects(run, { name: "AbortError", message: "Stopped." });
+  assert.deepEqual(events.map((e) => e.text), ["Waiting for Ollama…"]);
+  // The time limit still gives the old message.
+  const slow = setup(t, vault, (url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(Error("timeout")))));
+  await assert.rejects(slow.p.modelList("ollama", 20), /Can't reach Ollama/);
+});

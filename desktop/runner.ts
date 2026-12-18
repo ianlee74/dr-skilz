@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Providers, ChatResult, ProviderId } from "./providers.ts";
+import type { Providers, ChatResult, ProviderId, RunHooks, Message } from "./providers.ts";
+import type { CliRun } from "./cli.ts";
+import type { RunEvent } from "../src/runlog.ts";
+import { checkAttachments, isImage, safeNames, type Attachment } from "../src/attachments.ts";
 import { inside, readFile, scriptTool, toolsFor, apiTools, mockFor, type Mock, type SuiteTool, type ToolCall, type ToolCtx } from "./tools.ts";
 export { inside, cleanEnv, interpreter, runScript } from "./tools.ts";
 
@@ -29,8 +32,42 @@ export type CaseRequest = {
   skills?: string[];
   /** The baseline: run the request with no skill at all (no system prompt, no skill files), to measure what the skill adds. */
   baseline?: boolean;
+  /** The Run page's run id (#56): main keeps a Stop handle for it and streams its log back. */
+  runId?: string;
+  /** Files and images attached on the Run page (#56), base64. */
+  attachments?: Attachment[];
 };
-export type RunDeps = { fetch: typeof fetch; timeoutMs?: number };
+/** Text attachments appended to the user's message. */
+export function withTextAttachments(input: string, list: Attachment[]) {
+  const texts = list.filter((a) => !isImage(a.mime));
+  return (
+    input +
+    texts.map((a) => `\n\n<attachment name="${a.name.replace(/["\r\n<>]/g, "_")}">\n${Buffer.from(a.data, "base64").toString("utf8")}\n</attachment>`).join("")
+  );
+}
+/**
+ * Writes images into `attachments/` in a run's folder for Claude Code and Codex, with safe,
+ * distinct names checked by `inside()`. Returns the names and absolute paths written.
+ */
+export function writeImages(dir: string, images: Attachment[]) {
+  const names = safeNames(images.map((a) => a.name));
+  const paths = images.map((a, i) => {
+    const p = inside(dir, "attachments/" + names[i]);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, Buffer.from(a.data, "base64"));
+    return p;
+  });
+  return { names, paths };
+}
+const imagesNote = (names: string[]) => `\n\nAttached images (in ./attachments/): ${names.join(", ")}. Open them with your file tools.`;
+export type RunDeps = {
+  fetch: typeof fetch;
+  timeoutMs?: number;
+  /** Stop (#56): aborts the model request, kills a CLI or a script, and rejects with an AbortError. */
+  signal?: AbortSignal;
+  /** The live log (#56). */
+  onEvent?: (ev: RunEvent) => void;
+};
 export type CaseResult = ChatResult & { tools?: ToolCall[] | string[]; warnings?: string[] };
 const SKIP = new Set([".git", "node_modules", "__pycache__", ".venv", "evals"]);
 const MAX_SKILL_FILES = 200;
@@ -122,12 +159,37 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
   const suiteTools = r.tools ?? [];
   const mocks = { suite: r.mocks?.suite ?? [], case: r.mocks?.case ?? [] };
   const needsTools = suiteTools.length > 0 || mocks.suite.length > 0 || mocks.case.length > 0;
-  const messages = [{ role: "user" as const, content: r.input }];
+  // Attachments (#56): text goes into the message on every route; images go as image content on
+  // the API routes, and as files in the run's folder on Claude Code and Codex.
+  const attached = checkAttachments(r.attachments);
+  const images = attached.filter((a) => isImage(a.mime));
+  const text = withTextAttachments(r.input, attached);
+  const messages: Message[] = [{ role: "user", content: text, ...(images.length ? { images: images.map(({ mime, data }) => ({ mime, data })) } : {}) }];
+  // Stop and the live log, only when the caller asked for them (the Run page); otherwise today's calls exactly.
+  const hooks: RunHooks | undefined = deps.signal || deps.onEvent ? { signal: deps.signal, onEvent: deps.onEvent } : undefined;
+  const chat = (req: Parameters<Providers["chat"]>[0]) => (hooks ? providers.chat(req, hooks) : providers.chat(req));
+  /** A Claude Code or Codex run in `dir`, with images written into it. */
+  const viaCli = (via: ProviderId, system: string, dir: string, run: CliRun) => {
+    const w = images.length ? writeImages(dir, images) : null;
+    const content = text + (w ? imagesNote(w.names) : "");
+    const imageRun = w && via === "codex" ? { images: w.paths } : {};
+    return providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages: [{ role: "user", content }] }, { cwd: dir, ...run, ...imageRun, ...(hooks ?? {}) });
+  };
   if (!needsTools) {
     // Today's paths, unchanged.
     if (r.kind === "prompt") {
       const system = Object.values(r.files)[0] ?? "";
-      return providers.chat({ provider: r.provider, model: r.model, effort, system, messages });
+      const via = images.length ? providers.route(r.provider, r.model) : r.provider;
+      if (images.length && (via === "claude-code" || via === "codex")) {
+        // A prompt has no folder: images get a temporary one the CLI can read.
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-"));
+        try {
+          return await viaCli(via, system, dir, { files: true });
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }
+      return chat({ provider: r.provider, model: r.model, effort, system, messages });
     }
     const via = providers.route(r.provider, r.model);
     if (via === "claude-code" || via === "codex") {
@@ -135,12 +197,13 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
       const dir = workspaceCopy(r.root, r.files);
       try {
         const system = skillSystem(r.files, "cli");
-        return await providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages }, { cwd: dir, files: true, scripts: r.scripts });
+        // Live tools (edits and commands) only with the Run page's consent, which sets both flags.
+        return await viaCli(via, system, dir, { files: true, scripts: r.scripts, ...(r.scripts && r.live ? { live: true } : {}) });
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
-    if (via !== "anthropic") return providers.chat({ provider: r.provider, model: r.model, effort, system: skillSystem(r.files, false), messages });
+    if (via !== "anthropic") return chat({ provider: r.provider, model: r.model, effort, system: skillSystem(r.files, false), messages });
   } else {
     const via = providers.route(r.provider, r.model);
     if (via !== "anthropic") throw Error(noToolsError(via));
@@ -148,14 +211,14 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
   const defs = toolsFor(r.kind, suiteTools, mode, { live: !!r.live });
   const names = defs.map((d) => d.name);
   const system = r.kind === "prompt" ? (Object.values(r.files)[0] ?? "") : skillSystem(r.files, names);
-  if (r.kind === "prompt" && !defs.length) return { ...(await providers.chat({ provider: r.provider, model: r.model, effort, system, messages })), tools: [] };
+  if (r.kind === "prompt" && !defs.length) return { ...(await chat({ provider: r.provider, model: r.model, effort, system, messages })), tools: [] };
   const suiteFile = r.suiteFile ?? (r.kind === "prompt" ? path.basename(r.root) + ".evals.yaml" : "evals/cases.yaml");
   const warnings: string[] = [];
   const warned = new Set<string>();
   const dir = r.kind === "prompt" ? fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-")) : workspaceCopy(r.root, r.files);
-  const ctx: ToolCtx = { dir, fetch: deps.fetch, timeoutMs: deps.timeoutMs };
+  const ctx: ToolCtx = { dir, fetch: deps.fetch, timeoutMs: deps.timeoutMs, ...(deps.signal ? { signal: deps.signal } : {}) };
   try {
-    const res = await providers.agent({ provider: r.provider, model: r.model, effort, system, messages }, apiTools(defs), async (name, input) => {
+    const handler = async (name: string, input: Record<string, unknown>) => {
       const def = defs.find((d) => d.name === name);
       if (!def) throw Error("Unknown tool " + name);
       // A matching mock wins for every tool, built-in or declared.
@@ -168,7 +231,7 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
         if (name === "read_file") return readFile(dir, input);
         if (name === "run_script") {
           if (!r.scripts) throw Error("Running scripts is turned off for this test run.");
-          return scriptTool(dir, input);
+          return scriptTool(dir, input, deps.signal);
         }
         // Never falls through to a real call.
         const json = JSON.stringify(input);
@@ -180,7 +243,9 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
       }
       if (!def.live) throw Error(`${name} has no live implementation.`);
       return def.live(input, ctx);
-    });
+    };
+    const req = { provider: r.provider, model: r.model, effort, system, messages };
+    const res = hooks ? await providers.agent(req, apiTools(defs), handler, undefined, hooks) : await providers.agent(req, apiTools(defs), handler);
     return { ...res, ...(warnings.length ? { warnings } : {}) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -78,6 +78,12 @@ const chatsFile = (root: string) =>
 const hadSession = fs.existsSync(recovery);
 let notesAsked = false;
 const themes = path.join(app.getPath("userData"), "themes");
+/** Run page runs in flight, by run id, so Stop can abort them (#56). */
+const runs = new Map<string, AbortController>();
+function stopAllRuns() {
+  for (const c of runs.values()) c.abort();
+  runs.clear();
+}
 /** Workspace roots this window may read and write inside. */
 const roots = new Map<string, Kind>();
 const promptFilters = [
@@ -447,9 +453,29 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       return providers.models(a as ProviderId);
     case "chat":
       return providers.chat(a);
-    case "runCase":
+    case "runCase": {
       checkRoot(a.root);
-      return runCase(providers, a, { fetch: globalThis.fetch });
+      // The Run page sends a run id: it can be stopped, and its log events stream back (#56).
+      if (typeof a.runId !== "string") return runCase(providers, a, { fetch: globalThis.fetch });
+      const id: string = a.runId;
+      const ctl = new AbortController();
+      runs.set(id, ctl);
+      const sender = ev.sender;
+      try {
+        return await runCase(providers, a, {
+          fetch: globalThis.fetch,
+          signal: ctl.signal,
+          onEvent: (e) => {
+            if (!sender.isDestroyed()) sender.send("runProgress", id, e);
+          },
+        });
+      } finally {
+        if (runs.get(id) === ctl) runs.delete(id);
+      }
+    }
+    case "cancelRun":
+      runs.get(a)?.abort();
+      return null;
     case "route":
       // Which provider would run this model, so the Run page can say what tools it has.
       return providers.route(a as ProviderId, b);
@@ -640,6 +666,7 @@ else {
     win.focus();
   });
   app.on("window-all-closed", () => app.quit());
+  app.on("before-quit", stopAllRuns);
   app.whenReady().then(() => {
     protocol.handle("marktheme", (request) =>
       themeResponse(themes, request.url),
@@ -695,6 +722,7 @@ else {
         nodeIntegration: false,
       },
     });
+    win.on("closed", stopAllRuns);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (e) => e.preventDefault());
     // Zoom scales only the document, through CSS. Clear any page zoom an
