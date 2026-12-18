@@ -375,23 +375,37 @@ try {
     assert.ok(col.write <= Math.max(0.75 * col.article, 640) + 2, "the floor is 640 visual px, not more: " + JSON.stringify(col));
     // Clicking a word puts the caret inside it at +4 and −3, in both modes.
     const clickWord = async (word) => {
-      const at = await p.evaluate((word) => {
-        const host = document.querySelector("article > #write, article > #source");
-        const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-        for (let n; (n = walk.nextNode()); ) {
-          const i = n.data.indexOf(word);
-          if (i < 0) continue;
-          n.parentElement.scrollIntoView({ block: "center" });
-          const r = document.createRange();
-          r.setStart(n, i + 1);
-          r.setEnd(n, i + word.length - 1);
-          const b = r.getBoundingClientRect();
-          return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      // The editor may still be laying out (a fresh CodeMirror measures its lines, and
+      // scrolling renders new ones), so aim only once the word has held still for two frames.
+      const at = await p.evaluate(async (word) => {
+        const frame = () => new Promise((r) => requestAnimationFrame(r));
+        const find = (scroll) => {
+          const host = document.querySelector("article > #write, article > #source");
+          const walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+          for (let n; (n = walk.nextNode()); ) {
+            const i = n.data.indexOf(word);
+            if (i < 0) continue;
+            if (scroll) n.parentElement.scrollIntoView({ block: "center" });
+            const r = document.createRange();
+            r.setStart(n, i + 1);
+            r.setEnd(n, i + word.length - 1);
+            const b = r.getBoundingClientRect();
+            return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+          }
+        };
+        let last = find(true);
+        for (let tries = 0; tries < 60; tries++) {
+          await frame();
+          await frame();
+          const now = find(false);
+          if (now && last && now.x === last.x && now.y === last.y) return now;
+          last = now ?? find(true);
         }
+        return last;
       }, word);
-      await p.waitForTimeout(50);
       await p.mouse.click(at.x, at.y);
-      await p.waitForTimeout(80);
+      // The caret lands on mouseup; let the editor finish handling the click before reading it.
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       return p.evaluate((word) => {
         const sel = getSelection();
         const text = sel.anchorNode?.textContent ?? "";
@@ -407,7 +421,6 @@ try {
       assert.ok(hit.ok, `Rendered caret at ${level}: ${JSON.stringify(hit)}`);
       await p.keyboard.press("ControlOrMeta+/");
       await p.waitForSelector(".cm-content");
-      await p.waitForTimeout(100);
       hit = await clickWord("fields");
       assert.ok(hit.ok, `Source caret at ${level}: ${JSON.stringify(hit)}`);
       await p.keyboard.press("ControlOrMeta+/");
@@ -481,9 +494,12 @@ try {
     await p.waitForFunction(() =>
       window.session.workspaces[0].docs.find((d) => d.path.endsWith("fields.md"))?.text.includes("Fields list"),
     );
-    // History is stored outside the skill folder and survives a reload.
-    await p.waitForTimeout(900);
-    assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].checkpoints.length === 1));
+    // History is stored outside the skill folder and survives a reload. Saving waits for
+    // 800ms of quiet, so wait for the save itself rather than a fixed time.
+    await p.waitForFunction(() => {
+      const h = JSON.parse(sessionStorage.histories || "{}")["/skills/invoice-extractor"];
+      return h?.steps.length === document.querySelectorAll(".steps li").length && h.checkpoints.length === 1;
+    });
     await p.reload();
     await p.waitForSelector(".skill-switch");
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
@@ -495,7 +511,10 @@ try {
     await p.locator(".ProseMirror").click();
     await p.keyboard.press("ControlOrMeta+End");
     await p.keyboard.type(" again");
-    await p.waitForTimeout(900);
+    // Once the history holding this edit is saved, it must still have the checkpoint.
+    await p.waitForFunction(() =>
+      JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].steps.some((s) => s.after?.includes("again")),
+    );
     assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].checkpoints.length === 1));
     // Commit writes both files and clears local history.
     await p.click(".side-actions .primary");
@@ -507,8 +526,7 @@ try {
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/fields.md"].includes("Fields list"));
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
     await p.locator(".steps", { hasText: "No changes since the last commit" }).waitFor();
-    await p.waitForTimeout(900);
-    assert.equal(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"]), undefined);
+    await p.waitForFunction(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"] === undefined);
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Switch to a prompt file through the switcher, then flip back.
     await p.evaluate(() => (window.pickResult = { root: "/prompts/support-reply.txt", kind: "prompt" }));
