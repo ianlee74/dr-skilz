@@ -2012,7 +2012,7 @@ try {
     await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
     sent = await p.evaluate(() => window.runs.at(-1));
     assert.deepEqual([sent.mode, "tools" in sent, "mocks" in sent, sent.scripts], ["live", false, false, true]);
-    await run.getByText("Claude Code doesn't report its tool calls.").waitFor();
+    await run.getByText("Claude Code doesn't report its tool calls in detail; see the log.").waitFor();
     assert.equal(await run.locator("pre.answer").innerText(), "Answer from Claude Code.");
     // On OpenAI or Ollama it's a plain chat: no tools, no scripts and nothing to consent to.
     await p.evaluate(() => (window.routeAs = "openai"));
@@ -2345,6 +2345,39 @@ try {
     await p.waitForSelector(".ProseMirror");
     await p.keyboard.press("ControlOrMeta+/");
     await p.waitForSelector("#source .cm-content");
+    // #56: a skill with no scripts/ on Claude Code still asks before live tools, and runs with its unsaved edits.
+    await p.evaluate(() => {
+      window.pickResult = { root: "/skills/code-review", kind: "skill" };
+      window.routeAs = "claude-code";
+    });
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    await p.locator(".switcher button", { hasText: "Open skill folder" }).click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("code-review"));
+    await p.waitForSelector(".ProseMirror");
+    await p.click(".ProseMirror");
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.type(" Check tests first.");
+    await p.locator("header .crumb b").waitFor();
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    const cr = p.locator(".view.run");
+    await cr.getByText("Claude Code runs with its own tools", { exact: false }).waitFor();
+    await cr.getByLabel("Input").fill("Review this change");
+    let crBefore = await p.evaluate(() => window.runs.length);
+    await cr.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.equal(await p.locator("#confirm-title").innerText(), "Let this run use live tools?");
+    assert.match(
+      await p.locator("dialog.confirm").innerText(),
+      /Claude Code can edit files and run commands on this computer\. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder\. This isn't a security sandbox: only allow skills you trust\./,
+    );
+    await p.getByRole("button", { name: "Allow live tools" }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, crBefore);
+    const crSent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([crSent.root, crSent.live, crSent.scripts, crSent.mode], ["/skills/code-review", true, true, "live"]);
+    assert.match(crSent.files["SKILL.md"], /Check tests first\./, "the unsaved edit is sent");
+    assert.doesNotMatch(await p.evaluate(() => window.disk["/skills/code-review/SKILL.md"]), /Check tests first/, "and not saved");
+    await cr.getByText("Claude Code doesn't report its tool calls in detail; see the log.").waitFor();
     console.log("Renderer passed");
   } catch (e) {
     console.log("FAIL:", e.stack?.slice(0, 1500));

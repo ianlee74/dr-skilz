@@ -5866,8 +5866,11 @@ function suiteOf(w: Workspace): { suite: Suite | null; problem: string } {
 }
 /** The risky tools a live run would offer: web_fetch, run_script when there are scripts, and declared tools with a script. */
 function riskyTools(w: Workspace, suite: Suite | null, files: Record<string, string>, via: string) {
+  // Claude Code and Codex can edit files and run commands for any skill or folder, so their
+  // live tools are offered whether or not there's a scripts/ folder (#56). Prompts run without tools.
+  if (via === "claude-code" || via === "codex") return { web: false, scripts: w.kind === "prompt" ? [] : [via === "claude-code" ? "Bash" : "shell commands"] };
   // OpenAI and Ollama run as a plain chat, so nothing can run there.
-  const canScript = via === "anthropic" || via === "claude-code" || via === "codex";
+  const canScript = via === "anthropic";
   const scripts = canScript && w.kind !== "prompt" && Object.keys(files).some((f) => f.startsWith("scripts/")) ? ["run_script"] : [];
   if (via !== "anthropic") return { web: false, scripts };
   for (const t of suite?.tools ?? []) if (t !== "web_fetch" && t.script) scripts.push(t.name);
@@ -5914,9 +5917,12 @@ async function runOnce(w: Workspace) {
       if (liveOk.has(w.id)) live = true;
       else {
         const can = [risky.web && "fetch web pages with web_fetch", risky.scripts.length && `run scripts from scripts/ (${risky.scripts.join(", ")})`].filter(Boolean);
+        const cliName = via === "claude-code" || via === "codex" ? ROUTE_LABEL[via] : "";
         const choice = await confirm({
           title: "Let this run use live tools?",
-          detail: `The model can ${can.join(", and ")} on this computer. Scripts run in a temporary copy of the skill folder, with a 30-second limit and no API keys in their environment. Anything these tools do is real, and web pages can try to steer the model. This isn't a security sandbox: only allow skills you trust.`,
+          detail: cliName
+            ? `${cliName} can edit files and run commands on this computer. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder. This isn't a security sandbox: only allow skills you trust.`
+            : `The model can ${can.join(", and ")} on this computer. Scripts run in a temporary copy of the skill folder, with a 30-second limit and no API keys in their environment. Anything these tools do is real, and web pages can try to steer the model. This isn't a security sandbox: only allow skills you trust.`,
           focus: 2,
           buttons: [{ label: "Cancel" }, { label: "Run without live tools" }, { label: "Allow live tools", kind: "primary" }],
         });
@@ -6252,7 +6258,7 @@ function RunView({ w }: { w: Workspace }) {
             </p>
           ))}
           {cli ? (
-            <p className="hint">{ROUTE_LABEL[r.via]} doesn't report its tool calls.</p>
+            <p className="hint">{ROUTE_LABEL[r.via]} doesn't report its tool calls in detail; see the log.</p>
           ) : (
             <>
               <h3>Tool calls ({r.tools.length})</h3>
