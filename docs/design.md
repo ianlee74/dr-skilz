@@ -115,11 +115,10 @@ Three ways to change text, all available:
 - Mocked runs use the suite's mocks, plus a chosen case's mocks first, and never run scripts or live tools. On Claude Code, Codex, OpenAI or Ollama the page turns Mocked off and says why. Run results stay in memory until the app closes.
 
 ### Version history (local, not in the source)
-- **Undo history:** long, covers both user and assistant edits.
-- **Checkpoints:** manual, labelled.
-- Versions carry **test scores** so you can compare and roll back to the better one.
-- For a skill, a version is a snapshot of **all files in the folder**.
-- **Commit** writes the current version to the source file(s), then **deletes** the local history.
+- **Undo history:** long, covers both user and assistant edits. Commit clears it.
+- **Versions** (#44): a snapshot of **all files in the folder**, saved at each checkpoint (manual, labelled), commit, finished review and finished test run. A version carries the review scores and per-case test results of that moment, so any two can be compared and the better one restored. Each file text is stored once; up to 100 versions, dropping the oldest non-commit versions first. Versions survive commit.
+- **History mode** (Ctrl/Cmd+Shift+H, or Compare with now on a version) compares version A with version B (or now) across the whole skill: the sidebar has an A/B card and Timeline | Files tabs (files marked M/A/D, with a Changed only filter); Edit shows a read-only side-by-side diff, Review the scores at A and B with a chart, Tests the pass rate, cost, time and each case per setup. See [0044](decisions/0044-suite-history.md).
+- **Commit** writes the current version to the source file(s), clears the undo list and saves a commit version.
 - Stored in app data, never in the source folder.
 - **External changes** (for example a `git pull`) while local history exists: keep the history, show the conflict, and ask whether to commit or discard.
 

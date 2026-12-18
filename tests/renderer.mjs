@@ -509,13 +509,44 @@ try {
     await p.keyboard.press(lineEnd);
     await p.keyboard.type(" list");
     await p.waitForTimeout(100);
+    // The sidebar's Timeline tab lists versions, each with Compare with now (#44).
+    await p.getByRole("tab", { name: "Timeline" }).click();
+    await p.locator(".timeline .version", { hasText: "first draft" }).waitFor();
+    await p.getByRole("tab", { name: "Files" }).click();
+    await p.locator(".node", { hasText: "fields.md" }).waitFor();
+    // History mode compares the checkpoint with now across the whole skill.
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
-    await p.locator(".checkpoints li", { hasText: "first draft" }).locator("input").check();
-    await p.waitForSelector(".compare");
-    assert.match(await p.locator(".compare h3").innerText(), /first draft → Now/);
+    await p.locator(".checkpoints li", { hasText: "first draft" }).getByRole("button", { name: "Compare with now" }).click();
+    await p.waitForSelector(".hm-side");
+    assert.match(await p.locator(".ab-card").innerText(), /A\s+first draft[\s\S]*B\s+Now/);
+    await p.waitForSelector(".hm-edit .side-diff");
+    assert.match(await p.locator(".hm-bar").innerText(), /1 file changed · \+1 −1/);
+    assert.match(await p.locator(".hm-crumb").innerText(), /references\/fields\.md/);
+    assert.equal(await p.locator(".side-diff .line.a.del").first().innerText(), "1\n# Fields");
+    assert.equal(await p.locator(".side-diff .line.b.add").first().innerText(), "1\n# Fields list");
     if (process.env.HISTORY_SCREENSHOT) await p.screenshot({ path: process.env.HISTORY_SCREENSHOT });
-    assert.match(await p.locator(".compare").innerText(), /references\/fields\.md/);
-    assert.match(await p.locator(".compare .diff").first().innerText(), /\+ # Fields list/);
+    // The Files tab marks what changed from A to B, and can hide the rest.
+    await p.getByRole("tab", { name: /Files · 1 changed/ }).click();
+    assert.match(await p.locator(".hm-files .st-M").innerText(), /^fields\.md\s+\+1\s+−1\s+M$/);
+    assert.ok((await p.locator(".hm-files .st-same").count()) > 0);
+    await p.locator(".hm-files .changed-only input").check();
+    assert.equal(await p.locator(".hm-files .node.leaf").count(), 1);
+    // Swap, and moving B onto A, change what's compared.
+    await p.locator(".hm-head button", { hasText: "Swap" }).click();
+    assert.match(await p.locator(".ab-card").innerText(), /A\s+Now[\s\S]*B\s+first draft/);
+    await p.locator(".hm-head button", { hasText: "Swap" }).click();
+    await p.getByRole("tab", { name: "Timeline" }).click();
+    await p.getByRole("button", { name: "Set B to first draft" }).click();
+    assert.match(await p.locator(".hm-bar").innerText(), /No files changed/);
+    await p.getByRole("button", { name: "Set B to Now" }).click();
+    // Review and Tests compare scores; with none saved yet they say so.
+    await p.getByRole("button", { name: "Tests", exact: true }).click();
+    await p.locator(".hm-tests", { hasText: "Neither version has test results" }).waitFor();
+    await p.getByRole("button", { name: "Review", exact: true }).click();
+    await p.locator(".hm-review", { hasText: "Not reviewed at this version." }).waitFor();
+    await p.locator(".hm-head button", { hasText: "Exit" }).click();
+    await p.waitForSelector(".hm-side", { state: "detached" });
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
     await p.locator(".checkpoints li", { hasText: "first draft" }).getByRole("button", { name: "Restore" }).click();
     await p.waitForSelector("dialog.confirm[open]");
     await p.keyboard.press("Enter");
@@ -533,7 +564,7 @@ try {
     // 800ms of quiet, so wait for the save itself rather than a fixed time.
     await p.waitForFunction(() => {
       const h = JSON.parse(sessionStorage.histories || "{}")["/skills/invoice-extractor"];
-      return h?.steps.length === document.querySelectorAll(".steps li").length && h.checkpoints.length === 1;
+      return h?.steps.length === document.querySelectorAll(".steps li").length && h.versions.some((v) => v.label === "first draft");
     });
     await p.reload();
     await p.waitForSelector(".skill-switch");
@@ -550,18 +581,23 @@ try {
     await p.waitForFunction(() =>
       JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].steps.some((s) => s.after?.includes("again")),
     );
-    assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].checkpoints.length === 1));
-    // Commit writes both files and clears local history.
+    assert.ok(await p.evaluate(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"].versions.some((v) => v.label === "first draft")));
+    // Commit writes both files, clears the undo list and keeps the versions, adding one for the commit.
     await p.click(".side-actions .primary");
     await p.waitForSelector("dialog.confirm[open]");
-    assert.match(await p.locator("#confirm-detail").innerText(), /Local history \(\d+ changes and 1 checkpoint\) is cleared/);
+    assert.match(await p.locator("#confirm-detail").innerText(), /The undo list \(\d+ changes\) is cleared; versions stay in History/);
     assert.match(await p.locator(".confirm-list").innerText(), /references\/notes\.md\s+new file/);
     await p.keyboard.press("Enter");
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/notes.md"]?.includes("First note"));
     await p.waitForFunction(() => window.disk["/skills/invoice-extractor/references/fields.md"].includes("Fields list"));
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
     await p.locator(".steps", { hasText: "No changes since the last commit" }).waitFor();
-    await p.waitForFunction(() => JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"] === undefined);
+    await p.locator(".checkpoints li", { hasText: "Committed 2 files" }).waitFor();
+    assert.ok(await p.locator(".checkpoints li", { hasText: "first draft" }).isVisible());
+    await p.waitForFunction(() => {
+      const h = JSON.parse(sessionStorage.histories)["/skills/invoice-extractor"];
+      return h?.steps.length === 0 && h.versions.at(-1).kind === "commit" && h.versions.some((v) => v.label === "first draft");
+    });
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
     // Switch to a prompt file through the switcher, then flip back.
     await p.evaluate(() => (window.pickResult = { root: "/prompts/support-reply.txt", kind: "prompt" }));
@@ -1023,6 +1059,15 @@ try {
     assert.equal(await p.evaluate(() => JSON.stringify(window.lastChat)), lastSent);
     assert.equal(await p.locator(".scorecard .overall b").innerText(), "4.7");
     assert.equal(await historyRows.count(), 1, "a review of unchanged text adds no history");
+    // The review saved a version, and History mode shows its score beside A's (#44).
+    await p.keyboard.press("ControlOrMeta+Shift+H");
+    await p.waitForSelector(".hm-review");
+    assert.equal(await p.locator(".hm-score.b strong").innerText(), "4.7");
+    assert.match(await p.locator(".hm-table").innerText(), /Overall\s+\S+\s+4\.7/);
+    assert.match(await p.locator(".hm-timeline").innerText(), /R 4\.7/);
+    await p.keyboard.press("ControlOrMeta+Shift+H");
+    await p.waitForSelector(".hm-side", { state: "detached" });
+    await p.locator(".view.review .score-history").waitFor();
     // Review comments are listed with their status and shown beside the text in the editor.
     const skillText = () =>
       p.evaluate(() => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text);
@@ -1413,6 +1458,16 @@ try {
     assert.match(await p.locator(".matrix tfoot").innerText(), /Pass rate\s+Avg cost per run\s+Avg time\s+kept cases only\s+50%\s+\$0\.000[12]\s+1\.2s\s+best value\s+50%/);
     assert.match(await p.locator(".tests-table > .warn").innerText(), /2 runs couldn't complete/);
     assert.match(await p.locator(".metrics").innerText(), /50%[\s\S]*\$0\.000[12][\s\S]*1\.2s[\s\S]*1\.1k[\s\S]*Claude Haiku 5\.5 · low · 2 runs/);
+    // The run saved a version with its results; History mode shows them beside A's (#44).
+    await p.waitForFunction(() => JSON.parse(sessionStorage.histories || "{}")["/skills/invoice-extractor"]?.versions.at(-1)?.kind === "tests");
+    await p.keyboard.press("ControlOrMeta+Shift+H");
+    await p.locator(".hm-tests .hm-table").waitFor();
+    assert.match(await p.locator(".hm-figs").innerText(), /Pass rate[\s\S]*50%/);
+    assert.match(await p.locator(".hm-tests .hm-table").innerText(), /ACME invoice[\s\S]*Trigger tests/);
+    assert.match(await p.locator(".hm-timeline").innerText(), /Test run[\s\S]*T 50%/);
+    if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + "/tests.png" });
+    await p.keyboard.press("ControlOrMeta+Shift+H");
+    await p.locator(".view.tests").waitFor();
     // A failing case is diagnosed: here the test is wrong, and the fix can be applied and rerun alone.
     await matrixRow("Blank").getByText("TEST").waitFor();
     assert.match(await matrixRow("Blank").innerText(), /0%\s+0%\s+TEST\s+Answers without an invoice/);

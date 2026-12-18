@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useLayoutEffect, useRef } from "react";
+import { Fragment, useLayoutEffect, useRef } from "react";
 import { confirm, ConfirmDialog, isAsking } from "./confirm";
 import {
   Menu,
@@ -40,6 +40,8 @@ import {
   Archive,
   ArchiveRestore,
   Trash2,
+  Flag,
+  GitCommitHorizontal,
 } from "lucide-react";
 import {
   dirty,
@@ -67,7 +69,8 @@ import {
   type Tree,
 } from "./model";
 import { tasks, typingElsewhere, type Controller, type Mark } from "./editor";
-import { blank, record, stateAfter, checkpoint, changedFiles, type History, type Checkpoint } from "./history";
+import { blank, record, stateAfter, checkpoint, addVersion, filesOf, normalize, statusOf as fileStatus, type History, type NewVersion, type Version, type VersionReview, type VersionTests } from "./history";
+import { sideBySide, tally, testTable, headline, type Cell } from "./versions";
 import { diffLines, counts, hunks } from "./diff";
 import { cost, money, type Profile } from "./profiles";
 import {
@@ -88,7 +91,7 @@ import {
   type CommentStatus,
 } from "./review";
 import { estimate, sections, skillParts, perRun } from "./tokens";
-import { addEntry, changeOf, chart, entryOf, sameSetup, HISTORY_FILES, type HistoryEntry } from "./scores";
+import { addEntry, changeOf, chart, entryOf, sameSetup, hashText, HISTORY_FILES, type HistoryEntry } from "./scores";
 import {
   afterReview,
   limitHit,
@@ -260,9 +263,15 @@ let settings = false,
   notes: { version: string; text: string } | null = null;
 const histories = new Map<string, History>();
 const histTimers = new Map<string, number>();
-let picked: string[] = [],
-  currentFiles: Record<string, string> | null = null,
+let currentFiles: Record<string, string> | null = null,
+  currentRoot = "",
   cpLabel = "";
+/** History mode, per workspace: the two versions compared ("now" is the files as they are), and what the sidebar shows. */
+type Compare = { a: string; b: string; tab: "timeline" | "files"; rel: string; changedOnly: boolean };
+const compares = new Map<string, Compare>();
+const NOW = "now";
+/** The sidebar's list outside History mode. */
+let sideTab: "files" | "timeline" = "files";
 type Card = Suggestion & { state?: "applied" | "rejected" | "missing"; docId: string };
 // `catalog` is every model the providers offer, merged with the profiles; `profiles` is the
 // profiled rows of it (with the catalog's merged prices), for the pickers and cost tables.
@@ -380,7 +389,7 @@ function storeHistory(w: Workspace, h: History) {
   histTimers.set(
     w.id,
     window.setTimeout(() => {
-      const empty = !h.steps.length && !h.checkpoints.length;
+      const empty = !h.steps.length && !h.versions.length;
       call("history", w.root, empty ? null : h).catch(fail);
     }, 800),
   );
@@ -394,7 +403,7 @@ function loadHistory(w: Workspace) {
     p = call("history", w.root)
       .catch(() => null)
       .then((h: History | null) => {
-        if (!histories.has(w.id)) histories.set(w.id, h ?? blank());
+        if (!histories.has(w.id)) histories.set(w.id, normalize(h));
         historyLoads.delete(w.id);
       });
     historyLoads.set(w.id, p);
@@ -599,9 +608,7 @@ async function commit() {
   const list = w.docs.filter((d) => dirty(d) || d.created);
   if (!list.length) return;
   const h = historyOf(w);
-  const kept = [h.steps.length && plural(h.steps.length, "change"), h.checkpoints.length && plural(h.checkpoints.length, "checkpoint")]
-    .filter(Boolean)
-    .join(" and ");
+  const kept = h.steps.length ? plural(h.steps.length, "change") : "";
   const rows = list.map((d) => {
     const c = counts(diffLines(d.created ? "" : d.base, d.text));
     return {
@@ -614,7 +621,7 @@ async function commit() {
     title: `Commit ${plural(list.length, "file")} to ${w.name}?`,
     detail:
       "Writes your changes to the files on disk." +
-      (kept ? ` Local history (${kept}) is cleared.` : ""),
+      (kept ? ` The undo list (${kept}) is cleared; versions stay in History.` : ""),
     list: rows,
     focus: 1,
     buttons: [{ label: "Cancel" }, { label: "Commit", kind: "primary" }],
@@ -635,8 +642,8 @@ async function commit() {
   }
   void refreshTree();
   persist();
-  storeHistory(w, blank());
-  picked = [];
+  storeHistory(w, { ...historyOf(w), steps: [] });
+  await saveVersion(w, { kind: "commit", label: "Committed " + plural(list.length, "file"), metrics: w.metrics });
   draw();
 }
 async function discard(d = current()) {
@@ -823,6 +830,8 @@ export async function command(cmd: string, args: string[] = []) {
       return openSwitcher();
     case "Previous Skill":
       return previousSkill();
+    case "History Mode":
+      return toggleCompare();
     case "Close Skill":
       return closeSkill();
     case "New Skill…":
@@ -938,6 +947,7 @@ window.addEventListener(
       ",": "Settings…",
       B: "Sidebar",
       A: "Assistant",
+      H: "History Mode",
       q: "Quit",
     };
     const cmd = e.key === "F11" ? "Full Screen" : mod ? map[e.key] : undefined;
@@ -1327,7 +1337,15 @@ function Sidebar({ w }: { w: Workspace }) {
           </button>
         ))}
       </nav>
-      <Files w={w} />
+      <div role="tablist" aria-label="Sidebar list" className="side-tabs">
+        <button role="tab" aria-selected={sideTab === "files"} onClick={() => ((sideTab = "files"), draw())}>
+          Files
+        </button>
+        <button role="tab" aria-selected={sideTab === "timeline"} onClick={() => ((sideTab = "timeline"), void loadHistory(w).then(draw))}>
+          Timeline
+        </button>
+      </div>
+      {sideTab === "files" ? <Files w={w} /> : <TimelineList w={w} />}
       <div className="side-actions">
         <button className="primary" disabled={!n} onClick={() => void commit()}>
           {n ? "Commit " + plural(n, "file") : "Committed"}
@@ -1363,6 +1381,18 @@ async function refreshCurrent() {
   const w = ws();
   if (!w) return;
   currentFiles = await snapshotFiles(w);
+  currentRoot = w.root;
+  draw();
+}
+/** Saves a version of every file as it is now (see addVersion). */
+async function saveVersion(w: Workspace, v: Omit<NewVersion, "files">) {
+  await loadHistory(w);
+  const files = await snapshotFiles(w);
+  storeHistory(w, addVersion(historyOf(w), { ...v, files }));
+  if (ws() === w) {
+    currentFiles = files;
+    currentRoot = w.root;
+  }
   draw();
 }
 const evalsRel = (w: Workspace) => (w.kind === "prompt" ? nameOf(w.root) + ".evals.yaml" : "evals/cases.yaml");
@@ -1411,6 +1441,7 @@ async function makeCheckpoint() {
   storeHistory(w, checkpoint(historyOf(w), cpLabel, files, w.metrics));
   cpLabel = "";
   currentFiles = files;
+  currentRoot = w.root;
   draw();
 }
 async function restoreFiles(w: Workspace, files: Record<string, string | null>, label: string, dropCreated = false) {
@@ -1422,16 +1453,14 @@ async function restoreFiles(w: Workspace, files: Record<string, string | null>, 
   changed();
   void refreshCurrent();
 }
-async function restoreCheckpoint(cp: Checkpoint) {
-  const w = ws();
-  if (!w) return;
+async function restoreVersion(w: Workspace, v: Version) {
   const choice = await confirm({
-    title: `Restore “${cp.label}”?`,
-    detail: "Your files go back to this checkpoint. Nothing is written to disk until you commit, and you can undo this from History.",
+    title: `Restore “${v.label}”?`,
+    detail: "Your files go back to this version. Nothing is written to disk until you commit, and you can undo this from History.",
     focus: 1,
     buttons: [{ label: "Cancel" }, { label: "Restore", kind: "primary" }],
   });
-  if (choice === 1) await restoreFiles(w, cp.files, "restored " + cp.label, true);
+  if (choice === 1) await restoreFiles(w, filesOf(historyOf(w), v), "restored " + v.label, true);
 }
 async function restoreStep(id: string, when: number) {
   const w = ws();
@@ -1447,82 +1476,619 @@ async function restoreStep(id: string, when: number) {
 const timeOf = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const whenOf = (t: number) =>
   new Date(t).toDateString() === new Date().toDateString() ? timeOf(t) : dateOf(t) + ", " + timeOf(t);
-function Delta({ a, b, label, fmt, lower }: { a?: number; b?: number; label: string; fmt: (n: number) => string; lower?: boolean }) {
-  if (a === undefined || b === undefined) return null;
-  const better = lower ? b < a : b > a;
+// History mode ---------------------------------------------------------------
+// Compares two versions of the whole skill (files, review scores, test results); "now" is the files as they are.
+const KIND_NAME: Record<Version["kind"], string> = { checkpoint: "Checkpoint", commit: "Commit", review: "Review", tests: "Test run" };
+const KIND_ICON: Record<Version["kind"], typeof PencilLine> = { checkpoint: Flag, commit: GitCommitHorizontal, review: ClipboardCheck, tests: FlaskConical };
+const findVersion = (w: Workspace, id: string) => historyOf(w).versions.find((v) => v.id === id);
+/** The files as they are: the last snapshot of the folder with the open docs' text over it. */
+function nowFiles(w: Workspace): Record<string, string> {
+  const out = currentRoot === w.root && currentFiles ? { ...currentFiles } : {};
+  for (const d of w.docs) {
+    const rel = relOf(w, d);
+    if (d.removed) delete out[rel];
+    else out[rel] = d.text;
+  }
+  return out;
+}
+function ensureNow(w: Workspace) {
+  if (currentRoot !== w.root || !currentFiles) void refreshCurrent();
+}
+function filesAt(w: Workspace, id: string): Record<string, string> {
+  if (id === NOW) return nowFiles(w);
+  const v = findVersion(w, id);
+  return v ? filesOf(historyOf(w), v) : {};
+}
+const labelAt = (w: Workspace, id: string) => (id === NOW ? "Now" : findVersion(w, id)?.label ?? "Removed version");
+/** Where a version sits in time, for ordering A and B; now is last. */
+const orderAt = (w: Workspace, id: string) => (id === NOW ? Infinity : findVersion(w, id)?.time ?? 0);
+const sameText = (a: Record<string, string>, b: Record<string, string>) =>
+  Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k]);
+/** A file's review scores at a version: the ones saved with it, or a score-history entry for the same text. */
+function reviewAt(w: Workspace, id: string, rel: string): VersionReview | undefined {
+  const saved = id === NOW ? undefined : findVersion(w, id)?.reviews?.[rel];
+  if (saved) return saved;
+  const text = filesAt(w, id)[rel];
+  const list = scoreHistory()[w.root + "|" + rel];
+  if (text === undefined || !Array.isArray(list)) return undefined;
+  const h = hashText(text);
+  const e = list.filter((x) => x.text === h).sort((x, y) => y.at - x.at)[0];
+  return e && { overall: e.overall, scores: e.scores, target: e.target, model: e.model, comments: -1 };
+}
+/** Test results at a version; for now, this session's run, or the latest version's when the files haven't changed since. */
+function testsAt(w: Workspace, id: string): VersionTests | undefined {
+  if (id !== NOW) return findVersion(w, id)?.tests;
+  const t = testResults.get(w.id);
+  const suite = suiteOf(w).suite;
+  if (t && suite) return tally(keptResults(t.results, suite), setupName, suite.runs, false, t.at);
+  const last = historyOf(w).versions.at(-1);
+  return last?.tests && sameText(filesOf(historyOf(w), last), nowFiles(w)) ? last.tests : undefined;
+}
+function enterCompare(w: Workspace, a?: string, b = NOW) {
+  const h = historyOf(w);
+  const commit = [...h.versions].reverse().find((v) => v.kind === "commit");
+  const first = a ?? commit?.id ?? h.versions.at(-1)?.id ?? NOW;
+  compares.set(w.id, { a: first, b, tab: "timeline", rel: "", changedOnly: false });
+  if (w.view === "history" || w.view === "run" || w.view === "cost") w.view = "edit";
+  void refreshCurrent();
+  draw();
+}
+function exitCompare(w: Workspace) {
+  compares.delete(w.id);
+  draw();
+}
+function toggleCompare() {
+  const w = ws();
+  if (!w) return;
+  if (compares.has(w.id)) exitCompare(w);
+  else void loadHistory(w).then(() => enterCompare(w));
+}
+function setMarker(w: Workspace, which: "a" | "b", id: string) {
+  const c = compares.get(w.id);
+  if (!c) return;
+  c[which] = id;
+  draw();
+}
+function swapMarkers(w: Workspace) {
+  const c = compares.get(w.id);
+  if (!c) return;
+  [c.a, c.b] = [c.b, c.a];
+  draw();
+}
+const fmtScore = (n: number | null | undefined) => (n == null ? "—" : n.toFixed(1));
+const fmtPct = (n: number | null | undefined) => (n == null ? "—" : Math.round(n * 100) + "%");
+/** The R and T chips: the main file's review score and the test pass rate at a version. */
+function VersionChips({ w, id }: { w: Workspace; id: string }) {
+  const rel = mainRel(w);
+  const r = reviewAt(w, id, rel);
+  const t = headline(testsAt(w, id), w.target);
+  if (!r && !t) return null;
   return (
-    <div className="delta">
-      <small>{label}</small>
-      <span>
-        {fmt(a)} → <b className={a === b ? "" : better ? "good" : "bad"}>{fmt(b)}</b>
-      </span>
+    <span className="chips">
+      {r && (
+        <span className="chip review" title={`Review score of ${rel}`}>
+          R {fmtScore(r.overall)}
+        </span>
+      )}
+      {t && (
+        <span className="chip tests" title={`Test pass rate on ${t.label}`}>
+          T {fmtPct(t.pass)}
+        </span>
+      )}
+    </span>
+  );
+}
+/** The Timeline tab outside History mode: each version offers Compare with now. */
+function TimelineList({ w }: { w: Workspace }) {
+  const list = [...historyOf(w).versions].reverse();
+  if (!list.length)
+    return <p className="timeline-empty">No versions yet. Saving a checkpoint, committing, reviewing or running tests saves one.</p>;
+  return (
+    <ul className="timeline">
+      {list.map((v) => {
+        const Icon = KIND_ICON[v.kind];
+        return (
+          <li key={v.id} className={"version " + v.kind}>
+            <Icon size={14} aria-hidden="true" />
+            <div>
+              <strong>{v.label}</strong>
+              <small>
+                {whenOf(v.time)} · {KIND_NAME[v.kind]}
+              </small>
+              <VersionChips w={w} id={v.id} />
+              <button className="compare-now" onClick={() => enterCompare(w, v.id)}>
+                <ArrowLeftRight size={13} />
+                Compare with now
+              </button>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+function Marker({ which }: { which: "A" | "B" }) {
+  return <span className={"marker " + which.toLowerCase()}>{which}</span>;
+}
+/** The sidebar in History mode. */
+function CompareSide({ w, c }: { w: Workspace; c: Compare }) {
+  const h = historyOf(w);
+  const ids = [NOW, ...[...h.versions].reverse().map((v) => v.id)];
+  const lo = Math.min(ids.indexOf(c.a), ids.indexOf(c.b)),
+    hi = Math.max(ids.indexOf(c.a), ids.indexOf(c.b));
+  const fa = filesAt(w, c.a),
+    fb = filesAt(w, c.b);
+  const changed = [...new Set([...Object.keys(fa), ...Object.keys(fb)])].filter((r) => fileStatus(fa, fb, r)).length;
+  return (
+    <aside className="skill-side hm-side">
+      <button className="skill-switch compact" onClick={openSwitcher} aria-haspopup="dialog" title="Switch skill or prompt (Ctrl+P)">
+        <span>
+          <small>{kindLabel(w.kind)}</small>
+          <strong>{w.name}</strong>
+        </span>
+        <kbd>{api.mac ? "⌘P" : "Ctrl+P"}</kbd>
+      </button>
+      <nav aria-label="Skill views" className="icon-nav">
+        {NAV.map(([v, label, Icon]) => (
+          <button key={v} className={w.view === v ? "selected" : ""} aria-current={w.view === v} aria-label={label} title={label} onClick={() => setView(v)}>
+            <Icon size={16} />
+          </button>
+        ))}
+      </nav>
+      <div className="hm-head">
+        <strong>History</strong>
+        <button onClick={() => swapMarkers(w)} title="Swap A and B">
+          <ArrowLeftRight size={13} />
+          Swap
+        </button>
+        <button onClick={() => exitCompare(w)} title={`Leave History mode (${api.mac ? "⌘⇧H" : "Ctrl+Shift+H"})`}>
+          <X size={13} />
+          Exit
+        </button>
+      </div>
+      <div className="ab-card" aria-label="Compared versions">
+        {(["a", "b"] as const).map((k) => {
+          const v = c[k] === NOW ? undefined : findVersion(w, c[k]);
+          return (
+            <div key={k}>
+              <Marker which={k === "a" ? "A" : "B"} />
+              <span>{labelAt(w, c[k])}</span>
+              <small>{v ? whenOf(v.time) : pending(w) ? plural(pending(w), "uncommitted file") : "matches disk"}</small>
+            </div>
+          );
+        })}
+      </div>
+      <div role="tablist" aria-label="Sidebar list" className="side-tabs">
+        <button role="tab" aria-selected={c.tab === "timeline"} onClick={() => ((c.tab = "timeline"), draw())}>
+          Timeline
+        </button>
+        <button role="tab" aria-selected={c.tab === "files"} onClick={() => ((c.tab = "files"), draw())}>
+          Files {changed > 0 && <span className="changed-count">· {changed} changed</span>}
+        </button>
+      </div>
+      {c.tab === "timeline" ? (
+        <ol className="timeline hm-timeline">
+          {ids.map((id, i) => {
+            const v = id === NOW ? undefined : findVersion(w, id);
+            const Icon = v ? KIND_ICON[v.kind] : PencilLine;
+            const mark = id === c.a ? "A" : id === c.b ? "B" : null;
+            return (
+              <li key={id} className={(i >= lo && i <= hi ? "in-range" : "") + (mark ? " marked" : "")}>
+                <span className="rail">{mark ? <Marker which={mark} /> : <Icon size={13} aria-hidden="true" />}</span>
+                <div>
+                  <strong>{labelAt(w, id)}</strong>
+                  <small>{v ? `${whenOf(v.time)} · ${KIND_NAME[v.kind]}` : pending(w) ? plural(pending(w), "uncommitted file") : "Matches disk"}</small>
+                  <VersionChips w={w} id={id} />
+                </div>
+                <span className="set-marks">
+                  <button aria-pressed={c.a === id} aria-label={`Set A to ${labelAt(w, id)}`} title="Set A here" onClick={() => setMarker(w, "a", id)}>
+                    A
+                  </button>
+                  <button aria-pressed={c.b === id} aria-label={`Set B to ${labelAt(w, id)}`} title="Set B here" onClick={() => setMarker(w, "b", id)}>
+                    B
+                  </button>
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      ) : (
+        <CompareFiles w={w} c={c} fa={fa} fb={fb} />
+      )}
+      <div className="side-actions">
+        {(() => {
+          const v = c.a === NOW ? undefined : findVersion(w, c.a);
+          return (
+            <button disabled={!v} onClick={() => v && void restoreVersion(w, v)}>
+              Restore A
+            </button>
+          );
+        })()}
+        <button onClick={() => void makeCheckpoint()}>Checkpoint now</button>
+      </div>
+    </aside>
+  );
+}
+function lineCounts(a: string | undefined, b: string | undefined) {
+  return counts(diffLines(a ?? "", b ?? ""));
+}
+/** The Files tab in History mode: the tree of both versions' files, each marked with how it changed from A to B. */
+function CompareFiles({ w, c, fa, fb }: { w: Workspace; c: Compare; fa: Record<string, string>; fb: Record<string, string> }) {
+  const rels = [...new Set([...Object.keys(fa), ...Object.keys(fb)])];
+  const shown = c.changedOnly ? rels.filter((r) => fileStatus(fa, fb, r)) : rels;
+  const tree = buildTree(shown.map((rel) => ({ rel, dir: false, size: 0 })));
+  const pick = (rel: string) => {
+    c.rel = rel;
+    if (w.view !== "edit") setView("edit");
+    else draw();
+  };
+  const Node = ({ t, depth }: { t: Tree; depth: number }): React.ReactElement => {
+    if (t.dir)
+      return (
+        <li>
+          <div className="node dir" style={{ paddingLeft: 8 + depth * 14 }}>
+            {t.name}/
+          </div>
+          <ul>
+            {t.children.map((x) => (
+              <Node key={x.rel} t={x} depth={depth + 1} />
+            ))}
+          </ul>
+        </li>
+      );
+    const st = fileStatus(fa, fb, t.rel);
+    const n = st ? lineCounts(fa[t.rel], fb[t.rel]) : null;
+    return (
+      <li>
+        <button
+          className={"node leaf st-" + (st || "same") + (c.rel === t.rel && w.view === "edit" ? " selected" : "")}
+          style={{ paddingLeft: 22 + depth * 14 }}
+          title={t.rel}
+          onClick={() => pick(t.rel)}
+        >
+          <span className="name">{t.name}</span>
+          {n && (
+            <small>
+              {n.add > 0 && <span className="good">+{n.add}</span>} {n.del > 0 && <span className="bad">−{n.del}</span>}
+            </small>
+          )}
+          <b className="st" title={st === "M" ? "Changed from A to B" : st === "A" ? "Added after A" : st === "D" ? "Not in B" : "The same in A and B"}>
+            {st}
+          </b>
+        </button>
+      </li>
+    );
+  };
+  return (
+    <div className="files hm-files">
+      <div className="files-head">
+        <small>Files · A → B</small>
+        <label className="changed-only">
+          <input type="checkbox" checked={c.changedOnly} onChange={(e) => ((c.changedOnly = e.target.checked), draw())} /> Changed only
+        </label>
+      </div>
+      <ul className="tree">
+        {tree.map((t) => (
+          <Node key={t.rel} t={t} depth={0} />
+        ))}
+        {!tree.length && <li className="empty">{c.changedOnly ? "No files changed." : "No files."}</li>}
+      </ul>
     </div>
   );
 }
-function Compare({ a, b, aName, bName }: { a: Checkpoint | null; b: Checkpoint | null; aName: string; bName: string }) {
-  const fa = a?.files ?? currentFiles ?? {},
-    fb = b?.files ?? currentFiles ?? {};
-  const files = changedFiles(fa, fb);
-  const ma = a?.metrics ?? ws()?.metrics,
-    mb = b?.metrics ?? ws()?.metrics;
+/** A and B at the top of each page in History mode. */
+function CompareHead({ w, c, note }: { w: Workspace; c: Compare; note: string }) {
   return (
-    <div className="compare">
-      <h3>
-        {aName} → {bName}
-      </h3>
-      <div className="deltas">
-        <Delta a={ma?.pass} b={mb?.pass} label="Pass rate" fmt={(n) => Math.round(n * 100) + "%"} />
-        <Delta a={ma?.cost} b={mb?.cost} label="Cost per run" fmt={fmtMoney} lower />
-        <Delta a={ma?.tokens} b={mb?.tokens} label="Tokens" fmt={fmtTokens} lower />
-        <Delta a={ma?.time} b={mb?.time} label="Time" fmt={(n) => n.toFixed(1) + "s"} lower />
-      </div>
-      {!files.length && <p className="empty">No differences.</p>}
-      {files.map((rel) => {
-        const ops = diffLines(fa[rel] ?? "", fb[rel] ?? "");
-        const c = counts(ops);
-        return (
-          <details key={rel} open={files.length <= 3}>
-            <summary>
-              <span>{rel}</span>
-              <small>
-                {!(rel in fa) ? "added" : !(rel in fb) ? "removed" : ""} <span className="good">+{c.add}</span>{" "}
-                <span className="bad">−{c.del}</span>
-              </small>
-            </summary>
-            <pre className="diff">
-              {hunks(ops).map((o, i) => (
-                <div key={i} className={o.type}>
-                  {o.type === "add" ? "+ " : o.type === "del" ? "− " : o.type === "gap" ? "  ⋯ " : "  "}
-                  {o.text}
-                </div>
-              ))}
-            </pre>
-          </details>
-        );
-      })}
+    <div className="hm-bar">
+      <span className="pill a">
+        <Marker which="A" />
+        {labelAt(w, c.a)}
+      </span>
+      <span className="arrow">→</span>
+      <span className="pill b">
+        <Marker which="B" />
+        {labelAt(w, c.b)}
+      </span>
+      <small>{note}</small>
     </div>
+  );
+}
+function CompareEdit({ w, c }: { w: Workspace; c: Compare }) {
+  ensureNow(w);
+  const fa = filesAt(w, c.a),
+    fb = filesAt(w, c.b);
+  const rels = [...new Set([...Object.keys(fa), ...Object.keys(fb)])].sort();
+  const changed = rels.filter((r) => fileStatus(fa, fb, r));
+  const total = changed.reduce(
+    (t, r) => {
+      const n = lineCounts(fa[r], fb[r]);
+      return { add: t.add + n.add, del: t.del + n.del };
+    },
+    { add: 0, del: 0 },
+  );
+  const rel = c.rel && rels.includes(c.rel) ? c.rel : changed[0] ?? (rels.includes(mainRel(w)) ? mainRel(w) : rels[0]);
+  const rows = rel ? sideBySide(diffLines(fa[rel] ?? "", fb[rel] ?? "")) : [];
+  const n = rel ? lineCounts(fa[rel], fb[rel]) : { add: 0, del: 0 };
+  let ln = 0,
+    rn = 0;
+  const editable = c.b === NOW && rel && rel in fb;
+  return (
+    <main className="hm-view hm-edit" data-screen>
+      <CompareHead w={w} c={c} note={changed.length ? `${plural(changed.length, "file")} changed · +${total.add} −${total.del}` : "No files changed"} />
+      {!rel ? (
+        <p className="empty">There are no files to compare.</p>
+      ) : (
+        <>
+          <div className="hm-crumb">
+            <FileText size={13} />
+            <strong>{rel}</strong>
+            {fileStatus(fa, fb, rel) ? (
+              <small>
+                <span className="good">+{n.add}</span> <span className="bad">−{n.del}</span>
+              </small>
+            ) : (
+              <small>No changes</small>
+            )}
+            <span className="grow" />
+            {editable && (
+              <button
+                onClick={() => {
+                  exitCompare(w);
+                  void openFile(w.kind === "prompt" ? w.root : join(w.root, rel)).catch(fail);
+                }}
+              >
+                <PencilLine size={13} />
+                Edit this file
+              </button>
+            )}
+          </div>
+          <div className="side-diff" role="table" aria-label={`${rel}: A beside B`}>
+            <div className="side-head a" role="columnheader">
+              A · {labelAt(w, c.a)}
+              {!(rel in fa) && " (not in this version)"}
+            </div>
+            <div className="side-head b" role="columnheader">
+              B · {labelAt(w, c.b)}
+              {!(rel in fb) && " (not in this version)"}
+            </div>
+            {rows.map((r, i) => (
+              <Fragment key={i}>
+                <div className={"line a" + (r.a === null ? " none" : r.changed ? " del" : "")}>
+                  <span className="ln">{r.a === null ? "" : ++ln}</span>
+                  <span className="tx">{r.a ?? ""}</span>
+                </div>
+                <div className={"line b" + (r.b === null ? " none" : r.changed ? " add" : "")}>
+                  <span className="ln">{r.b === null ? "" : ++rn}</span>
+                  <span className="tx">{r.b ?? ""}</span>
+                </div>
+              </Fragment>
+            ))}
+          </div>
+        </>
+      )}
+    </main>
+  );
+}
+const Change = ({ a, b, lower, fmt }: { a?: number | null; b?: number | null; lower?: boolean; fmt?: (n: number) => string }) => {
+  if (a == null || b == null) return <span className="muted">—</span>;
+  const d = Math.round((b - a) * 100) / 100;
+  if (!d) return <span className="muted">no change</span>;
+  const good = lower ? d < 0 : d > 0;
+  return (
+    <span className={good ? "good" : "bad"}>
+      {d > 0 ? "▲" : "▼"} {fmt ? fmt(Math.abs(d)) : Math.abs(d).toFixed(1)}
+    </span>
+  );
+};
+function CompareReview({ w, c }: { w: Workspace; c: Compare }) {
+  ensureNow(w);
+  const h = historyOf(w);
+  const ids = [...h.versions.map((v) => v.id), NOW];
+  const reviewed = [...new Set(ids.flatMap((id) => Object.keys(filesAt(w, id)).filter((rel) => reviewAt(w, id, rel))))].sort();
+  const rel = c.rel && reviewed.includes(c.rel) ? c.rel : reviewed.includes(mainRel(w)) ? mainRel(w) : reviewed[0] ?? mainRel(w);
+  const ra = reviewAt(w, c.a, rel),
+    rb = reviewAt(w, c.b, rel);
+  const points = ids.map((id) => ({ id, r: reviewAt(w, id, rel) })).filter((p) => p.r && p.r.overall != null);
+  const areas = AREAS.filter((a) => ra?.scores[a] != null || rb?.scores[a] != null);
+  const W = 640,
+    H = 120,
+    x = (i: number) => (points.length < 2 ? W / 2 : 24 + (i * (W - 48)) / (points.length - 1)),
+    y = (v: number) => 10 + ((5 - v) / 4) * (H - 30);
+  const ia = points.findIndex((p) => p.id === c.a),
+    ib = points.findIndex((p) => p.id === c.b);
+  const Side = ({ which, r, id }: { which: "A" | "B"; r?: VersionReview; id: string }) => (
+    <div className={"hm-score " + which.toLowerCase()}>
+      <small>
+        <Marker which={which} /> {labelAt(w, id)}
+      </small>
+      {r ? (
+        <>
+          <strong>{fmtScore(r.overall)}</strong>
+          <small>
+            for {r.target}
+            {r.comments >= 0 && ` · ${plural(r.comments, "comment")}`}
+          </small>
+        </>
+      ) : (
+        <p className="empty">{rel in filesAt(w, id) ? "Not reviewed at this version." : `${rel} isn't in this version.`}</p>
+      )}
+    </div>
+  );
+  return (
+    <main className="hm-view hm-review" data-screen>
+      <CompareHead w={w} c={c} note={`Review scores of ${rel}`} />
+      <div className="hm-body">
+        <div className="row">
+          <h2>Review</h2>
+          {reviewed.length > 1 && (
+            <select aria-label="File" value={rel} onChange={(e) => ((c.rel = e.target.value), draw())}>
+              {reviewed.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className="hm-scores">
+          <Side which="A" r={ra} id={c.a} />
+          <Side which="B" r={rb} id={c.b} />
+          <div className="hm-score change">
+            <small>Change</small>
+            <strong>
+              <Change a={ra?.overall} b={rb?.overall} />
+            </strong>
+          </div>
+        </div>
+        {points.length > 1 && (
+          <figure className="hm-chart">
+            <figcaption>Overall score at each reviewed version</figcaption>
+            <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Overall score of ${rel} across ${points.length} versions`}>
+              {ia >= 0 && ib >= 0 && <rect className="range" x={Math.min(x(ia), x(ib))} y={4} width={Math.abs(x(ib) - x(ia))} height={H - 20} />}
+              <polyline points={points.map((p, i) => `${x(i)},${y(p.r!.overall!)}`).join(" ")} />
+              {points.map((p, i) => (
+                <circle key={p.id} cx={x(i)} cy={y(p.r!.overall!)} r={i === ia || i === ib ? 6 : 4} className={i === ia ? "a" : i === ib ? "b" : ""}>
+                  <title>
+                    {labelAt(w, p.id)}: {fmtScore(p.r!.overall)}
+                  </title>
+                </circle>
+              ))}
+            </svg>
+          </figure>
+        )}
+        {(ra || rb) && (
+          <table className="hm-table">
+            <thead>
+              <tr>
+                <th scope="col">Area</th>
+                <th scope="col" className="a">
+                  A
+                </th>
+                <th scope="col" className="b">
+                  B
+                </th>
+                <th scope="col">Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Overall</th>
+                <td>{fmtScore(ra?.overall)}</td>
+                <td>{fmtScore(rb?.overall)}</td>
+                <td>
+                  <Change a={ra?.overall} b={rb?.overall} />
+                </td>
+              </tr>
+              {areas.map((a) => (
+                <tr key={a}>
+                  <th scope="row">{a}</th>
+                  <td>{fmtScore(ra?.scores[a])}</td>
+                  <td>{fmtScore(rb?.scores[a])}</td>
+                  <td>
+                    <Change a={ra?.scores[a]} b={rb?.scores[a]} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </main>
+  );
+}
+function CompareTests({ w, c }: { w: Workspace; c: Compare }) {
+  ensureNow(w);
+  const ta = testsAt(w, c.a),
+    tb = testsAt(w, c.b);
+  const table = testTable(ta, tb);
+  const ha = headline(ta, w.target),
+    hb = headline(tb, w.target);
+  const cellText = (x: Cell) => (x ? `${x.passed}/${x.runs}` : "—");
+  const tone = (x: Cell) => (!x || !x.runs ? "" : x.passed / x.runs >= 0.8 ? "good" : x.passed / x.runs >= 0.6 ? "warn" : "bad");
+  const Fig = ({ label, a, b, fmt, lower }: { label: string; a?: number | null; b?: number | null; fmt: (n: number) => string; lower?: boolean }) => (
+    <div className="hm-fig">
+      <small>{label}</small>
+      <span>
+        <span className="a">{a == null ? "—" : fmt(a)}</span> → <strong className="b">{b == null ? "—" : fmt(b)}</strong>
+      </span>
+      <Change a={a} b={b} lower={lower} fmt={fmt} />
+    </div>
+  );
+  return (
+    <main className="hm-view hm-tests" data-screen>
+      <CompareHead w={w} c={c} note={ha && hb ? `Headline figures on ${hb.label}` : "Test results saved with each version"} />
+      <div className="hm-body">
+        <h2>Tests</h2>
+        {!ta && !tb ? (
+          <p className="empty">Neither version has test results. Running tests saves a version with its results.</p>
+        ) : (
+          <>
+            <div className="hm-figs">
+              <Fig label="Pass rate" a={ha?.pass} b={hb?.pass} fmt={(n) => Math.round(n * 100) + "%"} />
+              <Fig label="Cost per run" a={ha?.cost} b={hb?.cost} fmt={(n) => fmtMoney(n)} lower />
+              <Fig label="Time" a={ha?.time} b={hb?.time} fmt={(n) => n.toFixed(1) + "s"} lower />
+              <div className="hm-fig">
+                <small>Flipped</small>
+                <span>
+                  <span className="good">{table.better} better</span> · <span className="bad">{table.worse} worse</span>
+                </span>
+              </div>
+            </div>
+            {(!ta || !tb) && <p className="hint">{!ta ? "A" : "B"} has no test results, so only the other version's are shown.</p>}
+            <div className="table-scroll">
+              <table className="hm-table tests">
+                <thead>
+                  <tr>
+                    <th scope="col">Case</th>
+                    {table.setups.map((s) => (
+                      <Fragment key={s.key}>
+                        <th scope="col" className="a">
+                          {s.label} · A
+                        </th>
+                        <th scope="col" className="b">
+                          {s.label} · B
+                        </th>
+                      </Fragment>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {table.rows.map((r) => (
+                    <tr key={r.name}>
+                      <th scope="row">{r.name}</th>
+                      {r.cells.map((x, i) => {
+                        const ra = x.a && x.a.runs ? x.a.passed / x.a.runs : null,
+                          rb = x.b && x.b.runs ? x.b.passed / x.b.runs : null;
+                        return (
+                          <Fragment key={i}>
+                            <td className="muted">{cellText(x.a)}</td>
+                            <td className={tone(x.b)}>
+                              {cellText(x.b)}
+                              {ra !== null && rb !== null && rb !== ra && <span className={rb > ra ? "good" : "bad"}>{rb > ra ? " ▲" : " ▼"}</span>}
+                            </td>
+                          </Fragment>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="hint">— means the case or setup wasn't run at that version.</p>
+          </>
+        )}
+      </div>
+    </main>
   );
 }
 function HistoryView({ w }: { w: Workspace }) {
   const h = historyOf(w);
-  const cps = [...h.checkpoints].reverse();
-  const toggle = (id: string) => {
-    picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id].slice(-2);
-    if (!currentFiles) void refreshCurrent();
-    draw();
-  };
-  const find = (id: string) => (id === "current" ? null : h.checkpoints.find((c) => c.id === id) ?? null);
-  const nameOfPick = (id: string) => (id === "current" ? "Now" : find(id)?.label ?? "");
-  // Older first, so the comparison reads as before → after.
-  const order = (id: string) => (id === "current" ? Infinity : find(id)?.time ?? 0);
-  const pair = picked.length === 1 ? [picked[0], "current"] : [...picked];
-  pair.sort((x, y) => order(x) - order(y));
+  const versions = [...h.versions].reverse();
   const steps = [...h.steps].reverse();
   return (
     <div className="view history" data-screen>
       <h2>History</h2>
       <p className="lede">
-        Kept on this computer until you commit. {plural(h.steps.length, "change")} and {plural(h.checkpoints.length, "checkpoint")}.
+        Kept on this computer, outside the skill folder. {plural(h.versions.length, "version")}, and{" "}
+        {plural(h.steps.length, "change")} you can undo since the last commit.
       </p>
       <div className="row">
         <input
@@ -1536,35 +2102,32 @@ function HistoryView({ w }: { w: Workspace }) {
         <button className="primary" onClick={() => void makeCheckpoint()}>
           Save checkpoint
         </button>
+        <button onClick={() => enterCompare(w)} title={`Compare any two versions (${api.mac ? "⌘⇧H" : "Ctrl+Shift+H"})`}>
+          <ArrowLeftRight size={14} />
+          History mode
+        </button>
       </div>
-      <h3>Checkpoints</h3>
-      <p className="hint">Tick one to compare it with now, or two to compare them.</p>
-      <ul className="checkpoints">
-        <li>
-          <label>
-            <input type="checkbox" checked={picked.includes("current")} onChange={() => toggle("current")} />
-            <strong>Now</strong>
-            <span className="sub">{pending(w) ? plural(pending(w), "uncommitted file") : "Matches disk"}</span>
-          </label>
-        </li>
-        {cps.map((c) => (
-          <li key={c.id}>
-            <label>
-              <input type="checkbox" checked={picked.includes(c.id)} onChange={() => toggle(c.id)} />
-              <strong>{c.label}</strong>
+      <h3>Versions</h3>
+      <p className="hint">Saved at each checkpoint, commit, review and test run. Compare one with now to see what changed across every file, the review scores and the tests.</p>
+      <ul className="checkpoints versions">
+        {versions.map((v) => {
+          const Icon = KIND_ICON[v.kind];
+          return (
+            <li key={v.id}>
+              <Icon size={14} aria-hidden="true" />
+              <strong>{v.label}</strong>
               <span className="sub">
-                {whenOf(c.time)} · {plural(Object.keys(c.files).length, "file")}
-                {c.metrics?.pass !== undefined && " · " + Math.round(c.metrics.pass * 100) + "% pass"}
+                {whenOf(v.time)} · {KIND_NAME[v.kind]} · {plural(Object.keys(v.files).length, "file")}
               </span>
-            </label>
-            <button onClick={() => void restoreCheckpoint(c)}>Restore</button>
-          </li>
-        ))}
-        {!cps.length && <li className="empty">No checkpoints yet.</li>}
+              <VersionChips w={w} id={v.id} />
+              <span className="grow" />
+              <button onClick={() => enterCompare(w, v.id)}>Compare with now</button>
+              <button onClick={() => void restoreVersion(w, v)}>Restore</button>
+            </li>
+          );
+        })}
+        {!versions.length && <li className="empty">No versions yet.</li>}
       </ul>
-      {pair.length === 2 && pair[0] !== pair[1] && (
-        <Compare a={find(pair[0])} b={find(pair[1])} aName={nameOfPick(pair[0])} bName={nameOfPick(pair[1])} />
-      )}
       <h3>Changes</h3>
       <ul className="steps">
         {steps.map((st, i) => {
@@ -2382,7 +2945,13 @@ async function reviewFile(w: Workspace, d: Doc, o: ReviewHooks = {}) {
   reviews.set(d.id, { ...saved, states: r.review.comments.map(() => "open") });
   saveReview(w, d, saved);
   // Every finished review counts, even one after accepted fixes that sent nothing; addEntry skips exact repeats.
-  recordReview(w, d, entryOf(r.review, { at: Date.now(), target: targetName, model, text }));
+  const entry = entryOf(r.review, { at: Date.now(), target: targetName, model, text });
+  recordReview(w, d, entry);
+  void saveVersion(w, {
+    kind: "review",
+    label: "Review of " + relOf(w, d),
+    review: { rel: relOf(w, d), overall: entry.overall, scores: entry.scores, target: targetName, model, comments: r.review.comments.length },
+  });
   showComments = true;
   if (active?.doc === d.id) active = null;
   return { review: r.review, spent, calls: r.calls, text };
@@ -4060,6 +4629,8 @@ async function runTests(w: Workspace, keys?: string[]) {
   testing = null;
   testResults.set(w.id, { at: Date.now(), results });
   if (!stopped && run.size === all.length) setMetrics(w, keptResults(results, suite), suite.runs);
+  if (!stopped)
+    void saveVersion(w, { kind: "tests", label: "Test run", tests: tally(keptResults(results, suite), setupName, suite.runs, run.size < all.length), metrics: w.metrics });
   persist();
   changed();
   // Each kept case that failed somewhere gets a diagnosis: is the test wrong, or the skill?
@@ -5634,6 +6205,10 @@ function EditView({ w }: { w: Workspace }) {
   );
 }
 function MainView({ w }: { w: Workspace }) {
+  const c = compares.get(w.id);
+  if (c && w.view === "edit") return <CompareEdit w={w} c={c} />;
+  if (c && w.view === "review") return <CompareReview w={w} c={c} />;
+  if (c && w.view === "tests") return <CompareTests w={w} c={c} />;
   switch (w.view) {
     case "review":
       return <ReviewView w={w} />;
@@ -5991,7 +6566,7 @@ function App() {
         <section hidden={settings}>
           {w ? (
             <>
-              {!s.hidden && <Sidebar w={w} />}
+              {!s.hidden && (compares.get(w.id) ? <CompareSide w={w} c={compares.get(w.id)!} /> : <Sidebar w={w} />)}
               <MainView w={w} />
             </>
           ) : (
