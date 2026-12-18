@@ -1491,7 +1491,7 @@ kbd {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--paper);
   transition: transform 0.15s;
 }
 .provider-head .switch input:checked + span {
