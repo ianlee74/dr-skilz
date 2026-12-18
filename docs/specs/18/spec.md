@@ -85,16 +85,19 @@ export type ChatStore = { open: string | null; chats: ChatSession[] };
 - `chatsFile(root)`: for a workspace root, the sha256 of the root (32 hex characters) plus `.json`, as `historyFile` does. For `""` (the app-wide chats), the fixed name `app.json`. The renderer never sends a path, only a root or `""`.
 - `case "chats"`, called as `call("chats", root, value?)`:
   - A non-empty `root` goes through `checkRoot(root)`. `""` skips it.
-  - Read (`value === undefined`): `null` if there's no file. If the file holds bad JSON or a different `root`, it's also `null` (caught, never thrown). Otherwise its `chats` field.
+  - Read (`value === undefined`): `null` if there's no file. If the file holds bad JSON or a different `root`, it's also `null` (the parse error is caught). Otherwise its `chats` field. Other read errors (permissions, IO) are thrown, so the renderer can tell them apart from a missing file.
   - Remove (`value === null`): `fs.rmSync(file, { force: true })`.
   - Write: if `value` isn't an object with a `chats` array, it throws "Bad chats data". Otherwise it runs `mkdirSync(chatsDir, { recursive: true })`, then `atomic(file, JSON.stringify({ root, chats: value }))`.
 
 ### Renderer state and saving (`src/app.tsx`)
 - `chats` becomes `Map<string, ChatStore>`, keyed as today by `w.id` or `APP_CHAT`. The disk key is `w.root` or `""`.
-- `loadChats(w?)` mirrors `loadHistory`. There's one load per scope (`chatLoads`). A failed or `null` load gives an empty store via `parseStore`. A store already in the map is never overwritten by a late load.
-  - It's called next to `loadHistory` in `activate` and `openWorkspace`, and for the app-wide scope in `start()`.
+- `loadChats(w?)` mirrors `loadHistory`. There's one load per scope (`chatLoads`). A `null` result (no file, or a corrupt or foreign one) gives an empty store via `parseStore`. A store already in the map is never overwritten by a late load.
+  - It's called next to `loadHistory` in `activate` and `openWorkspace`, and for the app-wide scope in `start()`. `start()` already calls `activate` for the restored workspace, or `openWorkspace` for launched files, so the open chat is back after a restart without a question being asked.
+  - A **rejected** read (an IO error other than a missing file, which main throws) is not the same as a missing file. The scope gets an empty in-memory store marked `unsaved`, and `fail()` shows "Couldn't read the saved chats. New messages won't be saved until Dr Skilz restarts." `saveChats` skips that scope, so the real file is never overwritten.
+- **Before a scope has loaded:** the log shows nothing new. The Chats popover shows "Loading chats…", and New chat and the list actions are disabled. No save runs for that scope until its load settles.
 - `ask` and `suggest`:
-  - set `asking = true` first, then `await loadChats(w)`, then add entries. A question asked while the load is in flight is added after the stored chats, never lost.
+  - `ask` still reads `askContext()` first, before setting `asking`, before any redraw and before any `await`. Its existing comment explains why: the page is read before the panel redraws with the new message.
+  - Then they set `asking = true` and `await loadChats(w)`, then add entries. A question asked while the load is in flight is added after the stored chats, never lost.
   - `const chat = openChat(store, Date.now(), crypto.randomUUID())`. The history sent is `chat.entries` before the new user entry (`suggest` still sends `[]`).
   - The user entry, then the reply or error entry, go through `addEntry(chat, …)`. The reply is added to the captured `chat`, which can't be deleted or switched away from while `asking` (see below).
   - What is saved is what the log shows: the shown prompt ("Explain this file", not the hidden instruction), the reply, its meta line and the error flag. The context block and screen text are never saved.
@@ -106,7 +109,7 @@ export type ChatStore = { open: string | null; chats: ChatSession[] };
 
 ### New chat
 - An icon button in the header, `SquarePen`, with aria-label and title "New chat".
-- Clicking it sets `store.open = null`, deletes `cards` for the scope, clears `question`, saves and redraws. The log shows `emptyText(w)`, and the next question sends no earlier turns.
+- Clicking it sets `store.open = null`, deletes `cards` for the scope, saves and redraws. The typed question is kept, so a draft (for example, one filled in by Discuss) can start the new chat. The log shows `emptyText(w)`, and the next question sends no earlier turns.
 - It's disabled while `asking`. It's also disabled when nothing would change (no open chat with entries and no cards showing), with the title "This chat is already empty".
 
 ### Chats list
@@ -158,14 +161,14 @@ export type ChatStore = { open: string | null; chats: ChatSession[] };
   - `setArchived`, `reopen` and `removeChat`, including their effect on `open`.
   - `toStored` drops empty chats, clears an `open` that names an empty chat, and returns `null` when none remain.
   - `parseStore`: `null`, a string, a missing `chats`, bad entries, bad roles, duplicate ids, a missing title and an unknown `open`. It never throws.
-  - `whenText`, at each boundary, with fixed timestamps; and `countText`.
+  - `whenText` at each boundary, with timestamps built by local `new Date(y, m, d, h, min)` so the "same calendar day" and "Yesterday" cases pass in any time zone; and `countText`.
 - `tests/renderer.mjs`:
   - The `call` stub gains a `chats` branch backed by `sessionStorage.chats`, keyed by `b || "app"`, like the `history` branch.
   - A new section after the existing assistant steps (suggestions and snippets), using the stub model:
     - **New chat** clears the log and cards and shows the empty text. The next question's request (`window.lastChat`) holds a single user message.
     - **Chats** lists two rows, newest first, with titles and "N messages". The open one has `aria-current`.
     - Reopening the older chat restores its messages and shows no cards.
-    - After `p.reload()`, the same chat is open and both rows are listed.
+    - After `p.reload()`, the same chat is open and both rows are listed. The reload drops in-memory state (reviews, cards, the Run page's results). So this step goes where no later step depends on that state, or the section reopens the workspace, file and page it started on before handing over. The builder checks which later steps read in-memory state and picks one of the two.
     - Archive hides a row. **Show archived (1)** shows it under Archived. Unarchive brings it back.
     - Delete shows the dialog with the title and detail above. Cancel keeps the chat. **Delete chat** removes it from the list and from `sessionStorage.chats`.
     - With `window.holdChat` holding a reply, New chat and the row actions are disabled. After release, the reply is in the chat it was asked in.

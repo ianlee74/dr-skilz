@@ -17,7 +17,10 @@ All changes are in the assistant panel: two icon buttons in its header, and a po
   - when the chat is already empty, with the title "This chat is already empty".
 
 ### After New chat
-The log shows the existing empty text for the page, for example "Ask anything about this skill, or select text first to ask about just that part." Suggestion cards are gone. The question box is cleared.
+The log shows the existing empty text for the page, for example "Ask anything about this skill, or select text first to ask about just that part." Suggestion cards are gone. Anything typed in the question box stays.
+
+### Chats popover, loading
+"Loading chats…" shows until the scope's saved chats have been read. New chat and the list actions are disabled.
 
 ### Chats popover, default
 ```
