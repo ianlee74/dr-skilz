@@ -245,6 +245,17 @@ test("after accepting offered fixes, the next review knows the result without as
   // Something else changed too: it's reviewed.
   await assert.rejects(review({ skillFile: true, target: "T", text: next + "More.\n", prev, ask: none }));
 });
+test("a review rejects when every request throws (Optimize's Stop relies on it)", async () => {
+  // A fresh review of text with no last review: the judge's samples, retry included, all throw.
+  class Stopped extends Error {}
+  let calls = 0;
+  const stopped = async () => {
+    calls++;
+    throw new Stopped();
+  };
+  await assert.rejects(review({ skillFile: true, target: "T", text: SKILL, ask: stopped }), Stopped);
+  assert.ok(calls > 0);
+});
 test("a problem left unfixed is judged again when an accepted fix touched its text", () => {
   const v = (quote2) => [
     { id: "clear-output", pass: false, issues: [{ quote: "Say hello.\nBe nice.", rewrite: "Greet the user.", verified: true, comment: "x" }] },
