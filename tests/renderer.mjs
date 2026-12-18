@@ -227,6 +227,8 @@ try {
                   ...(window.acceptAllStub && q.includes("Use it when the user shares an invoice.")
                     ? [{ id: "desc-when", pass: false, issues: [{ quote: "Use it when the user shares an invoice.", comment: "Say what it acts on.", rewrite: "Use it when the user shares or uploads an invoice." }] }]
                     : []),
+                  // A check that fails with no place in the file (#53): an "About the whole file" comment.
+                  ...(window.generalStub ? [{ id: "clear-order", pass: false, issues: [{ quote: "Not in the file at all.", comment: "Number the steps." }] }] : []),
                   ...(window.acceptAllStub && q.includes("# Invoice extractor")
                     ? [{ id: "fit-positive", pass: false, issues: [{ quote: "# Invoice extractor", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }] }]
                     : []),
@@ -1430,6 +1432,30 @@ try {
     assert.equal(await historyRows.count(), 12);
     await history.getByRole("button", { name: "Show fewer" }).click();
     assert.equal(await historyRows.count(), 10);
+    // #53: a comment about the whole file gets Write a fix, then moves beside the line its fix quotes.
+    await p.setViewportSize({ width: 1600, height: 900 });
+    await p.evaluate(() => (window.generalStub = true));
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-opus-5-5");
+    await p.getByRole("button", { name: "Review again" }).click();
+    const generalRow = reviewRow.filter({ hasText: "Number the steps." });
+    await generalRow.waitFor();
+    await p.evaluate(() => (window.generalStub = false));
+    assert.match(await generalRow.innerText(), /About the whole file/);
+    await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
+    await margin.locator(".review-head summary", { hasText: "Not shown here (1)" }).click();
+    const generalBubble = margin.locator(".review-head .bubble", { hasText: "Number the steps." });
+    assert.match(await generalBubble.innerText(), /About the whole file/);
+    assert.deepEqual(await generalBubble.getByRole("button").allInnerTexts(), ["Write a fix", "Reject", "Discuss"]);
+    await p.evaluate(() => (window.fixStub = true));
+    await generalBubble.getByRole("button", { name: "Write a fix" }).click();
+    const movedBubble = margin.locator(".bubbles .bubble", { hasText: "Number the steps." });
+    await movedBubble.waitFor();
+    await p.evaluate(() => (window.fixStub = false));
+    assert.equal(await movedBubble.locator(".unchecked").innerText(), "Not checked");
+    assert.equal(await margin.locator(".review-head summary", { hasText: "Not shown here" }).count(), 0, "nothing is left unplaced");
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-haiku-5-5");
+    await p.setViewportSize({ width: 1280, height: 800 });
     // Optimize (#38): repeat review and accept all fixes, with live progress, Stop and limits.
     const view = p.locator(".view.review");
     const optimizeBtn = view.getByRole("button", { name: "Optimize", exact: true });

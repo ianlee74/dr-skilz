@@ -21,7 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Providers } from "../desktop/providers.ts";
 import { systemPrompt, messagesFor } from "../src/assistant.ts";
-import { review, overall, applyComment, SAMPLES } from "../src/review.ts";
+import { review, overall, applyComment, checkedFix, SAMPLES } from "../src/review.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
@@ -136,7 +136,8 @@ await Promise.all(
         const cost = { requests, seconds: Math.round((Date.now() - began) / 1000) };
         const f = (await run(text, undefined, false)).review;
         const fresh = overall(f);
-        const offered = r.comments.filter((c) => c.rewrite !== undefined);
+        // Only checked fixes, as Accept all applies them: unchecked ones carry no score guarantee.
+        const offered = r.comments.filter(checkedFix);
         const score = overall(r);
         steps.push({ score, fresh, failing: failing(r), freshFailing: failing(f), problems: r.comments.length, offered: offered.length, ...cost, why, text });
         const accepted = [];
