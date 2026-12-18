@@ -10,11 +10,11 @@
 
 2. **Keep dropped candidates.** In `reviewText`:
    - Add the `drafts` map, which keeps the first reason per key.
-   - Record a draft wherever `candidates` or `lookahead` drops an edit: unfinished, code check, verifier "doesn't fix", verifier "breaks", the three lookahead cases, the round-3 clear, the single-fix fallback, and the "more places" pass.
+   - Record a draft wherever `candidates` or `lookahead` drops an edit: unfinished, code check, verifier "doesn't fix", verifier "breaks", the three lookahead cases, edits that `applyAll` skips for overlapping (lost at `ok = r.applied`), the round-3 clear, the single-fix fallback, and the "more places" pass.
    - Have `fix()` keep a `draft` for issues not in `ok`.
 
    Add a small helper that cuts a check's text for the reason strings. Don't add any requests.
-   Update the cases at `tests/review.test.mjs` ~181 and ~201, and add the `unfinished` and unchanged-text cases.
+   Update the cases at `tests/review.test.mjs` ~181 and ~201, and add the `unfinished`, overlap and unchanged-text cases.
    *Check:* `npm test` passes with the call counts unchanged (17, 10, 24, and the rest).
 
 3. **`writeFix`.** Add the export to `src/review.ts`. It sends one `repairPrompt` request, then checks the reply's placement, `unfinished` and the code checks in code, and returns `{ quote, rewrite, why } | null`. It throws on an `ask` error or a reply that doesn't parse. Add its cases to `tests/review.test.mjs`.
@@ -30,7 +30,7 @@
 
 5. **On-click fix.** In `src/app.tsx`:
    - Add the module-level `fixing` map, cleared for a doc in `reviewFile` when a review is kept.
-   - Add `writeFixFor(w, d, i)`. It has the guards, uses the same `ask` as `reviewFile` with one request, discards its result if the review object changed, updates the comment and its verdict's issue `draft`, calls `saveReview`, and redraws.
+   - Add `writeFixFor(w, d, i)`. It has the guards, uses the same `ask` as `reviewFile` with one request, discards its result if the review object changed, updates the comment and its verdict's issue `draft` immutably (creating `issues: [{ comment: "", draft }]` for a verdict with none), and discards the result if `reviewing` or `optimizing` is set when it resolves. It then calls `saveReview`, and redraws.
 
    *Check:* `npx tsc` passes.
 

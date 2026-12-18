@@ -74,6 +74,7 @@ A map `drafts: Map<key, { quote, rewrite, why }>` records the **first** reason e
 | Lookahead: its own check still fails | With all the fixes in, this problem was still found. |
 | Lookahead: a check fails or loses credit on its lines | With all the fixes in, it may make another check fail: “{check text}”. |
 | Lookahead: a check newly fails and can't be placed | With all the fixes in, another check failed. |
+| Lookahead: `applyAll` skips it because its quote overlaps an earlier fix (`review.ts:519`, lost at `ok = r.applied`) | It overlaps another fix, so the two weren't checked together. |
 | Cleared after 3 rounds, or not picked as the single fix | No set of fixes passed checking together. |
 | The "more places" pass drops it | With all the fixes in, it may make another check fail: “{check text}”. Uses the lookahead rows above. |
 
@@ -110,10 +111,12 @@ The labels are in `design.md`. Buttons, left to right:
 - **State.** A module-level `fixing: Map<string, "busy" | { error: string } | "none">` is keyed by `d.id + "#" + i`. It is cleared for a doc when a new review of it is kept.
 - **Guards.** It returns at once if `reviewing`, `optimizing` or the key is busy.
 - **The request.** It calls `writeFix` with `d.text` as it is on click, the review's verdicts, and an `ask` built as in `reviewFile` (the same `askModel` call and file-only context). It sends one request. The cost isn't added to the review's meta line.
-- **Discarding.** When it resolves, the result is discarded if `reviews.get(d.id)` is no longer the same review object (a new review replaced it).
+- **Discarding.** When it resolves, the result is discarded if `reviews.get(d.id)` is no longer the same review object (a new review replaced it), or if `reviewing` or `optimizing` is set at that moment.
 - **Keeping the result.** Otherwise:
   - Set `comments[i]` to `{ ...c, quote, rewrite, unchecked: why }`.
   - Set the same `draft` on the verdict's issue (found by `c.check` and the index in `c.key`).
+    - A failing verdict with no issues (`assemble` makes up `{ comment: "" }` for it) has nothing to hang the draft on. In that case set the verdict's `issues` to `[{ comment: "", draft }]`.
+    - Make every update immutably (new arrays and objects), never in place. An in-flight review may hold the old `verdicts` as `prev`.
   - Save the review with `saveReview`, keeping its text, target, model and meta.
   - Redraw.
 
@@ -155,6 +158,8 @@ The labels are in `design.md`. Buttons, left to right:
   - the code-check reason when frontmatter breaks;
   - throws when `ask` throws;
   - an empty-quote comment sends no `At:` line.
+- **New, overlap**: an edit that `applyAll` skips because it overlaps an earlier fix is kept as a draft with the overlap reason.
+- **New, issue-less verdict**: a failing verdict with no issues that gets `issues: [{ comment: "", draft }]` keeps its draft on a review of unchanged text. On changed text it behaves as today (the draft is stripped).
 - **New, `assemble`**: an issue with a draft gives a comment with the draft's quote. A verified issue ignores any draft.
 
 ### `tests/renderer.mjs`
