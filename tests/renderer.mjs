@@ -87,6 +87,12 @@ try {
           (window.saved ||= []).push(b.path);
           return { path: b.path, time: Date.now() };
         }
+        if (a === "remove") {
+          delete disk[b];
+          sessionStorage.disk = JSON.stringify(disk);
+          (window.removed ||= []).push(b);
+          return;
+        }
         if (a === "base") return "markasset://test/";
         if (a === "providers" || a === "setKey" || a === "setOllama" || a === "setPrefer") {
           if (a === "setPrefer") sessionStorage.prefer = c ? "1" : "";
@@ -218,6 +224,14 @@ try {
               ...(mocked ? { warnings: ['No mock for web_fetch ({"url":"https://other.example.com"})'] } : {}),
             };
           }
+          if (b.input.includes("Contact details"))
+            return {
+              text: b.baseline ? "I can't see your answers." : (b.files["references/answers.md"] ?? "").includes("Sam Rivera") ? "Legal name -> Sam Rivera" : "Legal name -> Ian Lee",
+              model: b.model,
+              usage: { input: 500, output: 50 },
+              ms: 800,
+              stop: "end_turn",
+            };
           const text = b.input.includes("ACME") ? '{"vendor":"ACME","total":10}' : "Sorry, no invoice.";
           return {
             text,
@@ -1637,6 +1651,92 @@ try {
     await stale.locator("option", { hasText: "gpt-retired (not available now)" }).waitFor({ state: "attached" });
     assert.equal(await stale.inputValue(), "gpt-retired");
     await p.keyboard.press("Escape");
+    // Case folder tests: fixture files replace the skill's own, each case also runs without the skill, and the gain shows.
+    await p.evaluate(() => {
+      const r = "/skills/job-filler";
+      Object.assign(window.disk, {
+        [r + "/SKILL.md"]: "---\nname: job-filler\ndescription: Fills job applications.\n---\n\nFill the form from references/answers.md.\n",
+        [r + "/references/answers.md"]: "- Full name: Ian Lee\n",
+        [r + "/evals/drskilz.yaml"]: "runs: 1\nconfigs:\n  - model: claude-haiku-5-5\n    effort: low\n",
+        [r + "/evals/files/sam.md"]: "- Full name: Sam Rivera\n",
+        [r + "/evals/typical-page/prompt.md"]: "---\nname: Typical page\n---\n\nPage 1 of 3 (Contact details): Legal name (text). Fill in this page.\n",
+        [r + "/evals/typical-page/graders/includes-1.md"]: "---\ntype: regex\npattern: Sam\\s+Rivera\nflags: i\n---\n",
+        [r + "/evals/typical-page/graders/order.md"]: "---\ntype: file_exists\npath: out.txt\n---\n",
+        [r + "/evals/typical-page/drskilz.yaml"]: "files:\n  references/answers.md: files/sam.md\n",
+        [r + "/evals/trigger-fill-this-out/prompt.md"]: "---\n---\n\nFill this out for me\n",
+        [r + "/evals/trigger-fill-this-out/graders/skill-used.md"]: "---\ntype: tool_used\ntool: Skill\n---\n",
+      });
+      window.pickResult = { root: r, kind: "skill" };
+      window.runs = [];
+    });
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    await p.locator(".switcher button", { hasText: "Open skill folder" }).click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("job-filler"));
+    await p.locator(".skill-side nav button", { hasText: "Tests" }).click();
+    const folderRow = p.locator(".matrix tbody tr", { hasText: "Typical page" });
+    await folderRow.waitFor();
+    assert.match(await folderRow.innerText(), /files/);
+    assert.match(await folderRow.innerText(), /1 must include · 1 other grader · 1 fixture file · 2 runs/);
+    assert.match(await p.locator(".tests .lede").innerText(), /Tests live in evals\/ \(a folder per case\)/);
+    assert.equal(await p.locator(".convert-banner").count(), 0);
+    assert.match(await p.locator(".matrix thead").innerText(), /with · without · gain/);
+    assert.equal(await p.getByLabel("Select trigger tests").count(), 1);
+    await folderRow.getByLabel("Select Typical page").check();
+    await p.getByRole("button", { name: "Run selected · 2 runs" }).click();
+    await p.waitForFunction(() => window.runs.length === 2);
+    await p.locator(".run-bar").waitFor();
+    const fruns = await p.evaluate(() => window.runs);
+    const withRun = fruns.find((x) => !x.baseline);
+    const without = fruns.find((x) => x.baseline);
+    assert.equal(withRun.files["references/answers.md"], "- Full name: Sam Rivera\n");
+    assert.ok(!Object.keys(withRun.files).some((k) => k.startsWith("evals/")));
+    assert.deepEqual(without.files, {});
+    assert.match(await folderRow.innerText(), /100%\s+0%\s+\+100/);
+    if (process.env.DRSKILZ_SCREENSHOT_TESTS) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT_TESTS });
+    assert.match(await p.locator(".matrix tfoot").innerText(), /Gain from the skill[\s\S]*\+100 avg/);
+    // The inspector shows the graders, with file_exists not run, and the fixture files.
+    await folderRow.locator(".case-name").click();
+    const insp = p.getByRole("complementary", { name: "Case Typical page" });
+    await insp.getByRole("tab", { name: "Runs" }).click();
+    await insp.locator("details summary").first().click();
+    assert.match(await insp.innerText(), /order: not run in Dr Skilz/);
+    await insp.getByRole("tab", { name: "Case" }).click();
+    assert.match(await insp.locator(".case-extras").innerText(), /file_exists[\s\S]*not run in Dr Skilz[\s\S]*Fixture files/i);
+    assert.equal(await insp.getByLabel("Fixture source 1").inputValue(), "files/sam.md");
+    // Editing a case writes its prompt.md and graders; the baseline switch writes drskilz.yaml.
+    await insp.getByLabel("Must include (one per line)").fill("Sam Rivera\n555-0142");
+    await insp.getByLabel("Sends").click();
+    await p.waitForFunction(() => window.session.workspaces.some((w) => w.docs.some((d) => d.path.endsWith("typical-page/graders/includes-2.md"))));
+    await p.getByText("Also run each case without the skill").click();
+    await p.locator(".matrix thead", { hasNotText: "with · without" }).waitFor();
+    await p.getByRole("button", { name: /Run selected · 1 run/ }).waitFor();
+    // The old single-file format offers conversion; converting removes cases.yaml at commit.
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    await p.locator(".switcher .recent button", { hasText: "invoice-extractor" }).first().click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("invoice-extractor"));
+    await p.locator(".skill-side nav button", { hasText: "Tests" }).click();
+    await p.locator(".convert-banner").waitFor();
+    const caseRows = await p.locator(".matrix tbody tr").count();
+    await p.getByRole("button", { name: "Convert to case folders" }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.locator(".convert-banner").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".matrix tbody tr").count(), caseRows);
+    assert.match(await p.locator(".tests .lede").innerText(), /a folder per case/);
+    await p.keyboard.press("ControlOrMeta+s");
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.match(await p.locator("dialog.confirm").innerText(), /evals\/cases\.yaml\s+removed/);
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => !("/skills/invoice-extractor/evals/cases.yaml" in window.disk) && "/skills/invoice-extractor/evals/drskilz.yaml" in window.disk);
+    // After the commit the cases are read from disk again: same rows, still folders.
+    await p.waitForTimeout(300);
+    assert.equal(await p.locator(".matrix tbody tr").count(), caseRows);
+    assert.match(await p.locator(".tests .lede").innerText(), /a folder per case/);
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.locator(".tree button", { hasText: "SKILL.md" }).click();
+    await p.waitForSelector(".ProseMirror h1");
     // A task checkbox's hit area scales with the zoom.
     await p.click(".ProseMirror h1");
     await p.keyboard.press("End");

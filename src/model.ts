@@ -9,6 +9,8 @@ export type Doc = {
   conflict?: boolean;
   /** Created in Dr Skilz; not on disk until saved. */
   created?: boolean;
+  /** Removed in Dr Skilz; a commit moves the file on disk to the trash. */
+  removed?: boolean;
 };
 export type Row = {
   path: string;
@@ -128,7 +130,7 @@ export function fresh(): Doc {
     raw: false,
   };
 }
-export const dirty = (d: Doc) => d.text !== d.base;
+export const dirty = (d: Doc) => d.text !== d.base || !!d.removed;
 export function reconcile(d: Doc, disk: string | null): Doc {
   if (disk === d.base) return { ...d, conflict: false };
   if (disk === null || dirty(d)) return { ...d, conflict: true };
