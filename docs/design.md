@@ -35,7 +35,7 @@ Three ways to change text, all available:
 - **Inline suggestions** in the document (accept or reject).
 - **Snippets in the assistant panel** you can insert, apply or copy.
 - **Direct editing** by the user.
-- The **assistant panel** is available on every page from a title-bar button (and Ctrl+Shift+A). Drag its left edge to resize it (280px to 60% of the window; the width is remembered). It sees what's on the current page.
+- The **assistant panel** is available on every page from a title-bar button (and Ctrl+Shift+A). Drag its left edge to resize it (280px to 60% of the window; the width is remembered). It sees what's on the current page. Conversations are **chats**, kept per skill or prompt, plus one set for when nothing is open. **New chat** (header) starts an empty one, so earlier turns aren't sent again. **Chats** lists earlier chats, newest first, with their message count and when they were last used. Click one to reopen it. Archive hides a chat (**Show archived** lists them, and opening one unarchives it), and Delete removes it for good after asking. Chats are titled from their first message and saved locally under the app's data folder, so they survive a restart, and the open chat reopens. Suggestion cards aren't saved, and they clear when you change chats. Nothing is archived or deleted automatically.
 
 ### Teaching
 - Teaching aims at the best skill: consistent output, fewest tokens.
