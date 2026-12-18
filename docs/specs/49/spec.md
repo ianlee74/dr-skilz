@@ -92,12 +92,20 @@ export type ReviewDetail = {
   - leaves `id`, `kind`, `label`, `time`, `files` and the order alone;
   - returns `h` unchanged when no version has that id (it was pruned meanwhile);
   - never creates a version.
+- **Every path ends in `prune`:** `addVersion`'s merge path and `updateVersion` both return `prune(…)`, the same as when a version is added. A repeat review of unchanged files replaces that file's detail key, and the old detail blob must be dropped, not left behind.
 - **`prune(h, cap)`:**
   - The `used` set includes every `reviews[rel].detail` key as well as every `files` key.
   - **Detail budget (Q3):** after the version cap is applied, add up the length of every distinct detail blob. While the total is above `MAX_DETAIL` (4,000,000 characters), remove `detail` from the oldest version that has one, across all its files, and drop blobs nothing uses.
   - Scores, `comments` and `rubric` stay.
 - **`normalize`:** loads old files unchanged. A `VersionReview` with no `rubric` or `detail` is valid. A `detail` key whose blob is missing is treated as no detail.
 - **`detailOf(h, r: VersionReview): ReviewDetail | undefined`:** parses the blob. It returns `undefined` when the key or blob is missing, or when the JSON doesn't parse.
+- **Size:** the main process's `history` handler (`desktop/main.ts`) writes the file whole, with no size cap. The 4 MB budget is the only limit.
+- **Lookup at any id, now included** (`reviewAt` in src/app.tsx, and a new `detailAt(w, id, rel)` that follows the same order):
+  1. the version's own `reviews[rel]` (now has none);
+  2. else the newest version that has a review of `rel` and the identical text for `rel` (same blob key, or the same text for now);
+  3. else the score-history entry with the same `hashText`, as today (`comments: -1`, no detail).
+
+  So a reviewed now shows its detail in the default A-vs-Now comparison: the latest review saves a version with the same text. Reviewing `SKILL.md` at one version also fills other versions with the same text.
 - **Who fills it in:** `reviewFile` (src/app.tsx) passes `rubric: r.review.rubric` and `detail` to `saveVersion`, built by a new pure helper, `detailFromReview(review)` in `src/versions.ts`.
 
 ### 2. What moved the score (`CompareReview`)
@@ -208,7 +216,7 @@ Shown under the area table, as a section **What moved the score**:
 - **Fallback, if `MergeView` can't be made to work under the build or the Electron CSP:** B stays read-only and the builder records this in the decision record. The builder doesn't invent a different editor.
 
 ### 8. Filter Tests by case folder (`CompareTests`)
-- **Recording the folder:** `CaseTally` gains `dir?: string`, the case's folder below `evals/` (`Case.dir`). `tally` takes it from a `dirOf(name)` callback. `runTests` passes one that looks the name up in the current suite.
+- **Recording the folder:** `CaseTally` gains `dir?: string`, the case's folder below `evals/` (`Case.dir`). `tally` takes it from a `dirOf(name)` callback. Both callers pass one that looks the name up in the current suite: `runTests`, and `testsAt` for now (line ~1534). A row's folder is the first `dir` either side has, else the case name.
 - **`testTable(a, b, filter?: string)`:**
   - With a filter, it keeps the case rows whose folder (`dir`, or else the name) equals the filter or starts with `filter + "/"`.
   - The trigger-tests row shows only with no filter.
@@ -228,6 +236,7 @@ Shown under the area table, as a section **What moved the score**:
 - **Review page (`ScoreHistory`):**
   - Each row's score cell and each dot on the overall chart becomes a button, titled *Compare this version with now*.
   - The dots get `tabIndex=0`, `role="button"`, Enter/Space, and a visible focus ring.
+  - Whether a cell is a button is decided at render, so `ScoreHistory` loads the history if it isn't loaded yet and draws again, as `TimelineList` does.
   - Clicking one runs `loadHistory(w)`, then `versionForEntry(w, rel, e)`. That returns the newest version whose `rel` text has `hashText(text) === e.text` and whose `time ≤ e.at + 60_000`, or else the newest version with that text.
   - It then calls `enterCompare(w, v.id, NOW, "review")` with `c.rel = rel`.
   - **No version has that text** (the review is older than versions, or its version was pruned): the cell is a plain value, not a button, titled *No saved version has the text of this review.*, and the dot isn't focusable.
@@ -276,6 +285,8 @@ Shown under the area table, as a section **What moved the score**:
   - never adds a version.
 - `prune`:
   - keeps detail blobs that are in use and drops unused ones;
+  - after two reviews of the same file at unchanged files (the merge path), only the second detail blob is left;
+  - `updateVersion` that replaces a detail drops the old blob;
   - with a small `MAX_DETAIL`, removes detail from the oldest versions first and keeps their scores;
   - still caps at 100 versions.
 - `normalize` loads a pre-#49 file: no `rubric` or `detail`, and a `detail` key with a missing blob.
@@ -333,6 +344,7 @@ Shown under the area table, as a section **What moved the score**:
 - **Overwriting the current review.** The old-version review path must not reach `reviews`, `saveReview`, `recordReview` or `saveVersion`. This is the most likely regression, and the renderer test checks it.
 - **Leaking now's results into A, or A's into now.** The version-run path must skip `testResults`, `setMetrics`, `saveVersion` and `diagnose`. A missed skip makes History mode show wrong figures, which is worse than an empty state.
 - **The A run isn't fully A.** Newer non-text files, other skills and fixtures come from disk as they are now. `remove` covers the skill's text files only. This is stated in the confirm and the decision record (Q5).
+- **Sampling noise in "what moved".** A fresh review at an old version doesn't carry over earlier verdicts (no `prev`). Compared with an anchored review at B, a check the samples split on can show as moved with no edit behind it. These rows say *No single edit: this check looks at the whole file.* The decision record notes that such a change can be noise.
 - **Cost.** Each run at a version spends real money. Mitigation: the confirm with the run count (Q2), with no auto-run.
 - **History file size.** Detail adds up to 4 MB. The file is written whole on every change (`storeHistory`, debounced 800 ms), so large histories write more. The budget keeps this bounded (Q3).
 - **`@codemirror/merge` is a new dependency:**

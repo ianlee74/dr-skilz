@@ -10,7 +10,7 @@ Every step ends with `npm test`, `npx tsc` and the build passing. The renderer s
    - In `src/versions.ts`, add `dir?: string` to `CaseTally` (via `src/history.ts`), and give `tally` a `dirOf` callback.
    - `testTable` gains `filter?: string`: prefix match on `dir ?? name`, the triggers row only when unfiltered, and counts over the kept rows.
    - Add a `folderOptions(table)` helper that returns the sorted distinct prefixes.
-   - In `src/app.tsx` `runTests`, pass `dirOf` from the current suite.
+   - In `src/app.tsx`, pass `dirOf` from the current suite in both `runTests` and `testsAt` (now's tally).
 
    Files: `src/history.ts`, `src/versions.ts`, `src/app.tsx`, `tests/versions.test.mjs`.
    *Check:* the unit tests in spec "Tests that prove it" → versions (filter, prefix, triggers, counts, fallback).
@@ -52,7 +52,8 @@ Every step ends with `npm test`, `npx tsc` and the build passing. The renderer s
      - add `rubric?` and `detail?` to `VersionReview`, and add `ReviewDetail` and `MAX_DETAIL = 4_000_000`;
      - `addVersion` puts the detail JSON in blobs;
      - add `updateVersion(h, id, patch)` and `detailOf(h, r)`;
-     - in `prune`, `used` includes detail keys, then apply the detail budget (oldest first, scores kept).
+     - in `prune`, `used` includes detail keys, then apply the detail budget (oldest first, scores kept);
+     - `addVersion`'s merge path and `updateVersion` both end in `prune`.
    - `normalize` needs no shape change. Add tests for old files.
 
    Files: `src/history.ts`, `tests/history.test.mjs`.
@@ -61,6 +62,7 @@ Every step ends with `npm test`, `npx tsc` and the build passing. The renderer s
 7. **Fill detail on review.**
    - In `src/versions.ts`, add `detailFromReview(review)` (credit rounded to 0.01 via `credit` from `src/review.ts`, and the issue quotes per verdict).
    - In `src/app.tsx` `reviewFile`, pass `rubric` and `detail` into `saveVersion`.
+   - Give `reviewAt` the lookup order from spec §1 (the version's own review, then a version with the same text that has a review, then score history), and add `detailAt` with the same order, so now shows its detail.
 
    Files: `src/versions.ts`, `src/app.tsx`, `tests/versions.test.mjs`.
    *Check:* the unit test for `detailFromReview`. After a review in the renderer, the version in app data has a `detail` key.
