@@ -2130,10 +2130,9 @@ async function optimize() {
   const w = ws(),
     d = current();
   if (!w || !d || reviewing || optimizing) return;
-  const { limits, invalid } = parseLimits(limitFields);
-  if (invalid.length) return;
   // A cost limit can't be kept without a price; the field is disabled then, so it's off.
-  if (!priced(profileOf(s.assistantModel))) limits.cost = null;
+  const { limits, invalid } = parseLimits({ ...limitFields, cost: priced(profileOf(s.assistantModel)) ? limitFields.cost : "" });
+  if (invalid.length) return;
   try {
     localStorage.setItem(OPTIMIZE_KEY, JSON.stringify(limits));
   } catch {
