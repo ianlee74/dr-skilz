@@ -22,6 +22,7 @@ Prompts can be any UTF-8 text file. Rich rendering applies to Markdown; other te
 ### AI providers
 - Bring-your-own API key, a subscription, or a local model.
 - **Subscriptions** follow Night Shift's approach: Dr Skilz never handles the sign-in. It runs the user's own installed, signed-in Claude Code (`claude -p`) or Codex CLI (`codex exec`) as a child process. In subscription mode it strips API keys from the child's environment so billing can't switch, and it ignores the user's own config. Vendor terms for this are still unreviewed (see Night Shift's `docs/VENDOR-TERMS.md`) and must be checked before release.
+- Each provider can be **turned off** in Settings → AI providers. A provider that's off gets no requests, isn't asked for models and isn't used as a fallback, and keys found in the environment are ignored. Its saved key and address are kept for when it's turned back on. All providers are on by default.
 - The **assistant's** model is configurable; default **Claude Opus 5.5**.
 - The **test** model is picked per run (see Testing).
 
