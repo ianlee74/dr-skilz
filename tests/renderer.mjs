@@ -792,6 +792,169 @@ try {
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
     assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+replaced by the assistant/);
     await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    // Chats (#18): New chat, the Chats list, reopen, restart, archive and delete.
+    const newChatButton = panel.getByRole("button", { name: "New chat", exact: true });
+    const chatsButton = panel.getByRole("button", { name: "Chats", exact: true });
+    const chatsPop = panel.getByRole("dialog", { name: "Chats" });
+    const chatRows = chatsPop.locator(".chat-rows:not(.archived) > li");
+    const storedChats = (key) => p.evaluate((k) => JSON.parse(sessionStorage.chats || "{}")[k] ?? null, key);
+    const SKILL_ROOT = "/skills/invoice-extractor";
+    await p.waitForFunction((k) => JSON.parse(sessionStorage.chats || "{}")[k]?.chats[0]?.entries.length === 6, SKILL_ROOT);
+    assert.equal((await storedChats(SKILL_ROOT)).chats[0].title, "Suggest improvements to SKILL.md");
+    assert.equal(await chatsButton.getAttribute("aria-haspopup"), "dialog");
+    assert.equal(await chatsButton.getAttribute("aria-expanded"), "false");
+    // New chat clears the log and the cards, keeps a typed draft, and the next question sends no earlier turns.
+    assert.ok(await panel.locator(".card").count() > 0, "a card is showing");
+    await panel.getByLabel("Ask the assistant").fill("How do I write a rubric?");
+    await newChatButton.click();
+    assert.equal(await panel.locator(".msg").count(), 0);
+    assert.equal(await panel.locator(".card").count(), 0);
+    await panel.getByText("Ask anything about this skill, or select text first to ask about just that part.").waitFor();
+    assert.equal(await panel.getByLabel("Ask the assistant").inputValue(), "How do I write a rubric?", "the draft is kept");
+    assert.ok(await newChatButton.isDisabled());
+    assert.equal(await newChatButton.getAttribute("title"), "This chat is already empty");
+    await panel.getByLabel("Ask the assistant").press("Enter");
+    await panel.locator(".msg.assistant:not(.thinking)").waitFor();
+    assert.deepEqual(await p.evaluate(() => window.lastChat.messages.map((m) => m.role)), ["user"], "no earlier turns are sent");
+    assert.ok(await newChatButton.isEnabled());
+    // The list: newest first, with message counts; the open chat is marked.
+    await chatsButton.click();
+    await chatsPop.waitFor();
+    assert.equal(await chatsButton.getAttribute("aria-expanded"), "true");
+    assert.equal(await chatsPop.locator("h3").innerText(), "Chats");
+    assert.deepEqual(await chatRows.locator(".chat-title").allInnerTexts(), ["How do I write a rubric?", "Suggest improvements to SKILL.md"]);
+    assert.match(await chatRows.nth(0).innerText(), /2 messages · Just now/);
+    assert.match(await chatRows.nth(1).innerText(), /6 messages · Just now/);
+    assert.equal(await chatRows.nth(0).locator(".chat-pick").getAttribute("aria-current"), "true");
+    assert.equal(await chatRows.nth(1).locator(".chat-pick").getAttribute("aria-current"), null);
+    assert.equal(await chatsPop.getByText("Show archived", { exact: false }).count(), 0, "nothing archived");
+    // Reopening the older chat restores its messages, without its cards.
+    await chatRows.nth(1).locator(".chat-pick").click();
+    await chatsPop.waitFor({ state: "detached" });
+    assert.equal(await panel.locator(".msg").count(), 6);
+    assert.equal(await panel.locator(".card").count(), 0);
+    assert.match(await panel.locator(".msg.user").first().innerText(), /Suggest improvements to SKILL\.md/);
+    // Escape closes the list and puts the focus back on Chats; so does a click outside it.
+    await chatsButton.click();
+    await chatsPop.waitFor();
+    await p.keyboard.press("Escape");
+    await chatsPop.waitFor({ state: "detached" });
+    await p.waitForFunction(() => document.activeElement?.classList.contains("chats-toggle"));
+    await chatsButton.click();
+    await chatsPop.waitFor();
+    await panel.locator(".ask").click({ position: { x: 8, y: 4 } });
+    await chatsPop.waitFor({ state: "detached" });
+    // After a restart, the chat that was open is open again, and both are listed.
+    await p.waitForFunction((k) => {
+      const s = JSON.parse(sessionStorage.chats)[k];
+      return s.chats.find((c) => c.id === s.open)?.title === "Suggest improvements to SKILL.md";
+    }, SKILL_ROOT);
+    // Let the edit history from "Replace references/fields.md" save first, so the reload keeps it.
+    await p.waitForFunction((k) => JSON.parse(sessionStorage.histories || "{}")[k]?.steps.some((s) => s.label === "replaced by the assistant"), SKILL_ROOT);
+    await p.reload();
+    await p.waitForSelector(".skill-switch");
+    await p.locator(".node", { hasText: "SKILL.md" }).click();
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.waitForFunction(() => document.querySelectorAll(".assistant .msg").length === 6);
+    assert.match(await panel.locator(".msg.user").first().innerText(), /Suggest improvements to SKILL\.md/);
+    await chatsButton.click();
+    assert.equal(await chatRows.count(), 2);
+    // Archive hides a chat; Show archived lists it, and Unarchive brings it back.
+    await chatsPop.getByRole("button", { name: 'Archive "How do I write a rubric?"' }).click();
+    assert.deepEqual(await chatRows.locator(".chat-title").allInnerTexts(), ["Suggest improvements to SKILL.md"]);
+    const showArchived = chatsPop.getByLabel("Show archived (1)");
+    await showArchived.check();
+    await chatsPop.getByRole("heading", { name: "Archived" }).waitFor();
+    const archivedRows = chatsPop.locator(".chat-rows.archived > li");
+    assert.match(await archivedRows.innerText(), /How do I write a rubric\?\s*2 messages/);
+    await p.waitForFunction((k) => JSON.parse(sessionStorage.chats)[k].chats.some((c) => c.archived), SKILL_ROOT);
+    await chatsPop.getByRole("button", { name: 'Unarchive "How do I write a rubric?"' }).click();
+    assert.equal(await chatRows.count(), 2);
+    assert.equal(await chatsPop.getByText("Show archived", { exact: false }).count(), 0);
+    // Opening an archived chat brings it back to the list.
+    await chatsPop.getByRole("button", { name: 'Archive "How do I write a rubric?"' }).click();
+    await chatsPop.getByLabel("Show archived (1)").check();
+    await archivedRows.locator(".chat-pick").click();
+    await chatsPop.waitFor({ state: "detached" });
+    assert.equal(await panel.locator(".msg").count(), 2);
+    await chatsButton.click();
+    assert.equal(await chatRows.count(), 2);
+    assert.equal(await chatRows.nth(0).locator(".chat-pick").getAttribute("aria-current"), "true");
+    // Delete asks first: Cancel keeps the chat, Delete chat removes it for good.
+    await chatsPop.getByRole("button", { name: 'Delete "How do I write a rubric?"' }).click();
+    const confirmDialog = p.locator("dialog.confirm[open]");
+    await confirmDialog.waitFor();
+    assert.equal(await p.locator("#confirm-title").innerText(), 'Delete "How do I write a rubric?"?');
+    assert.equal(await p.locator("#confirm-detail").innerText(), "Its messages are removed for good. This can't be undone.");
+    assert.ok(await confirmDialog.getByRole("button", { name: "Cancel" }).evaluate((b) => b === document.activeElement), "Cancel has the focus");
+    await confirmDialog.getByRole("button", { name: "Cancel" }).click();
+    await confirmDialog.waitFor({ state: "detached" });
+    await chatsPop.waitFor();
+    assert.equal(await chatRows.count(), 2);
+    await chatsPop.getByRole("button", { name: 'Delete "How do I write a rubric?"' }).click();
+    await confirmDialog.getByRole("button", { name: "Delete chat" }).click();
+    await confirmDialog.waitFor({ state: "detached" });
+    await chatsPop.waitFor();
+    assert.deepEqual(await chatRows.locator(".chat-title").allInnerTexts(), ["Suggest improvements to SKILL.md"]);
+    await p.waitForFunction((k) => JSON.parse(sessionStorage.chats)[k].chats.length === 1, SKILL_ROOT);
+    assert.equal((await storedChats(SKILL_ROOT)).chats[0].title, "Suggest improvements to SKILL.md");
+    // The deleted chat was open, so the panel is on an empty new chat.
+    await panel.getByText("Ask anything about this skill, or select text first to ask about just that part.").waitFor();
+    await p.keyboard.press("Escape");
+    await chatsPop.waitFor({ state: "detached" });
+    // While a reply is pending, New chat and every list action are off; the reply lands in the chat it was asked in.
+    await p.evaluate(() => {
+      window.holdChat = new Promise((r) => (window.releaseChat = r));
+    });
+    await panel.getByLabel("Ask the assistant").fill("Is this held?");
+    await panel.getByLabel("Ask the assistant").press("Enter");
+    await panel.locator(".msg.thinking").waitFor();
+    assert.ok(await newChatButton.isDisabled());
+    assert.equal(await newChatButton.getAttribute("title"), "Wait for the reply first");
+    await chatsButton.click();
+    await chatsPop.waitFor();
+    assert.equal(await chatRows.count(), 2);
+    for (const b of await chatsPop.locator(".chat-rows button").all()) {
+      assert.ok(await b.isDisabled(), "list actions are off while asking");
+      assert.equal(await b.getAttribute("title"), "Wait for the reply first");
+    }
+    await p.evaluate(() => {
+      window.releaseChat();
+      window.holdChat = null;
+    });
+    await panel.locator(".msg.thinking").waitFor({ state: "detached" });
+    assert.equal(await chatsPop.locator(".chat-rows button:disabled").count(), 0);
+    assert.match(await chatRows.nth(0).innerText(), /Is this held\?\s*2 messages/);
+    await p.waitForFunction((k) => JSON.parse(sessionStorage.chats)[k].chats.find((c) => c.title === "Is this held?")?.entries.length === 2, SKILL_ROOT);
+    await p.keyboard.press("Escape");
+    await chatsPop.waitFor({ state: "detached" });
+    await p.waitForFunction(() => document.activeElement?.classList.contains("chats-toggle"));
+    // At the 280px minimum, the header's buttons stay inside the panel on one line, and nothing overflows.
+    await handle.focus();
+    for (let i = 0; i < 6; i++) await p.keyboard.press("ArrowRight");
+    assert.equal(await panelWidth(), 280);
+    const fit = await panel.evaluate((a) => {
+      const box = a.getBoundingClientRect();
+      const head = a.querySelector(".assistant-head");
+      const buttons = [...head.querySelectorAll(".chat-buttons button")].map((b) => b.getBoundingClientRect());
+      return {
+        inside: buttons.every((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5),
+        sameLine: buttons.every((r) => Math.abs(r.top - buttons[0].top) < 1),
+        sized: buttons.every((r) => r.width >= 24),
+        overflow: head.scrollWidth > head.clientWidth + 1 || a.scrollWidth > a.clientWidth + 1,
+        select: Math.round(head.querySelector("select").getBoundingClientRect().width),
+      };
+    });
+    const { select: selectWidth, ...fits } = fit;
+    assert.deepEqual(fits, { inside: true, sameLine: true, sized: true, overflow: false }, JSON.stringify(fit));
+    assert.ok(selectWidth >= 60, "the model picker keeps room for a short name: " + selectWidth);
+    await chatsButton.click();
+    const chatsBox = await chatsPop.boundingBox(),
+      narrowPanel = await panel.boundingBox();
+    assert.ok(chatsBox.x >= narrowPanel.x && chatsBox.x + chatsBox.width <= narrowPanel.x + narrowPanel.width + 0.5, "the list fits in the panel");
+    await p.keyboard.press("Escape");
+    await handle.dblclick();
+    await p.waitForFunction(() => window.session.assistantWidth === 360);
     // Review: a scorecard worked out from the checklist, and comments whose fixes were checked.
     await p.locator(".node", { hasText: "SKILL.md" }).click();
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
@@ -1595,6 +1758,15 @@ try {
     assert.match(onWelcome, /What do you want an AI to do\?/);
     await panel.locator(".msg.assistant").last().waitFor();
     assert.equal(await panel.getByRole("button", { name: "Insert" }).count(), 0, "no file actions without a workspace");
+    // With nothing open, Chats lists only the app-wide chats, and this question isn't in the skill's list (#18).
+    await chatsButton.click();
+    await chatsPop.waitFor();
+    assert.deepEqual(await chatRows.locator(".chat-title").allInnerTexts(), ["Where do I start?"]);
+    await p.keyboard.press("Escape");
+    await chatsPop.waitFor({ state: "detached" });
+    await p.waitForFunction(() => JSON.parse(sessionStorage.chats).app?.chats.length === 1);
+    assert.equal((await storedChats("app")).chats[0].title, "Where do I start?");
+    assert.ok((await storedChats(SKILL_ROOT)).chats.every((c) => c.title !== "Where do I start?"));
     await p.fill("#describe", "Read the totals off shop receipts");
     await p.getByRole("button", { name: "Build a skill" }).click();
     await p.getByText("What should it return?").waitFor();

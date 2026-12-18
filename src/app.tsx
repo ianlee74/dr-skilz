@@ -810,6 +810,7 @@ export async function command(cmd: string, args: string[] = []) {
       break;
     case "Assistant":
       s.assistant = !s.assistant;
+      if (!s.assistant) closeChats();
       break;
     case "Full Screen":
       return full(!s.full);
@@ -2067,58 +2068,58 @@ function Assistant({ w }: { w?: Workspace }) {
     <aside className="assistant" aria-label="Assistant" style={{ width }}>
       <ResizeHandle width={width} />
       <div className="assistant-top">
-      <div className="assistant-head">
-        <Sparkles size={16} />
-        <strong>Assistant</strong>
-        {w && (
-          <label className="target">
-            <small>Writing for</small>
-            <select
-              aria-label="Model this skill is written for"
-              value={w.target ?? s.assistantModel}
-              onChange={(e) => {
-                w.target = e.target.value;
-                changed();
+        <div className="assistant-head">
+          <Sparkles size={16} />
+          <strong>Assistant</strong>
+          {w && (
+            <label className="target">
+              <small>Writing for</small>
+              <select
+                aria-label="Model this skill is written for"
+                value={w.target ?? s.assistantModel}
+                onChange={(e) => {
+                  w.target = e.target.value;
+                  changed();
+                }}
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="chat-buttons">
+            <button
+              className="icon chat-new"
+              aria-label="New chat"
+              title={asking ? WAIT : !store ? "Loading chats…" : !canNew ? "This chat is already empty" : "New chat"}
+              disabled={asking || !canNew}
+              onClick={() => newChat(w)}
+            >
+              <SquarePen size={16} />
+            </button>
+            <button
+              className={"icon chats-toggle" + (chatsOpen ? " on" : "")}
+              aria-label="Chats"
+              title="Chats"
+              aria-haspopup="dialog"
+              aria-expanded={chatsOpen}
+              onClick={() => {
+                if (chatsOpen) closeChats();
+                else {
+                  chatsOpen = true;
+                  chatsScope = scope;
+                }
+                draw();
               }}
             >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="chat-buttons">
-          <button
-            className="icon chat-new"
-            aria-label="New chat"
-            title={asking ? WAIT : !store ? "Loading chats…" : !canNew ? "This chat is already empty" : "New chat"}
-            disabled={asking || !canNew}
-            onClick={() => newChat(w)}
-          >
-            <SquarePen size={16} />
-          </button>
-          <button
-            className={"icon chats-toggle" + (chatsOpen ? " on" : "")}
-            aria-label="Chats"
-            title="Chats"
-            aria-haspopup="dialog"
-            aria-expanded={chatsOpen}
-            onClick={() => {
-              if (chatsOpen) closeChats();
-              else {
-                chatsOpen = true;
-                chatsScope = scope;
-              }
-              draw();
-            }}
-          >
-            <MessagesSquare size={16} />
-          </button>
+              <MessagesSquare size={16} />
+            </button>
+          </div>
         </div>
-      </div>
-      {chatsOpen && <ChatsPopover w={w} store={store} />}
+        {chatsOpen && <ChatsPopover w={w} store={store} />}
       </div>
       {(noProvider || (!model && s.assistantModel)) && (
         <div className="assistant-note">

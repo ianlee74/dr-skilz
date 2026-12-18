@@ -1557,6 +1557,16 @@ body.resizing * {
 .assistant-top {
   position: relative;
 }
+/* A narrow panel drops the "Writing for" caption so the picker keeps room for a model name
+   (the select is still labelled "Model this skill is written for"). */
+.assistant {
+  container: assistant / inline-size;
+}
+@container assistant (max-width: 340px) {
+  .assistant-head .target small {
+    display: none;
+  }
+}
 .assistant .chat-buttons {
   flex: none;
   display: flex;
