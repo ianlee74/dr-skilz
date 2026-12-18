@@ -220,12 +220,35 @@ try {
                   ...(window.optimizeStub && q.includes("Use when the user shares an invoice.")
                     ? [{ id: "desc-when", pass: false, issues: [{ quote: "Use when the user shares an invoice.", comment: "Say what it is used for.", rewrite: "Use it when the user shares an invoice." }] }]
                     : []),
+                  // Accept all with an unchecked fix (#53): two checked fixes and one the verifiers don't confirm.
+                  ...(window.acceptAllStub && q.includes("as a single JSON object.")
+                    ? [{ id: "clear-output", pass: false, issues: [{ quote: "Return vendor, date and total as a single JSON object.", comment: "Name the keys.", rewrite: "Return vendor, date and total as a single JSON object with those keys." }] }]
+                    : []),
+                  ...(window.acceptAllStub && q.includes("Use it when the user shares an invoice.")
+                    ? [{ id: "desc-when", pass: false, issues: [{ quote: "Use it when the user shares an invoice.", comment: "Say what it acts on.", rewrite: "Use it when the user shares or uploads an invoice." }] }]
+                    : []),
+                  // A check that fails with no place in the file (#53): an "About the whole file" comment.
+                  ...(window.generalStub ? [{ id: "clear-order", pass: false, issues: [{ quote: "Not in the file at all.", comment: "Number the steps." }] }] : []),
+                  ...(window.acceptAllStub && q.includes("# Invoice extractor")
+                    ? [{ id: "fit-positive", pass: false, issues: [{ quote: "# Invoice extractor", comment: "Name what it extracts in the title.", rewrite: "# Invoice field extractor" }] }]
+                    : []),
                 ],
               })
             : q.includes("These edits are proposed")
-            ? JSON.stringify({ edits: [...q.matchAll(/Edit (\d+), for/g)].map((m) => ({ n: Number(m[1]), fixes: true, breaks: [] })) })
+            ? JSON.stringify({
+                // #53: with acceptAllStub, the verifiers don't confirm the title fix, so it's shown as not checked.
+                edits: q
+                  .split(/(?=Edit \d+, for)/)
+                  .slice(1)
+                  .map((part) => ({ n: Number(/^Edit (\d+)/.exec(part)[1]), fixes: !(window.acceptAllStub && part.includes("# Invoice field extractor")), breaks: [] })),
+              })
             : q.includes("has these problems")
-            ? JSON.stringify({ fixes: [] })
+            ? JSON.stringify({
+                // #53: Write a fix gets a fix back only with fixStub.
+                fixes: window.fixStub
+                  ? [{ n: 1, quote: "description: Extracts vendor, date and totals from invoices.", rewrite: "description: Extracts vendor, date and totals from invoices, not receipts." }]
+                  : [],
+              })
             : q.includes("JSON array")
             ? JSON.stringify([
                 { quote: "Read the file, then return the fields as JSON.", kind: "reword", why: "Name the fields so every run returns the same keys.", rewrite: "Return vendor, date and total as JSON." },
@@ -1347,7 +1370,34 @@ try {
     await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
     await p.locator("#write .frontmatter.review-block.low").waitFor();
     await bubble.waitFor();
-    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Reject", "Discuss"], "no rewrite, no Accept");
+    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Write a fix", "Reject", "Discuss"], "no rewrite: a fix can be asked for");
+    // #53: nothing usable comes back, so the bubble says so and offers Try again.
+    await bubble.getByRole("button", { name: "Write a fix" }).click();
+    await bubble.getByText("No fix that fits the file came back. Try again, or edit it by hand.").waitFor();
+    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Try again", "Reject", "Discuss"]);
+    // A fix that comes back is shown as not checked, with the reason, and a plain Accept.
+    await p.evaluate(() => (window.fixStub = true));
+    await bubble.getByRole("button", { name: "Try again" }).click();
+    const notChecked = p.locator(".bubble .unchecked");
+    await notChecked.waitFor();
+    await p.evaluate(() => (window.fixStub = false));
+    assert.equal(await notChecked.innerText(), "Not checked");
+    assert.equal(await notChecked.getAttribute("title"), "This fix wasn't checked against the checklist. Accepting it may lower the score.");
+    assert.equal(await bubble.locator(".hint.reason").innerText(), "Written on request; not checked by the reviewers.");
+    assert.match(await bubble.locator("pre").innerText(), /invoices, not receipts\./);
+    assert.deepEqual(await bubble.getByRole("button").allInnerTexts(), ["Accept", "Reject", "Discuss"]);
+    assert.equal(await bubble.getByRole("button", { name: "Accept" }).evaluate((b) => b.classList.contains("primary")), false);
+    // Accepting it is one History step, and going back to the step before restores the text.
+    const beforeFix = await skillText();
+    await bubble.getByRole("button", { name: "Accept" }).click();
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.includes("invoices, not receipts."),
+    );
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+accepted review comment \(not checked\)/);
+    assert.doesNotMatch(await p.locator(".steps li").nth(1).innerText(), /accepted review comment \(not checked\)/, "one step");
+    await p.locator(".steps li").nth(1).getByRole("button", { name: "Go back here" }).click();
+    await p.waitForFunction((t) => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text === t, beforeFix);
     await p.setViewportSize({ width: 1280, height: 800 });
     // The score history is kept in local storage, keyed by workspace and file, and survives a reload.
     const reviewed = await p.evaluate(() =>
@@ -1382,6 +1432,30 @@ try {
     assert.equal(await historyRows.count(), 12);
     await history.getByRole("button", { name: "Show fewer" }).click();
     assert.equal(await historyRows.count(), 10);
+    // #53: a comment about the whole file gets Write a fix, then moves beside the line its fix quotes.
+    await p.setViewportSize({ width: 1600, height: 900 });
+    await p.evaluate(() => (window.generalStub = true));
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-opus-5-5");
+    await p.getByRole("button", { name: "Review again" }).click();
+    const generalRow = reviewRow.filter({ hasText: "Number the steps." });
+    await generalRow.waitFor();
+    await p.evaluate(() => (window.generalStub = false));
+    assert.match(await generalRow.innerText(), /About the whole file/);
+    await p.locator(".comments-head").getByRole("button", { name: "Show in editor" }).click();
+    await margin.locator(".review-head summary", { hasText: "Not shown here (1)" }).click();
+    const generalBubble = margin.locator(".review-head .bubble", { hasText: "Number the steps." });
+    assert.match(await generalBubble.innerText(), /About the whole file/);
+    assert.deepEqual(await generalBubble.getByRole("button").allInnerTexts(), ["Write a fix", "Reject", "Discuss"]);
+    await p.evaluate(() => (window.fixStub = true));
+    await generalBubble.getByRole("button", { name: "Write a fix" }).click();
+    const movedBubble = margin.locator(".bubbles .bubble", { hasText: "Number the steps." });
+    await movedBubble.waitFor();
+    await p.evaluate(() => (window.fixStub = false));
+    assert.equal(await movedBubble.locator(".unchecked").innerText(), "Not checked");
+    assert.equal(await margin.locator(".review-head summary", { hasText: "Not shown here" }).count(), 0, "nothing is left unplaced");
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await p.locator(".view.review").getByLabel("Written for").selectOption("claude-haiku-5-5");
+    await p.setViewportSize({ width: 1280, height: 800 });
     // Optimize (#38): repeat review and accept all fixes, with live progress, Stop and limits.
     const view = p.locator(".view.review");
     const optimizeBtn = view.getByRole("button", { name: "Optimize", exact: true });
@@ -1491,6 +1565,28 @@ try {
     await p.locator(".skill-side nav button", { hasText: "Review" }).click();
     await view.getByLabel("Written for").selectOption("claude-haiku-5-5");
     await p.evaluate(() => (window.optimizeStub = false));
+    // #53: Accept all applies the checked fixes only, and says so when an unchecked one is open.
+    const beforeAll = await skillText();
+    await p.evaluate(() => (window.acceptAllStub = true));
+    await view.getByLabel("Written for").selectOption("claude-opus-5-5");
+    await p.getByRole("button", { name: "Review again" }).click();
+    const allBtn = view.getByRole("button", { name: "Accept all 2 fixes" });
+    await allBtn.waitFor();
+    await p.evaluate(() => (window.acceptAllStub = false));
+    assert.equal(await allBtn.getAttribute("title"), "Applies the checked fixes only");
+    const titleFix = reviewRow.filter({ hasText: "Name what it extracts in the title." });
+    await allBtn.click();
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.includes("shares or uploads an invoice."),
+    );
+    assert.ok((await skillText()).includes("# Invoice extractor"), "the unchecked fix wasn't applied");
+    assert.match(await titleFix.innerText(), /Open/);
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+accepted 2 review comments/);
+    await p.locator(".steps li").nth(1).getByRole("button", { name: "Go back here" }).click();
+    await p.waitForFunction((t) => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text === t, beforeAll);
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await view.getByLabel("Written for").selectOption("claude-haiku-5-5");
     // The last limits used are kept across a reload.
     assert.deepEqual(await p.evaluate(() => JSON.parse(localStorage["dr-skilz.optimize"])), { target: null, minutes: 30, cost: null });
     await p.waitForTimeout(1200);
