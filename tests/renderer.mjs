@@ -15,6 +15,35 @@ try {
   p.setDefaultTimeout(5000);
   // End doesn't move to the end of the line in Chromium on macOS; Meta+ArrowRight does.
   const lineEnd = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
+  /** The source view's visible line numbers and line tops (screen px), once layout has settled. */
+  const numbersAligned = () =>
+    p.evaluate(async () => {
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      await frame();
+      await frame();
+      const nums = [...document.querySelectorAll("#source .cm-lineNumbers .cm-gutterElement")]
+        .filter((e) => /^\d+$/.test(e.textContent) && getComputedStyle(e).visibility !== "hidden")
+        .map((e) => ({ n: Number(e.textContent), top: e.getBoundingClientRect().top }));
+      const lines = [...document.querySelectorAll("#source .cm-line")].map((e) => e.getBoundingClientRect().top);
+      const active = document.querySelector("#source .cm-activeLine")?.getBoundingClientRect().top ?? null;
+      const zoom = Number(getComputedStyle(document.querySelector("article > #source")).zoom) || 1;
+      const gutterTop = document.querySelector("#source .cm-gutters").getBoundingClientRect().top;
+      const contentTop = document.querySelector("#source .cm-content").getBoundingClientRect().top;
+      return { nums, lines, active, zoom, gutterTop, contentTop };
+    });
+  /** Asserts one number per line, "1" first, each level with its line within 2px × zoom. */
+  const assertNumbersAligned = async (what) => {
+    const a = await numbersAligned();
+    const tol = 2 * a.zoom;
+    assert.ok(a.lines.length > 0, what + ": has lines");
+    assert.ok(a.gutterTop <= a.contentTop + 1, `${what}: the gutter's background covers the band above line 1`);
+    assert.equal(a.nums.length, a.lines.length, what + ": one number per line " + JSON.stringify(a));
+    a.nums.forEach((x, i) => {
+      assert.equal(x.n, i + 1, what + ": numbered in order");
+      assert.ok(Math.abs(x.top - a.lines[i]) <= tol, `${what}: number ${x.n} at ${x.top}, its line at ${a.lines[i]}`);
+    });
+    return a;
+  };
   await p.addInitScript(() => {
     const root = "/skills/invoice-extractor";
     const skill =
@@ -337,6 +366,26 @@ try {
     await p.waitForSelector(".ProseMirror");
     await p.keyboard.press("ControlOrMeta+/");
     await p.waitForSelector(".cm-content");
+    // Line numbers (#51): each number is level with the line it labels, from "1" on the first line to the last.
+    await assertNumbersAligned("Markdown source, wrap on");
+    await p.evaluate(() => window.command("Word Wrap"));
+    await p.waitForFunction(() => window.session?.wrap === false);
+    await assertNumbersAligned("Markdown source, wrap off");
+    await p.evaluate(() => window.command("Word Wrap"));
+    await p.waitForFunction(() => window.session?.wrap === true);
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.keyboard.press("ControlOrMeta+=");
+    await p.waitForFunction(() => window.session?.zoom === 2);
+    const zoomedNumbers = await assertNumbersAligned("Markdown source at zoom 2");
+    assert.ok(Math.abs(zoomedNumbers.zoom - 1.44) < 1e-3, "the source is zoomed: " + zoomedNumbers.zoom);
+    await p.keyboard.press("ControlOrMeta+0");
+    await p.waitForFunction(() => window.session?.zoom === 0);
+    // The number beside the active (highlighted) line is that line's number.
+    await p.locator("#source .cm-line").nth(2).click();
+    const active = await assertNumbersAligned("Markdown source, line 3 active");
+    assert.ok(active.active !== null, "a line is active");
+    const activeNumber = active.nums.find((x) => Math.abs(x.top - active.active) <= 2);
+    assert.equal(activeNumber?.n, 3, "line 3 is active and numbered 3: " + JSON.stringify(active));
     await p.keyboard.press("ControlOrMeta+/");
     await p.waitForSelector(".ProseMirror");
     // Zoom is kept in the session.
@@ -2077,6 +2126,7 @@ try {
         "/prompts/settings.json": json,
         "/prompts/total.ts": "const  total:number=1 // sum\n",
         "/prompts/bad.json": "{ oops",
+        "/prompts/long.txt": "first\n" + "a long line that wraps ".repeat(40) + "\nafter\nlast",
       });
     }, settingsJson);
     const openPrompt = async (path) => {
@@ -2122,6 +2172,7 @@ try {
     await note.waitFor();
     assert.equal(await note.innerText(), "JSON · Formatted for reading. The file changes only if you edit here.");
     assert.equal(await p.locator("#source .cm-line").count(), 6);
+    await assertNumbersAligned("formatted JSON with the note panel");
     assert.match(await p.locator("#source .cm-content").textContent(), /"count": 1\.0/);
     assert.notEqual(await tokenColor('"name"'), await tokenColor('"x"'));
     await p.locator('header [title="Show code as saved"]').waitFor();
@@ -2180,6 +2231,12 @@ try {
     assert.match(await note.innerText(), /^JSON · Couldn't format this file, so it's shown as saved: \S/);
     assert.equal(await p.locator("#source .cm-content").textContent(), "{ oops");
     assert.equal(await p.locator("header .crumb b").count(), 0);
+    // A wrapped line keeps one number; the next number sits beside the next line, not its second row (#51).
+    await openPrompt("/prompts/long.txt");
+    await p.waitForSelector("#source .cm-content");
+    const wrapped = await assertNumbersAligned("text file with a wrapped line");
+    assert.equal(wrapped.lines.length, 4, await p.locator("#source .cm-content").innerText());
+    assert.ok(wrapped.lines[2] - wrapped.lines[1] > 3 * 27 * wrapped.zoom, "the long line wraps: " + JSON.stringify(wrapped.lines));
     // A text file still toggles to the rendered Markdown view.
     await openPrompt("/prompts/support-reply.txt");
     await p.waitForSelector("#source .cm-content");
