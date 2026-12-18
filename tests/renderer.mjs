@@ -13,6 +13,8 @@ try {
     if (m.type() === "error") console.error(m.text().slice(0, 300));
   });
   p.setDefaultTimeout(5000);
+  // End doesn't move to the end of the line in Chromium on macOS; Meta+ArrowRight does.
+  const lineEnd = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
   await p.addInitScript(() => {
     const root = "/skills/invoice-extractor";
     const skill =
@@ -504,7 +506,7 @@ try {
     await p.locator(".node", { hasText: "fields.md" }).click();
     await p.waitForSelector(".ProseMirror");
     await p.click(".ProseMirror h1");
-    await p.keyboard.press("End");
+    await p.keyboard.press(lineEnd);
     await p.keyboard.type(" list");
     await p.waitForTimeout(100);
     await p.locator(".skill-side nav button", { hasText: "History" }).click();
@@ -943,6 +945,8 @@ try {
     await p.keyboard.press("Escape");
     await chatsPop.waitFor({ state: "detached" });
     await p.waitForFunction(() => document.activeElement?.classList.contains("chats-toggle"));
+    // The toggle already had focus, so let the frame that refocuses it run before focus moves on.
+    await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
     // At the 280px minimum, the header's buttons stay inside the panel on one line, and nothing overflows.
     await handle.focus();
     for (let i = 0; i < 6; i++) await p.keyboard.press("ArrowRight");
@@ -1921,7 +1925,7 @@ try {
     await p.waitForSelector(".ProseMirror h1");
     // A task checkbox's hit area scales with the zoom.
     await p.click(".ProseMirror h1");
-    await p.keyboard.press("End");
+    await p.keyboard.press(lineEnd);
     await p.keyboard.press("Enter");
     await p.keyboard.type("- [ ] todo");
     const task = p.locator('#write li[data-item-type="task"]');
