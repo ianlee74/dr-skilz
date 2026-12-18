@@ -138,6 +138,23 @@ try {
           if (q.includes('{"name": a short kebab-case name'))
             return reply(JSON.stringify({ name: "Receipt Reader", files: { "SKILL.md": "---\nname: receipt-reader\ndescription: Reads receipts.\n---\n# Receipt reader\n", "evals/cases.yaml": "cases:\n  - name: one\n    input: a receipt\n    expect:\n      rubric: ok\n" } }));
           if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
+          if (q.includes("A test case for an AI skill failed"))
+            return reply(
+              JSON.stringify({
+                verdict: "test",
+                summary: "Answers without an invoice can't name a vendor, so the check is too strict.",
+                groups: [{ setups: ["Claude Haiku 5.5 · low", "Claude Opus 5.5"], cause: "test", why: "A good answer says there's no invoice." }],
+                fixCase: { name: "Blank", input: "nothing here", expect: { rubric: "Says there is no invoice" } },
+                fixSkill: null,
+              }),
+            );
+          if (q.includes("You review the test suite"))
+            return reply(
+              JSON.stringify({
+                add: [{ name: "Two invoices", input: "Two invoices from ACME", expect: { rubric: "Handles both" }, why: "Nothing checks more than one invoice." }],
+                retire: [{ kind: "trigger", name: "Write a poem", why: "Too easy to skip." }],
+              }),
+            );
           if (q.includes("Which one skill") && q.includes("Write a poem") && b.model === "claude-opus-5-5") throw new Error("Rate limited");
           if (q.includes("Which one skill")) return reply(/invoice/i.test(q.split('"""')[1]) ? "invoice-extractor" : "none");
           // The review: a judge that fails checks by what the file says, verifiers that accept every fix, and no repairs.
@@ -174,6 +191,7 @@ try {
         if (a === "route") return window.routeAs || "anthropic";
         if (a === "runCase") {
           (window.runs ||= []).push(b);
+          if (window.hold) await window.hold;
           // The Run page's requests (typed there) mention the status page; tests send the cases' inputs.
           if (b.input.includes("status page")) {
             if (window.routeAs === "claude-code") return { text: "Answer from Claude Code.", model: b.model, usage: { input: 10, output: 5 }, ms: 900, stop: "end_turn" };
@@ -1023,43 +1041,102 @@ try {
     assert.match(await p.locator(".models tr", { hasText: "Claude Opus 5.5" }).innerText(), /\$20\.\d\d/);
     await p.getByRole("button", { name: "Count SKILL.md exactly" }).click();
     await p.getByText(/321\s+tokens on Claude Haiku 5\.5/).waitFor();
-    // Tests: the assistant drafts cases; runs compare models; metrics and results follow.
+    // Tests: the assistant drafts cases; one table compares setups, with live results, diagnoses and suggested cases.
     await p.locator(".skill-side nav button", { hasText: "Tests" }).click();
-    await p.getByRole("button", { name: "Redraft with the assistant" }).click();
-    await p.locator(".case-list", { hasText: "ACME invoice" }).waitFor();
-    assert.match(await p.locator(".case-list").innerText(), /1 must include · rubric[\s\S]*1 should use the skill, 1 should skip it/);
-    await p.getByLabel("Effort 1").selectOption("low");
-    await p.getByRole("button", { name: "Add a model to compare" }).click();
-    await p.getByLabel("Model 2").selectOption("claude-opus-5-5");
-    await p.getByLabel("Runs per case").fill("2");
-    assert.deepEqual(await p.evaluate(() => [...document.querySelectorAll(".configs li select:first-child")].map((x) => x.value)), ["claude-haiku-5-5", "claude-opus-5-5"]);
-    await p.getByRole("button", { name: "Run 16 tests" }).click();
+    await p.getByRole("button", { name: "Draft tests with the assistant" }).click();
+    await p.locator(".matrix", { hasText: "ACME invoice" }).waitFor();
+    const matrixRow = (name) => p.locator(".matrix tbody tr", { hasText: name });
+    assert.match(await matrixRow("ACME invoice").innerText(), /ACME invoice\s+1 must include · rubric · 3 runs/);
+    assert.match(await matrixRow("Trigger tests").innerText(), /1 use · 1 skip · 6 runs/);
+    // Setups live behind the gear in the table's corner.
+    await p.getByRole("button", { name: "Setups" }).click();
+    const setups = p.getByRole("dialog", { name: "Setups" });
+    await setups.getByLabel("Effort 1").selectOption("low");
+    await setups.getByRole("button", { name: "Add a setup" }).click();
+    await setups.getByLabel("Model 2").selectOption("claude-opus-5-5");
+    await setups.getByLabel("Runs per case").fill("2");
+    await setups.getByText("16 runs").waitFor();
+    // A setup that's off stays in the file but doesn't run.
+    await setups.getByLabel("Use setup 2").uncheck();
+    await setups.getByText("8 runs").waitFor();
+    assert.doesNotMatch(await p.locator(".matrix thead").innerText(), /Opus/);
+    await setups.getByLabel("Use setup 2").check();
+    await setups.getByRole("button", { name: "Done" }).click();
+    await setups.waitFor({ state: "detached" });
+    assert.match(await p.locator(".matrix thead").innerText(), /Claude Haiku 5\.5\s+low[\s\S]*Claude Opus 5\.5/);
+    // While tests run, the live panel takes the run bar's place and cells fill in as runs finish.
+    await p.evaluate(() => {
+      window.hold = new Promise((r) => (window.release = r));
+    });
+    await p.getByRole("button", { name: "Run all · 16 runs" }).click();
     await p.waitForSelector("dialog.confirm[open]");
     assert.match(await p.locator("#confirm-title").innerText(), /run this skill's scripts/);
     await p.keyboard.press("Enter");
-    await p.locator(".results").waitFor();
+    await p.locator(".live-panel").waitFor();
+    assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · 0 of 16 runs/);
+    assert.equal(await p.locator(".run-bar").count(), 0);
+    await p.locator(".matrix .rate.running").first().waitFor();
+    await p.evaluate(() => {
+      window.hold = null;
+      window.release();
+    });
+    await p.locator(".live-panel").waitFor({ state: "detached" });
+    await p.locator(".run-bar").waitFor();
     const runs = await p.evaluate(() => window.runs);
     assert.equal(runs.length, 8);
     assert.equal(runs[0].scripts, true);
     assert.equal(runs[0].effort, "low");
     assert.ok("SKILL.md" in runs[0].files && !("evals/cases.yaml" in runs[0].files));
-    const row = p.locator(".results tbody tr").first();
-    assert.match(await row.innerText(), /Claude Haiku 5\.5\s*· low[\s\S]*50%\s+100%\s+1\.2s\s+1\.1k\s+\$0\.000[12]/);
-    assert.match(await p.locator(".results tr.best").innerText(), /Haiku[\s\S]*best value/);
-    assert.match(await p.locator(".results tbody tr").nth(1).innerText(), /Claude Opus 5\.5[\s\S]*50%\s+100%/);
-    assert.match(await p.locator(".tests > .warn").innerText(), /2 runs couldn't complete/);
-    await p.locator(".tests details summary").first().click();
-    if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
-    assert.match(
-      await p.locator(".case-results").first().innerText(),
-      /✗ Includes “vendor”[\s\S]*Tool calls:\s*read_file references\/fields\.md live\s*web_fetch https:\/\/status\.example\.com mocked/,
-    );
-    // Tests are always mocked, and an unmatched call is a warning on its case.
+    // Tests are always mocked.
     assert.equal(runs[0].mode, "mocked");
     assert.deepEqual([runs[0].tools, runs[0].mocks], [[], { suite: [], case: [] }]);
-    assert.equal(await p.locator(".case-results").first().locator(".tool-warn").count(), 1);
-    assert.equal(await p.locator(".case-results").first().locator(".tool-warn").innerText(), '⚠ No mock for web_fetch ({"url":"https://status.example.com"}) (2 runs)');
+    assert.match(await matrixRow("ACME invoice").innerText(), /100%\s+100%/);
+    assert.match(await matrixRow("Trigger tests").innerText(), /100%\s+100%/);
+    assert.match(await p.locator(".matrix tfoot").innerText(), /Pass rate\s+Avg cost per run\s+Avg time\s+kept cases only\s+50%\s+\$0\.000[12]\s+1\.2s\s+best value\s+50%/);
+    assert.match(await p.locator(".tests-table > .warn").innerText(), /2 runs couldn't complete/);
     assert.match(await p.locator(".metrics").innerText(), /50%[\s\S]*\$0\.000[12][\s\S]*1\.2s[\s\S]*1\.1k[\s\S]*Claude Haiku 5\.5 · low · 2 runs/);
+    // A failing case is diagnosed: here the test is wrong, and the fix can be applied and rerun alone.
+    await matrixRow("Blank").getByText("TEST").waitFor();
+    assert.match(await matrixRow("Blank").innerText(), /0%\s+0%\s+TEST\s+Answers without an invoice/);
+    await matrixRow("Blank").getByRole("button", { name: /^Blank/ }).click();
+    const inspector = p.getByRole("complementary", { name: "Case Blank" });
+    await inspector.getByRole("tab", { name: "Runs" }).click();
+    await inspector.locator("summary").first().click();
+    if (process.env.TESTS_SCREENSHOT) await p.screenshot({ path: process.env.TESTS_SCREENSHOT, fullPage: true });
+    assert.match(
+      await inspector.locator("details").first().innerText(),
+      /✗ Includes “vendor”[\s\S]*⚠ No mock for web_fetch \(\{"url":"https:\/\/status\.example\.com"\}\)[\s\S]*Tool calls:\s*read_file references\/fields\.md live\s*web_fetch https:\/\/status\.example\.com mocked/,
+    );
+    await inspector.getByRole("tab", { name: "Diagnosis" }).click();
+    assert.match(await inspector.locator(".diff").innerText(), /- {5}includes:[\s\S]*\+ {5}rubric: Says there is no invoice/);
+    await inspector.getByRole("button", { name: "Apply & rerun this case" }).click();
+    await p.waitForFunction(() => window.runs.length === 12);
+    await p.locator(".run-bar").waitFor();
+    assert.match(await matrixRow("Blank").innerText(), /rubric · 4 runs\s+100%\s+100%/);
+    assert.match(await matrixRow("ACME invoice").innerText(), /100%\s+100%/);
+    // The advisor suggests cases, which run only when picked and join the tests only when kept.
+    await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await matrixRow("Two invoices").waitFor();
+    assert.match(await matrixRow("Two invoices").innerText(), /Suggested\s+Two invoices\s+Nothing checks more than one invoice\.[\s\S]*Not run yet/);
+    assert.match(await matrixRow("Trigger tests").innerText(), /Advisor: 1 to retire/);
+    // Run all ticked every row; Clear empties the selection.
+    assert.match(await p.locator(".run-bar").innerText(), /3 of 4 selected/);
+    await p.locator(".run-bar").getByRole("button", { name: "Clear" }).click();
+    await p.getByLabel("Select Two invoices").check();
+    assert.match(await p.locator(".run-bar").innerText(), /1 of 4 selected/);
+    await p.getByRole("button", { name: "More run options" }).click();
+    assert.match(await p.getByRole("menu").innerText(), /Run selected\s+1 row · 4 runs\s+Run all\s+Ticks every row first · 20 runs/);
+    await p.getByRole("menuitem", { name: /Run selected/ }).click();
+    await p.waitForFunction(() => window.runs.length === 16);
+    await p.locator(".run-bar").waitFor();
+    assert.match(await matrixRow("Two invoices").innerText(), /100%\s+100%\s+Passes everywhere/);
+    await matrixRow("Two invoices").getByRole("button", { name: "Keep" }).click();
+    await p.waitForFunction(() => !document.querySelector(".matrix tr.suggested"));
+    assert.match(await matrixRow("Two invoices").innerText(), /Two invoices\s+rubric · 4 runs\s+100%\s+100%/);
+    // The advisor's retire suggestion removes the trigger it named.
+    await matrixRow("Trigger tests").getByRole("button", { name: /to retire/ }).click();
+    await p.getByRole("complementary", { name: "Trigger tests" }).getByRole("button", { name: "Remove" }).click();
+    await p.waitForFunction(() => /1 use · 0 skip/.test(document.querySelector(".matrix").innerText));
     // The assistant answers about the page on screen, not just the open file.
     const lastAsk = () => p.evaluate(() => window.lastChat.messages.at(-1).content);
     await panel.getByLabel("Ask the assistant").fill("How many cases are there?");
@@ -1068,10 +1145,8 @@ try {
     const onTests = await lastAsk();
     assert.match(onTests, /On screen: Tests[\s\S]*How many cases are there\?$/);
     assert.match(onTests, /ACME invoice/);
-    // A select sends only its chosen option, never the whole list.
-    assert.match(onTests, /Model 1: Claude Haiku 5\.5/);
-    assert.match(onTests, /Effort 1: low effort/);
-    assert.doesNotMatch(onTests, /high effort/);
+    assert.match(onTests, /Claude Haiku 5\.5 low \| Claude Opus 5\.5 default effort/);
+    assert.match(onTests, /\[ \] ACME invoice 1 must include · rubric · 4 runs\n\| 100% \| 100% \|/);
     assert.doesNotMatch(onTests, /```/, "the file text isn't sent on Tests");
     await panel.locator(".thinking").waitFor({ state: "detached" });
     // On Settings the panel stays, sees the Settings page, and never a typed key.
@@ -1104,9 +1179,9 @@ try {
     await p.waitForSelector("dialog.confirm[open]");
     assert.match(await p.locator(".confirm-list").innerText(), /evals\/cases\.yaml[\s\S]*evals\/results\.json\s+new file/);
     await p.keyboard.press("Enter");
-    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/results.json"]?.includes('"passRate": 0.5'));
+    await p.waitForFunction(() => window.disk["/skills/invoice-extractor/evals/results.json"]?.includes('"passRate": 1'));
     // Run: a suite with web_fetch, a mock-only tool and a case with its own mocks.
-    await p.getByRole("button", { name: "Edit tests" }).click();
+    await p.getByRole("button", { name: "Open tests file" }).click();
     await p.waitForSelector(".cm-content");
     // Test notes: a plain-English note beside each case and trigger, written by code as you type.
     const typeSuite = async (text) => {
@@ -1460,6 +1535,7 @@ try {
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
     console.log("Renderer passed");
   } catch (e) {
+    console.log("FAIL:", e.stack?.slice(0, 1500));
     console.log((await p.locator("body").innerText()).slice(0, 600));
     throw e;
   }

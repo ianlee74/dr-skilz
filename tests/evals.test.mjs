@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSuite, setConfigs, appendCase, grade, parseJudge, summarize, runResult, triggerPrompt, picked, frontmatter, mergeDraft, TEMPLATE } from "../src/evals.ts";
+import { parseSuite, setConfigs, appendCase, grade, parseJudge, summarize, runResult, triggerPrompt, picked, frontmatter, mergeDraft, TEMPLATE, needsTools, replaceCase, removeCase, removeTrigger, caseYaml, passRate, insertAfter, diagnosePrompt, parseDiagnosis, advisePrompt, parseAdvice } from "../src/evals.ts";
 import { validProfile } from "../src/profiles.ts";
 test("the template parses and configs rewrite keeps comments", () => {
   const s = parseSuite(TEMPLATE);
@@ -316,4 +316,99 @@ test("the template's commented tools example parses when uncommented", () => {
   const u = parseSuite(example.replace(/^# ?/gm, ""));
   assert.equal(u.tools.length, 2);
   assert.equal(u.mocks.length, 2);
+});
+
+const PAGE_SUITE = `# My tests
+runs: 2
+cases:
+  - name: A
+    input: first
+    expect:
+      includes: [x]
+    mocks:
+      - tool: web_fetch
+        returns: ok
+  - name: B # keep me
+    input: second
+    expect:
+      rubric: good
+triggers:
+  - prompt: Use it
+    should: use
+  - prompt: Skip it
+    should: skip
+`;
+test("a setup can be off and stays in the file", () => {
+  const out = setConfigs(PAGE_SUITE, [{ model: "m1" }, { model: "m2", effort: "low", off: true }], 2);
+  assert.match(out, /off: true/);
+  assert.deepEqual(parseSuite(out).configs, [{ model: "m1", effort: undefined }, { model: "m2", effort: "low", off: true }]);
+});
+test("one case can be replaced or removed, keeping comments and mocks", () => {
+  const out = replaceCase(PAGE_SUITE, "A", { name: "A2", input: "changed", expect: { rubric: "r", includes: [] } });
+  const s = parseSuite(out);
+  assert.deepEqual(s.cases.map((c) => c.name), ["A2", "B"]);
+  assert.deepEqual([s.cases[0].expect.rubric, s.cases[0].expect.includes], ["r", []]);
+  assert.doesNotMatch(out.split("name: B")[0], /includes/);
+  assert.equal(s.cases[0].input, "changed");
+  assert.equal(s.cases[0].mocks.length, 1);
+  assert.match(out, /^# My tests/);
+  assert.match(out, /# keep me/);
+  assert.throws(() => replaceCase(PAGE_SUITE, "Nope", { name: "x", input: "y", expect: {} }), /no case named/);
+  assert.deepEqual(parseSuite(removeCase(PAGE_SUITE, "A")).cases.map((c) => c.name), ["B"]);
+  assert.deepEqual(parseSuite(removeTrigger(PAGE_SUITE, "Skip it")).triggers.map((t) => t.prompt), ["Use it"]);
+  assert.deepEqual(parseSuite(removeCase(PAGE_SUITE, "Nope")).cases.length, 2);
+});
+test("needsTools, caseYaml and passRate", () => {
+  const s = parseSuite(PAGE_SUITE);
+  assert.equal(needsTools(s, s.cases[0]), true);
+  assert.equal(needsTools(s, s.cases[1]), false);
+  assert.match(caseYaml(s.cases[1]), /^- name: B\n {2}input: second\n {2}expect:\n {4}rubric: good$/);
+  const run = (ok, error) => ({ ok, checks: [], text: "", ms: 0, usage: { input: 0, output: 0 }, cost: 0, ...(error ? { error } : {}) });
+  assert.equal(passRate([]), null);
+  assert.equal(passRate([run(false, "boom")]), null);
+  assert.equal(passRate([run(true), run(false), run(false, "boom")]), 0.5);
+});
+test("insertAfter adds lines after a match, or at the end", () => {
+  assert.equal(insertAfter("a\nb\nc", "b", "new"), "a\nb\nnew\nc");
+  assert.equal(insertAfter("a\r\nb", "a", "x\ny"), "a\r\nx\r\ny\r\nb");
+  assert.equal(insertAfter("a\nb\n\n", "missing", "z"), "a\nb\n\nz\n");
+  assert.equal(insertAfter("a", "", "z"), "a\n\nz\n");
+});
+test("diagnoses: the prompt carries the failures, and replies are checked", () => {
+  const s = parseSuite(PAGE_SUITE);
+  const p = diagnosePrompt(s.cases[1], [{ setup: "Haiku", runs: [{ checks: [{ ok: false, label: "Rubric: bad" }], text: "an answer" }] }], "# Skill", "skill");
+  assert.match(p, /^A test case for an AI skill failed/);
+  assert.match(p, /Setup Haiku:\n {2}Run 1 failed: Rubric: bad\n {2}Answer: """an answer"""/);
+  const d = parseDiagnosis(
+    'Here: {"verdict":"both","summary":"S","groups":[{"setups":["Haiku"],"cause":"test","why":"W"},{"bad":1}],"fixCase":{"name":"B","input":"i","expect":{"rubric":"r2"}},"fixSkill":{"after":"# Skill","add":"Be clear."}}',
+  );
+  assert.equal(d.verdict, "both");
+  assert.deepEqual(d.groups, [{ setups: ["Haiku"], cause: "test", why: "W" }]);
+  assert.deepEqual([d.fixCase.name, d.fixCase.input, d.fixCase.expect.rubric], ["B", "i", "r2"]);
+  assert.deepEqual(d.fixSkill, { after: "# Skill", add: "Be clear." });
+  const bare = parseDiagnosis('{"verdict":"odd","summary":"S","fixCase":null,"fixSkill":{"add":"  "}}');
+  assert.deepEqual([bare.verdict, bare.fixCase, bare.fixSkill, bare.groups], ["skill", undefined, undefined, []]);
+  assert.throws(() => parseDiagnosis("no json"));
+});
+test("advice drops repeats and unknown retire targets", () => {
+  const s = parseSuite(PAGE_SUITE);
+  assert.match(advisePrompt(s, "# Skill", "", "prompt"), /^You review the test suite of an AI prompt[\s\S]*No runs yet\./);
+  const a = parseAdvice(
+    JSON.stringify({
+      add: [
+        { name: "C", input: "third", expect: { rubric: "r" }, why: "edge" },
+        { name: "A", input: "dup", expect: {} },
+        { name: "D", input: "  " },
+      ],
+      retire: [
+        { kind: "case", name: "B", why: "dup" },
+        { kind: "case", name: "Z", why: "?" },
+        { kind: "trigger", name: "Skip it", why: "easy" },
+        { kind: "trigger", name: "Other", why: "?" },
+      ],
+    }),
+    s,
+  );
+  assert.deepEqual(a.add.map((x) => [x.name, x.why]), [["C", "edge"]]);
+  assert.deepEqual(a.retire.map((r) => r.kind + ":" + r.name), ["case:B", "trigger:Skip it"]);
 });
