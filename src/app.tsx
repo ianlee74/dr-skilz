@@ -77,6 +77,8 @@ import { cost, money, type Profile } from "./profiles";
 import {
   review as reviewText,
   applyComment,
+  checkedFix,
+  writeFix,
   isSkillFile,
   CHECKS,
   AREAS,
@@ -2967,6 +2969,7 @@ async function reviewFile(w: Workspace, d: Doc, o: ReviewHooks = {}) {
     : `${model} · no changes since the last review, so nothing was sent`;
   const saved = { text, target: targetName, model, review: r.review, meta };
   reviews.set(d.id, { ...saved, states: r.review.comments.map(() => "open") });
+  for (const k of [...fixing.keys()]) if (k.startsWith(d.id + "#")) fixing.delete(k);
   saveReview(w, d, saved);
   // Every finished review counts, even one after accepted fixes that sent nothing; addEntry skips exact repeats.
   const entry = entryOf(r.review, { at: Date.now(), target: targetName, model, text });
@@ -3118,7 +3121,7 @@ async function optimize() {
       run.passes.push({ overall: score, applied: 0 });
       if (run.start === undefined) run.start = score;
       const kept = reviews.get(d.id)!;
-      const fixable = kept.review.comments.filter((c, i) => c.rewrite !== undefined && statusOf(d, kept, i) === "open").length;
+      const fixable = kept.review.comments.filter((c, i) => checkedFix(c) && statusOf(d, kept, i) === "open").length;
       const previous = run.passes.length > 1 ? run.passes[run.passes.length - 2].overall : null;
       const stop = afterReview(run.limits, { pass: run.passes.length, overall: score, previous, fixable });
       if (stop) {
@@ -3275,9 +3278,10 @@ document.addEventListener(
 function acceptComment(w: Workspace, d: Doc, i: number) {
   const r = reviews.get(d.id);
   if (!r) return;
-  const next = applyComment(d.text, r.review.comments[i]);
+  const c = r.review.comments[i];
+  const next = applyComment(d.text, c);
   if (next == null) return draw();
-  track(w, d, d.text, next, "accepted review comment", "assistant");
+  track(w, d, d.text, next, checkedFix(c) ? "accepted review comment" : "accepted review comment (not checked)", "assistant");
   d.text = next;
   r.states[i] = "accepted";
   if (isActive(d, i)) active = null;
@@ -3288,6 +3292,58 @@ function acceptComment(w: Workspace, d: Doc, i: number) {
   }
   persist();
   changed();
+}
+/** Fixes being written on request, by doc id and comment index: busy, failed, or nothing usable came back. */
+const fixing = new Map<string, "busy" | { error: string } | "none">();
+/**
+ * Asks for a fix for a comment that has none (one request) and shows it as not checked. Its result is
+ * kept on the comment and on its verdict's issue, so a review of unchanged text keeps it too.
+ */
+async function writeFixFor(w: Workspace, d: Doc, i: number) {
+  const key = d.id + "#" + i;
+  const r = reviews.get(d.id);
+  if (!r || reviewing || optimizing || fixing.get(key) === "busy") return;
+  const c = r.review.comments[i];
+  fixing.set(key, "busy");
+  draw();
+  let result: Awaited<ReturnType<typeof writeFix>>;
+  try {
+    result = await writeFix({
+      skillFile: r.review.skill,
+      target: r.target,
+      text: d.text,
+      verdicts: r.review.verdicts,
+      comment: c,
+      // Only the file, as a review sends it.
+      ask: async (prompt, shown) => (await askModel(w, d, prompt, [], { kind: w.kind, name: w.name, rel: relOf(w, d), text: shown })).text,
+    });
+  } catch (e) {
+    if (reviews.get(d.id) === r) fixing.set(key, { error: errorText(e) });
+    return draw();
+  }
+  // A new review replaced this one: its comments may not line up, and the map was cleared for it.
+  if (reviews.get(d.id) !== r) return draw();
+  if (reviewing || optimizing || !result) {
+    if (result) fixing.delete(key);
+    else fixing.set(key, "none");
+    return draw();
+  }
+  fixing.delete(key);
+  const draft = result;
+  const now = r.review.comments[i];
+  const [id, at] = (now.key ?? "").split("#");
+  const k = Number(at);
+  // New arrays and objects throughout: a review in flight may hold the old verdicts.
+  const verdicts = r.review.verdicts.map((v) => {
+    if (v.id !== (now.check ?? id) || v.pass) return v;
+    const issues = v.issues?.length ? v.issues : [{ comment: "" }];
+    return { ...v, issues: issues.map((x, j) => (j === k ? { ...x, draft } : x)) };
+  });
+  const comments = r.review.comments.map((x, j) => (j === i ? { ...x, quote: draft.quote, rewrite: draft.rewrite, unchecked: draft.why } : x));
+  r.review = { ...r.review, comments, verdicts };
+  saveReview(w, d, { text: r.text, target: r.target, model: r.model, review: r.review, meta: r.meta });
+  applyMarks();
+  draw();
 }
 function rejectComment(d: Doc, i: number) {
   const r = reviews.get(d.id);
@@ -3347,6 +3403,10 @@ function showComment(i?: number) {
 }
 function Bubble({ w, d, i, status, hint, place }: { w: Workspace; d: Doc; i: number; status: CommentStatus; hint?: string; place?: boolean }) {
   const c = reviews.get(d.id)!.review.comments[i];
+  const unchecked = c.rewrite !== undefined && !checkedFix(c);
+  // No fix yet: one can be asked for, unless the text it was about is already gone.
+  const canWrite = c.rewrite === undefined && (status === "open" || status === "general" || status === "repeated");
+  const state = fixing.get(d.id + "#" + i);
   const stop = (f: () => void) => (e: React.MouseEvent) => {
     e.stopPropagation();
     f();
@@ -3361,12 +3421,33 @@ function Bubble({ w, d, i, status, hint, place }: { w: Workspace; d: Doc; i: num
     >
       <small>{SEVERITY[c.severity]}</small>
       <p>{c.comment}</p>
+      {unchecked && (
+        <small className="unchecked" title="This fix wasn't checked against the checklist. Accepting it may lower the score.">
+          Not checked
+        </small>
+      )}
       {c.rewrite !== undefined && <pre>{c.rewrite}</pre>}
+      {unchecked && <p className="hint reason">{c.unchecked}</p>}
       {hint && <p className="hint">{hint}</p>}
+      {canWrite && state && state !== "busy" && (
+        <p className="hint fix-error">
+          {state === "none" ? "No fix that fits the file came back. Try again, or edit it by hand." : "Couldn't write a fix: " + state.error}
+        </p>
+      )}
       <div className="row">
         {c.rewrite !== undefined && status === "open" && (
-          <button className="primary" onClick={stop(() => acceptComment(w, d, i))}>
+          <button className={unchecked ? undefined : "primary"} onClick={stop(() => acceptComment(w, d, i))}>
             Accept
+          </button>
+        )}
+        {canWrite && (
+          <button
+            className="primary"
+            disabled={state === "busy" || reviewing || !!optimizing}
+            title={reviewing || optimizing ? "Wait for the review to finish" : undefined}
+            onClick={stop(() => void writeFixFor(w, d, i))}
+          >
+            {state === "busy" ? "Writing a fix…" : state ? "Try again" : "Write a fix"}
           </button>
         )}
         <button onClick={stop(() => rejectComment(d, i))}>Reject</button>
@@ -3385,7 +3466,7 @@ function ReviewMargin({ w, d }: { w: Workspace; d: Doc }) {
   const shown = items.filter((x) => x.status === "open" && (!anchored || anchored.has("c" + x.i)));
   const unshown = items.filter((x) => !shown.includes(x));
   const hint = (status: CommentStatus) =>
-    status === "missing" ? "Already changed" : status === "general" ? "About the whole file" : status === "repeated" ? "Appears more than once: edit it by hand" : d.raw ? undefined : "Switch to Source to see this text.";
+    status === "missing" ? "Already changed" : status === "general" ? "About the whole file" : status === "repeated" ? "Appears more than once: write a fix or edit it by hand" : d.raw ? undefined : "Switch to Source to see this text.";
   const pop = popover === "active" && active?.doc === d.id && shown.find((x) => x.i === active!.i);
   if (narrow)
     return (
@@ -3741,7 +3822,8 @@ function acceptAll(w: Workspace, d: Doc): number {
   let text = d.text;
   const done: number[] = [];
   r.review.comments.forEach((c, i) => {
-    if (r.states[i] !== "open") return;
+    // Only checked fixes: one that wasn't checked could lower the score.
+    if (r.states[i] !== "open" || !checkedFix(c)) return;
     const next = applyComment(text, c);
     if (next == null) return;
     text = next;
@@ -3887,7 +3969,8 @@ function ReviewView({ w }: { w: Workspace }) {
   const model = profileOf(s.assistantModel);
   const stale = r && r.text !== d.text;
   const score = r && overall(r.review);
-  const fixable = r ? r.review.comments.filter((c, i) => c.rewrite !== undefined && statusOf(d, r, i) === "open").length : 0;
+  const fixable = r ? r.review.comments.filter((c, i) => checkedFix(c) && statusOf(d, r, i) === "open").length : 0;
+  const uncheckedOpen = !!r && r.review.comments.some((c, i) => c.rewrite !== undefined && !checkedFix(c) && statusOf(d, r, i) === "open");
   const verdict = (id: string) => r?.review.verdicts.find((v) => v.id === id);
   const run = optimizing;
   const costOk = priced(model);
@@ -4001,7 +4084,7 @@ function ReviewView({ w }: { w: Workspace }) {
               <div className="row comments-head">
                 <h3>Comments</h3>
                 {fixable > 1 && (
-                  <button disabled={!!run} onClick={() => acceptAll(w, d)}>
+                  <button disabled={!!run} title={uncheckedOpen ? "Applies the checked fixes only" : undefined} onClick={() => acceptAll(w, d)}>
                     Accept all {fixable} fixes
                   </button>
                 )}
