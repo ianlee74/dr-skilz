@@ -2378,6 +2378,29 @@ try {
     assert.match(crSent.files["SKILL.md"], /Check tests first\./, "the unsaved edit is sent");
     assert.doesNotMatch(await p.evaluate(() => window.disk["/skills/code-review/SKILL.md"]), /Check tests first/, "and not saved");
     await cr.getByText("Claude Code doesn't report its tool calls in detail; see the log.").waitFor();
+    // #56: attach files through the picker; oversized and binary files are refused with a reason.
+    await cr.locator("#run-attach").setInputFiles([
+      { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Release notes\n") },
+      { name: "diagram.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]) },
+      { name: "big.txt", mimeType: "text/plain", buffer: Buffer.alloc(1024 * 1024 + 1, 97) },
+      { name: "report.pdf", mimeType: "application/pdf", buffer: Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 0xff]) },
+    ]);
+    await cr.locator(".attachments .chip").nth(1).waitFor();
+    assert.deepEqual(await cr.locator(".attachments .chip .name").allInnerTexts(), ["notes.txt", "diagram.png"]);
+    assert.deepEqual(await cr.locator(".attachments .chip .size").allInnerTexts(), ["14 B", "7 B"]);
+    assert.deepEqual(await cr.locator(".attach-warn").allInnerTexts(), ["⚠ big.txt is larger than 1 MB.", "⚠ report.pdf isn't a text file or a PNG, JPEG, GIF or WebP image."]);
+    await cr.getByRole("button", { name: "Remove notes.txt" }).click();
+    assert.deepEqual(await cr.locator(".attachments .chip .name").allInnerTexts(), ["diagram.png"]);
+    assert.equal(await cr.locator(".attach-warn").count(), 0);
+    crBefore = await p.evaluate(() => window.runs.length);
+    await cr.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, crBefore);
+    const withFiles = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual(withFiles.attachments, [{ name: "diagram.png", mime: "image/png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]).toString("base64") }]);
+    // Attachments stay for the next run until removed.
+    await cr.getByRole("button", { name: "Run", exact: true }).waitFor();
+    assert.equal(await cr.locator(".attachments .chip").count(), 1);
+    await p.evaluate(() => (window.routeAs = undefined));
     console.log("Renderer passed");
   } catch (e) {
     console.log("FAIL:", e.stack?.slice(0, 1500));

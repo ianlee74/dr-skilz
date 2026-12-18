@@ -314,6 +314,51 @@ test("the tool loop records each call: input, capped output, mocked and errors",
   assert.equal(bodies[1].messages.at(-1).content[0].content, long);
   assert.equal(bodies[3].messages.at(-1).content[0].is_error, true);
 });
+// #56: images on each API route.
+test("chat with images builds Anthropic image blocks, OpenAI image_url parts and Ollama images", async (t) => {
+  const bodies = {};
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.includes("anthropic")) {
+      bodies.anthropic = body;
+      return anthropicReply({ stop_reason: "end_turn", content: [{ type: "text", text: "a cat" }] });
+    }
+    if (url.includes("openai")) {
+      bodies.openai = body;
+      return new Response(JSON.stringify({ model: "gpt-5", choices: [{ message: { content: "a cat" }, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2 } }));
+    }
+    bodies.ollama = body;
+    return new Response(JSON.stringify({ model: "llava", message: { content: "a cat" }, done_reason: "stop" }));
+  };
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("anthropic", "sk-ant-test");
+  p.setKey("openai", "sk-test");
+  const messages = [{ role: "user", content: "What is this?", images: [{ mime: "image/png", data: "iVBORw0KGgo=" }] }];
+  await p.chat({ provider: "anthropic", model: "claude-haiku-5-5", messages });
+  assert.deepEqual(bodies.anthropic.messages, [
+    { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }, { type: "text", text: "What is this?" }] },
+  ]);
+  await p.chat({ provider: "openai", model: "gpt-5", system: "S", messages });
+  assert.deepEqual(bodies.openai.messages, [
+    { role: "system", content: "S" },
+    { role: "user", content: [{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] },
+  ]);
+  await p.chat({ provider: "ollama", model: "llava", messages });
+  assert.deepEqual(bodies.ollama.messages, [{ role: "user", content: "What is this?", images: ["iVBORw0KGgo="] }]);
+  // Without images the messages are as before.
+  await p.chat({ provider: "openai", model: "gpt-5", messages: [{ role: "user", content: "hi" }] });
+  assert.deepEqual(bodies.openai.messages, [{ role: "user", content: "hi" }]);
+});
+test("a model that rejects images says so", async (t) => {
+  const fetcher = async () => new Response(JSON.stringify({ error: { message: "image input is not supported" } }), { status: 400 });
+  const { p } = setup(t, vault, fetcher);
+  p.setKey("openai", "sk-test");
+  await assert.rejects(
+    p.chat({ provider: "openai", model: "gpt-text", messages: [{ role: "user", content: "x", images: [{ mime: "image/png", data: "AA==" }] }] }),
+    { message: "This model may not accept images: image input is not supported" },
+  );
+  await assert.rejects(p.chat({ provider: "openai", model: "gpt-text", messages: [{ role: "user", content: "x" }] }), { message: "image input is not supported" });
+});
 // #56: Stop and the live log.
 const anthropicReply = (msg) =>
   new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", usage: { input_tokens: 5, output_tokens: 3 }, ...msg }), {

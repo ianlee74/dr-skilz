@@ -7,15 +7,18 @@ import { stoppedError, isStopped, toolLine, oneLine, type RunEvent } from "../sr
 /** Stop and the live log for one run (#56). Both optional; without them nothing changes. */
 export type RunHooks = { signal?: AbortSignal; onEvent?: (ev: RunEvent) => void };
 /** Rethrows a stopped request as the one AbortError every layer uses. */
-function stopCheck(e: unknown, signal?: AbortSignal): never {
+function stopCheck(e: unknown, signal: AbortSignal | undefined, req: ChatRequest): never {
   if (signal && isStopped(e, signal)) throw stoppedError();
-  throw e;
+  imageError(e, req);
 }
 /** How much of each tool call's output a run records. */
 const RECORDED = 2000;
 
 export type ProviderId = "anthropic" | "openai" | "ollama" | "claude-code" | "codex";
-export type Message = { role: "user" | "assistant"; content: string };
+/** An image sent with a message (#56): its MIME type and base64 data. */
+export type ImagePart = { mime: string; data: string };
+/** `images` go before the text, as image content, on the API routes; CLI transcripts ignore them. */
+export type Message = { role: "user" | "assistant"; content: string; images?: ImagePart[] };
 export type ChatRequest = {
   provider: ProviderId;
   model: string;
@@ -312,7 +315,7 @@ export class Providers {
           },
           signal ? { signal } : undefined,
         )
-        .catch((e) => stopCheck(e, signal));
+        .catch((e) => stopCheck(e, signal, req));
       usage.input += r.usage.input_tokens;
       usage.output += r.usage.output_tokens;
       usage.cacheRead! += r.usage.cache_read_input_tokens ?? 0;
@@ -377,7 +380,7 @@ export class Providers {
       const r = await (FALLBACK_MODELS.has(req.model)
         ? client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, opts)
         : client.messages.create(params, opts)
-      ).catch((e) => stopCheck(e, signal));
+      ).catch((e) => stopCheck(e, signal, req));
       const text = r.content.map((b) => (b.type === "text" ? b.text : "")).join("");
       if (r.stop_reason === "refusal")
         throw Error("The model declined this request" + (r.stop_details?.explanation ? ": " + r.stop_details.explanation : "."));
@@ -400,7 +403,7 @@ export class Providers {
         },
         undefined,
         signal,
-      );
+      ).catch((e) => imageError(e, req));
       return done(parseOpenAI(r));
     }
     if (req.provider === "ollama") {
@@ -414,7 +417,7 @@ export class Providers {
         },
         undefined,
         signal,
-      );
+      ).catch((e) => imageError(e, req));
       return done(parseOllama(r));
     }
     throw Error("Unknown provider " + req.provider);
@@ -431,22 +434,39 @@ export class Providers {
     }
     const body = await res.json().catch(() => ({}));
     if (signal?.aborted) throw stoppedError();
-    if (!res.ok) throw Error(body?.error?.message ?? body?.error ?? `Request failed (${res.status}).`);
+    if (!res.ok) throw Object.assign(Error(body?.error?.message ?? body?.error ?? `Request failed (${res.status}).`), { status: res.status });
     return body;
   }
 }
 const ROUTE_NAMES: Partial<Record<ProviderId, string>> = { anthropic: "the Anthropic API", openai: "OpenAI", ollama: "Ollama" };
-/** A message's content for the Anthropic API. */
-export function anthropicContent(m: Message): string {
-  return m.content;
+type AnthropicImageType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+type AnthropicBlock = { type: "image"; source: { type: "base64"; media_type: AnthropicImageType; data: string } } | { type: "text"; text: string };
+/** A message's content for the Anthropic API: the text, or an image block per image and then the text. */
+export function anthropicContent(m: Message): string | AnthropicBlock[] {
+  if (!m.images?.length) return m.content;
+  return [
+    ...m.images.map((i): AnthropicBlock => ({ type: "image", source: { type: "base64", media_type: i.mime as AnthropicImageType, data: i.data } })),
+    { type: "text", text: m.content },
+  ];
 }
-/** A message for OpenAI's chat completions. */
+/** A message for OpenAI's chat completions; images become `image_url` parts with data URLs. */
 export function openaiMessage(m: Message): { role: string; content: unknown } {
-  return { role: m.role, content: m.content };
+  if (!m.images?.length) return { role: m.role, content: m.content };
+  return {
+    role: m.role,
+    content: [{ type: "text", text: m.content }, ...m.images.map((i) => ({ type: "image_url", image_url: { url: `data:${i.mime};base64,${i.data}` } }))],
+  };
 }
-/** A message for Ollama's chat API. */
-export function ollamaMessage(m: Message): { role: string; content: string } {
-  return { role: m.role, content: m.content };
+/** A message for Ollama's chat API; images go in `images` as base64. */
+export function ollamaMessage(m: Message): { role: string; content: string; images?: string[] } {
+  return { role: m.role, content: m.content, ...(m.images?.length ? { images: m.images.map((i) => i.data) } : {}) };
+}
+/** A provider's rejection of a request with images, said plainly. */
+function imageError(e: unknown, req: ChatRequest): never {
+  const status = (e as { status?: number })?.status;
+  if (req.messages.some((m) => m.images?.length) && e instanceof Error && e.name !== "AbortError" && (status === 400 || status === 415 || status === 422))
+    throw Error("This model may not accept images: " + e.message);
+  throw e;
 }
 /** Models that aren't for chat: embeddings, speech, moderation, realtime and legacy completions (night-shift's rule). */
 const NOT_TEXT = /embedding|tts|whisper|transcribe|moderation|audio|realtime|search-preview|davinci|babbage/i;

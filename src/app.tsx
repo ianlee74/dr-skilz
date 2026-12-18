@@ -42,6 +42,8 @@ import {
   Trash2,
   Flag,
   GitCommitHorizontal,
+  Paperclip,
+  Image as ImageIcon,
 } from "lucide-react";
 import {
   dirty,
@@ -204,6 +206,7 @@ import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
 import { copyText, onCopyFail, COPIED_MS } from "./copy";
 import type { RunEvent, RunUsage } from "./runlog";
+import { attachmentProblem, attachmentMime, toBase64, fmtSize, middle, isImage, MAX_ATTACHMENTS, type Attachment } from "./attachments";
 declare global {
   interface Window {
     drskilz: {
@@ -333,6 +336,8 @@ type RunOutcome = {
   tools: ToolCall[];
   warnings: string[];
   input: string;
+  /** The names of the files attached to the run. */
+  attachments?: string[];
 };
 type RunState = {
   input: string;
@@ -353,6 +358,11 @@ type RunState = {
   startedAt: number;
   /** Set when the user stopped the latest run, with how long it had run. */
   stopped?: { ms: number };
+  /** Files and images attached to the request, kept until removed (not saved with the session). */
+  attachments: (Attachment & { size: number })[];
+  /** Why files weren't attached, one line each. */
+  attachWarn: string[];
+  dragging?: boolean;
 };
 const runState = new Map<string, RunState>();
 const liveOk = new Set<string>();
@@ -5837,7 +5847,7 @@ function runOf(w: Workspace): RunState {
   if (!st) {
     const ids = runModels().map((p) => p.id);
     const want = [w.target, s.assistantModel].find((m) => m && ids.includes(m)) ?? ids[0] ?? w.target ?? s.assistantModel;
-    st = { input: "", model: want, effort: "", mode: "live", from: "", busy: false, error: "", log: [], startedAt: 0 };
+    st = { input: "", model: want, effort: "", mode: "live", from: "", busy: false, error: "", log: [], startedAt: 0, attachments: [], attachWarn: [] };
     runState.set(w.id, st);
   }
   return st;
@@ -5886,6 +5896,7 @@ function runContext(w: Workspace) {
     `Last run (${r.mode === "mocked" ? "Mocked" : "Live"}, ${profileOf(r.model)?.name ?? r.model}):`,
     "Input:",
     r.input,
+    ...(r.attachments?.length ? [`Attachments: ${r.attachments.join(", ")}`] : []),
     "Answer:",
     r.text,
     `Tool calls (${r.tools.length}):`,
@@ -5939,10 +5950,12 @@ async function runOnce(w: Workspace) {
   Object.assign(st, { busy: true, error: "", runId, running: { model: prof.id }, log: [], usage: undefined, stopped: undefined, startedAt: Date.now() });
   startRunTicker();
   draw();
-  const started = { input: st.input, model: prof.id, effort: st.effort || undefined, mode };
+  const attached = st.attachments.map(({ name, mime, data }) => ({ name, mime, data }));
+  const started = { input: st.input, model: prof.id, effort: st.effort || undefined, mode, ...(attached.length ? { attachments: attached.map((a) => a.name) } : {}) };
   try {
     const r = await call("runCase", {
       runId,
+      ...(attached.length ? { attachments: attached } : {}),
       root: w.root,
       kind: w.kind,
       provider: prof.provider,
@@ -5979,6 +5992,23 @@ async function runOnce(w: Workspace) {
       draw();
     }
   }
+}
+/** Adds files from the picker, a drop or a paste, checking each; rejected ones become warnings. */
+async function attachFiles(st: RunState, files: File[]) {
+  const warn: string[] = [];
+  for (const f of files) {
+    if (st.attachments.length >= MAX_ATTACHMENTS) {
+      warn.push(`You can attach up to ${MAX_ATTACHMENTS} files.`);
+      break;
+    }
+    const name = f.name || (isImage(f.type) ? "pasted-image." + f.type.split("/")[1] : "attachment.txt");
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const problem = attachmentProblem(name, f.type, bytes);
+    if (problem) warn.push(problem);
+    else st.attachments.push({ name, mime: attachmentMime(f.type), data: toBase64(bytes), size: bytes.length });
+  }
+  st.attachWarn = warn;
+  draw();
 }
 function newRunId() {
   return typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -6111,12 +6141,31 @@ function RunView({ w }: { w: Workspace }) {
     <div className="view run" data-screen>
       <h2>Run {w.name}</h2>
       <div className="run-form">
-        <label className="field">
-          <span>Input</span>
+        <div className="field run-input">
+          <div className="run-input-head">
+            <label htmlFor="run-input">Input</label>
+            <button className="attach" onClick={() => document.getElementById("run-attach")?.click()}>
+              <Paperclip size={14} aria-hidden /> Attach
+            </button>
+            <input
+              id="run-attach"
+              type="file"
+              multiple
+              hidden
+              aria-label="Attach files"
+              onChange={(e) => {
+                const files = [...(e.target.files ?? [])];
+                e.target.value = "";
+                void attachFiles(st, files);
+              }}
+            />
+          </div>
           <textarea
+            id="run-input"
             aria-label="Input"
             rows={5}
-            placeholder={`Type a request for this ${isPrompt ? "prompt" : "skill"}`}
+            className={st.dragging ? "dragging" : undefined}
+            placeholder={st.dragging ? "Drop files to attach" : `Type a request for this ${isPrompt ? "prompt" : "skill"}`}
             value={st.input}
             onChange={(e) => set({ input: e.target.value })}
             onKeyDown={(e) => {
@@ -6125,8 +6174,53 @@ function RunView({ w }: { w: Workspace }) {
                 void runOnce(w);
               }
             }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              if (!st.dragging) set({ dragging: true });
+            }}
+            onDragLeave={() => st.dragging && set({ dragging: false })}
+            onDrop={(e) => {
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              st.dragging = false;
+              void attachFiles(st, [...e.dataTransfer.files]);
+            }}
+            onPaste={(e) => {
+              // Pasted images are attached; pasted text goes in as usual.
+              const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+              if (!images.length) return;
+              e.preventDefault();
+              void attachFiles(st, images);
+            }}
           />
-        </label>
+          {st.attachments.length > 0 && (
+            <ul className="attachments" aria-label="Attachments">
+              {st.attachments.map((a, i) => (
+                <li key={i} className="chip" title={a.name}>
+                  {isImage(a.mime) ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                  <span className="name">{middle(a.name)}</span>
+                  <span className="size">{fmtSize(a.size)}</span>
+                  <button
+                    aria-label={"Remove " + a.name}
+                    onClick={() => {
+                      st.attachments.splice(i, 1);
+                      st.attachWarn = [];
+                      draw();
+                    }}
+                  >
+                    <X size={12} aria-hidden />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {st.attachWarn.map((x, i) => (
+            <p key={i} className="warn attach-warn">
+              ⚠ {x}
+            </p>
+          ))}
+        </div>
         <div className="row run-options">
           <label className="field inline">
             <span>Model</span>

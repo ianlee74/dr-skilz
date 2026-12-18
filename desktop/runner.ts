@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Providers, ChatResult, ProviderId, RunHooks } from "./providers.ts";
+import type { Providers, ChatResult, ProviderId, RunHooks, Message } from "./providers.ts";
+import type { CliRun } from "./cli.ts";
 import type { RunEvent } from "../src/runlog.ts";
+import { checkAttachments, isImage, safeNames, type Attachment } from "../src/attachments.ts";
 import { inside, readFile, scriptTool, toolsFor, apiTools, mockFor, type Mock, type SuiteTool, type ToolCall, type ToolCtx } from "./tools.ts";
 export { inside, cleanEnv, interpreter, runScript } from "./tools.ts";
 
@@ -32,7 +34,32 @@ export type CaseRequest = {
   baseline?: boolean;
   /** The Run page's run id (#56): main keeps a Stop handle for it and streams its log back. */
   runId?: string;
+  /** Files and images attached on the Run page (#56), base64. */
+  attachments?: Attachment[];
 };
+/** Text attachments appended to the user's message. */
+export function withTextAttachments(input: string, list: Attachment[]) {
+  const texts = list.filter((a) => !isImage(a.mime));
+  return (
+    input +
+    texts.map((a) => `\n\n<attachment name="${a.name.replace(/["\r\n<>]/g, "_")}">\n${Buffer.from(a.data, "base64").toString("utf8")}\n</attachment>`).join("")
+  );
+}
+/**
+ * Writes images into `attachments/` in a run's folder for Claude Code and Codex, with safe,
+ * distinct names checked by `inside()`. Returns the names and absolute paths written.
+ */
+export function writeImages(dir: string, images: Attachment[]) {
+  const names = safeNames(images.map((a) => a.name));
+  const paths = images.map((a, i) => {
+    const p = inside(dir, "attachments/" + names[i]);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, Buffer.from(a.data, "base64"));
+    return p;
+  });
+  return { names, paths };
+}
+const imagesNote = (names: string[]) => `\n\nAttached images (in ./attachments/): ${names.join(", ")}. Open them with your file tools.`;
 export type RunDeps = {
   fetch: typeof fetch;
   timeoutMs?: number;
@@ -132,14 +159,36 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
   const suiteTools = r.tools ?? [];
   const mocks = { suite: r.mocks?.suite ?? [], case: r.mocks?.case ?? [] };
   const needsTools = suiteTools.length > 0 || mocks.suite.length > 0 || mocks.case.length > 0;
-  const messages = [{ role: "user" as const, content: r.input }];
+  // Attachments (#56): text goes into the message on every route; images go as image content on
+  // the API routes, and as files in the run's folder on Claude Code and Codex.
+  const attached = checkAttachments(r.attachments);
+  const images = attached.filter((a) => isImage(a.mime));
+  const text = withTextAttachments(r.input, attached);
+  const messages: Message[] = [{ role: "user", content: text, ...(images.length ? { images: images.map(({ mime, data }) => ({ mime, data })) } : {}) }];
   // Stop and the live log, only when the caller asked for them (the Run page); otherwise today's calls exactly.
   const hooks: RunHooks | undefined = deps.signal || deps.onEvent ? { signal: deps.signal, onEvent: deps.onEvent } : undefined;
   const chat = (req: Parameters<Providers["chat"]>[0]) => (hooks ? providers.chat(req, hooks) : providers.chat(req));
+  /** A Claude Code or Codex run in `dir`, with images written into it. */
+  const viaCli = (via: ProviderId, system: string, dir: string, run: CliRun) => {
+    const w = images.length ? writeImages(dir, images) : null;
+    const content = text + (w ? imagesNote(w.names) : "");
+    const imageRun = w && via === "codex" ? { images: w.paths } : {};
+    return providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages: [{ role: "user", content }] }, { cwd: dir, ...run, ...imageRun, ...(hooks ?? {}) });
+  };
   if (!needsTools) {
     // Today's paths, unchanged.
     if (r.kind === "prompt") {
       const system = Object.values(r.files)[0] ?? "";
+      const via = images.length ? providers.route(r.provider, r.model) : r.provider;
+      if (images.length && (via === "claude-code" || via === "codex")) {
+        // A prompt has no folder: images get a temporary one the CLI can read.
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-run-"));
+        try {
+          return await viaCli(via, system, dir, { files: true });
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }
       return chat({ provider: r.provider, model: r.model, effort, system, messages });
     }
     const via = providers.route(r.provider, r.model);
@@ -149,8 +198,7 @@ export async function runCase(providers: Providers, r: CaseRequest, deps: RunDep
       try {
         const system = skillSystem(r.files, "cli");
         // Live tools (edits and commands) only with the Run page's consent, which sets both flags.
-        const extra = { ...(r.scripts && r.live ? { live: true } : {}), ...(hooks ?? {}) };
-        return await providers.viaCli(via, { provider: r.provider, model: r.model, effort, system, messages }, { cwd: dir, files: true, scripts: r.scripts, ...extra });
+        return await viaCli(via, system, dir, { files: true, scripts: r.scripts, ...(r.scripts && r.live ? { live: true } : {}) });
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

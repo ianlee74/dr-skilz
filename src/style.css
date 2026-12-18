@@ -3613,6 +3613,66 @@ body.resizing * {
   font-size: 13.5px;
   resize: vertical;
 }
+/* Attachments (#56). */
+.run-input-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.run-input-head button.attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+}
+.run-form textarea.dragging {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.attachments {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.attachments .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bar);
+  font-size: 12.5px;
+}
+.attachments .chip .size {
+  color: var(--muted);
+}
+.attachments .chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+}
+.attachments .chip button:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.run-form p.attach-warn {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+}
 /* Every control on the options row is one height and centred on one line (#56). */
 .run-options {
   --run-control-h: 30px;
