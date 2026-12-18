@@ -176,6 +176,8 @@ import {
   type RunResult,
   type Suite,
   type ToolCall,
+  laneLimit,
+  runLanes,
 } from "./evals";
 import {
   systemPrompt,
@@ -4632,9 +4634,11 @@ async function runTests(w: Workspace, keys?: string[]) {
   });
   const pending = new Map<string, number>();
   const started = new Set<string>();
-  const jobs: { cell: string; go: () => Promise<void> }[] = [];
+  const jobs: { cell: string; lane: string; go: () => Promise<void> }[] = [];
   results.forEach((res, ci) => {
     const prof = profileOf(res.config.model)!;
+    // Requests go out in lanes by route (API, subscription CLI, Ollama), each with its own limit.
+    const lane = routesFor[ci] || prof.provider;
     cases.forEach((c, k) => {
       const row = rowOf(c);
       if (!run.has(row) || res.cases[k].na) return;
@@ -4642,6 +4646,7 @@ async function runTests(w: Workspace, keys?: string[]) {
         for (let i = 0; i < caseRuns(suite, c); i++)
           jobs.push({
             cell: row + "|" + ci,
+            lane,
             go: async () => {
               const into = arm === "with" ? res.cases[k].runs : res.cases[k].without!;
               try {
@@ -4690,6 +4695,7 @@ async function runTests(w: Workspace, keys?: string[]) {
         for (let i = 0; i < suite.runs; i++)
           jobs.push({
             cell: "t|" + ci,
+            lane,
             go: async () => {
               try {
                 const r = await call("chat", {
@@ -4718,19 +4724,19 @@ async function runTests(w: Workspace, keys?: string[]) {
   testResults.set(w.id, { at: Date.now(), results });
   uiOf(w).menu = false;
   draw();
-  const queue = [...jobs];
-  await Promise.all(
-    Array.from({ length: 3 }, async () => {
-      while (queue.length && !testing?.stop) {
-        const j = queue.shift()!;
-        started.add(j.cell);
-        draw();
-        await j.go();
-        pending.set(j.cell, pending.get(j.cell)! - 1);
-        if (testing) testing.done++;
-        draw();
-      }
-    }),
+  await runLanes(
+    jobs,
+    (j) => j.lane,
+    laneLimit,
+    async (j) => {
+      started.add(j.cell);
+      draw();
+      await j.go();
+      pending.set(j.cell, pending.get(j.cell)! - 1);
+      if (testing) testing.done++;
+      draw();
+    },
+    () => !!testing?.stop,
   );
   const stopped = testing?.stop;
   testing = null;
