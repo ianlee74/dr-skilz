@@ -3595,7 +3595,8 @@ body.resizing * {
 .run-form {
   max-width: 900px;
 }
-.run-form .field:first-child {
+/* Only the Input field: the Model field is the first child of .run-options and stays in line. */
+.run-form > .field:first-child {
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
@@ -3612,13 +3613,23 @@ body.resizing * {
   font-size: 13.5px;
   resize: vertical;
 }
-.run-options .field {
-  margin: 0;
+/* Every control on the options row is one height and centred on one line (#56). */
+.run-options {
+  --run-control-h: 30px;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.run-options .field.inline {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  margin: 0;
 }
 .run-options .field > span {
   font-size: 12.5px;
   color: var(--muted);
+  line-height: var(--run-control-h);
 }
 .run select {
   background: var(--bar);
@@ -3628,6 +3639,38 @@ body.resizing * {
   padding: 5px 8px;
   font: inherit;
   font-size: 13px;
+}
+.run-options select {
+  box-sizing: border-box;
+  height: var(--run-control-h);
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.run-options .segmented {
+  box-sizing: border-box;
+  height: var(--run-control-h);
+}
+.run-options .segmented button {
+  height: 100%;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.run-options button.run-go {
+  box-sizing: border-box;
+  height: var(--run-control-h);
+  padding: 0 14px;
+  margin-left: auto;
+  border: 1px solid transparent;
+}
+.run-options button.run-go.danger {
+  background: none;
+  color: var(--bad);
+  border-color: var(--bad);
+  font-weight: 600;
+}
+.run-options button.run-go.danger:hover {
+  background: var(--bad);
+  color: var(--paper);
 }
 .segmented {
   display: inline-flex;

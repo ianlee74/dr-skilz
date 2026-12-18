@@ -1841,6 +1841,38 @@ try {
     await run.getByText("A mock for send_mail is never used: no tool by that name is offered.").waitFor();
     assert.equal(await run.getByRole("button", { name: "Live" }).getAttribute("aria-pressed"), "true");
     assert.equal(await run.getByLabel("Mocks from").count(), 0, "Mocks from shows only in Mocked mode");
+    // #56: every control on the options row has the same top and height.
+    const runRowBoxes = () =>
+      p.evaluate(() =>
+        [...document.querySelectorAll(".run-options select, .run-options .segmented, .run-options button.run-go")].map((e) => {
+          const r = e.getBoundingClientRect();
+          return { what: e.getAttribute("aria-label") || e.className, top: r.top, height: r.height };
+        }),
+      );
+    const assertRunRowAligned = async (what) => {
+      // Wide enough for one line: every control shares one top and one height.
+      await p.setViewportSize({ width: 2200, height: 800 });
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      let boxes = await runRowBoxes();
+      assert.ok(boxes.length >= 3, what + ": controls found " + JSON.stringify(boxes));
+      for (const b of boxes) {
+        assert.ok(Math.abs(b.top - boxes[0].top) <= 1, `${what}: ${b.what} top ${b.top} vs ${boxes[0].top} ${JSON.stringify(boxes)}`);
+        assert.ok(Math.abs(b.height - boxes[0].height) <= 1, `${what}: ${b.what} height ${b.height} vs ${boxes[0].height}`);
+      }
+      // Narrower, the row wraps, and each wrapped line still lines up.
+      await p.setViewportSize({ width: 1280, height: 800 });
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      boxes = await runRowBoxes();
+      for (const a of boxes)
+        for (const b of boxes) {
+          assert.ok(Math.abs(a.height - b.height) <= 1, `${what} (wrapped): ${a.what} and ${b.what} heights`);
+          const d = Math.abs(a.top - b.top);
+          assert.ok(d <= 1 || d >= a.height, `${what} (wrapped): ${a.what} and ${b.what} are on one line but ${d}px apart`);
+        }
+      assert.equal(await run.getByRole("group", { name: "Tools" }).count(), 1, what + ": the Tools group keeps its name");
+    };
+    await run.getByLabel("Effort").waitFor();
+    await assertRunRowAligned("Live");
     const runCount = () => p.evaluate(() => window.runs.length);
     let ranBefore = await runCount();
     await run.getByLabel("Input").fill("Check the status page");
@@ -1879,6 +1911,7 @@ try {
     assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch, send_note Edit tools");
     assert.equal(await run.getByText("send_note has no script").count(), 0);
     await run.getByLabel("Mocks from").selectOption("ACME invoice");
+    await assertRunRowAligned("Mocked");
     await run.getByRole("button", { name: "Run", exact: true }).click();
     await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
     sent = await p.evaluate(() => window.runs.at(-1));

@@ -6008,8 +6008,8 @@ function RunView({ w }: { w: Workspace }) {
             </label>
           )}
           <div className="field inline">
-            <span>Tools</span>
-            <div className="segmented" role="group" aria-label="Tools">
+            <span id="run-tools-label">Tools</span>
+            <div className="segmented" role="group" aria-labelledby="run-tools-label">
               <button aria-pressed={mode === "live"} className={mode === "live" ? "on" : ""} onClick={() => set({ mode: "live" })}>
                 Live
               </button>
@@ -6037,7 +6037,7 @@ function RunView({ w }: { w: Workspace }) {
               </select>
             </label>
           )}
-          <button className="primary" disabled={st.busy || !st.input.trim()} onClick={() => void runOnce(w)}>
+          <button className="primary run-go" disabled={st.busy || !st.input.trim()} onClick={() => void runOnce(w)}>
             {st.busy ? "Running…" : "Run"}
           </button>
         </div>
