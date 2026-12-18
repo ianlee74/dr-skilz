@@ -104,21 +104,21 @@
       "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
       "provider": "openai",
       "covers": "gpt-6.1-terra context window, max output, effort and pricing",
-      "hash": null,
+      "hash": "092bc80be6499021503b11c713076b87beb054df7b47c801b9be1758ceadbc1e",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
       "provider": "openai",
       "covers": "gpt-6-luna context window, max output, effort and pricing",
-      "hash": null,
+      "hash": "34d2e65b00b7a9f1caca850b9d8c23a7d40b9eb3cd69e38d200d839a750595e3",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     }
   ],
   "suggested": [

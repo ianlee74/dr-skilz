@@ -20,4 +20,5 @@ Each section records:
 - **Profiles changed**: added gpt-6.1-terra (1M context, $1 in / $5 out, cache read $0.05, default effort medium) and gpt-6-luna ($0.10 / $0.50, cache read $0.01, default effort medium). No other profile changed: Claude, gpt-6.2-sol, gpt-6.3-astra, llama3.2 and qwen3 facts all match the pages. gpt-6-sol and gpt-5 no longer appear on OpenAI's pricing page; left as they are, with their notes.
 - **Searched for**: the OpenAI and Anthropic model, pricing and deprecation pages for new models. No web search beyond those pages. The refresh/profiles-2026-12-11 branch named in the request has no branch or PR on origin, so this run started from main.
 - **Suggested sources**: OpenAI deprecations page and Anthropic model deprecations page (seen in navigation, not read).
+- **Follow-up (same day)**: re-ran the check; 10 unchanged, and the two model pages pinned that morning (gpt-6.1-terra, gpt-6-luna) had their fingerprints saved. No profile changes.
 - **Pull request**: see the PR for this branch.
