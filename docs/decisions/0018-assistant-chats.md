@@ -16,7 +16,8 @@ Issue #18. The assistant panel had one in-memory conversation per workspace, plu
 - **Cards aren't saved:** they point at a `docId` and a text that may have changed since. They clear on New chat, on opening another chat and when the open chat is archived or deleted.
 - **Empty chats aren't saved or listed.** New chat on an empty chat is disabled, so it never creates one.
 - **No list actions while asking**, so a reply always lands in the chat it was asked in and a deleted chat can't be recreated by its reply.
-- **"Writing for" is hidden below a 340px panel** (a container query), a departure from the design, which only shrank the picker. With two buttons added, the picker was 33px wide at 280px and showed no model name. Without the caption it keeps room for one. The select is still labelled "Model this skill is written for".
+- **"Writing for" is hidden below a 340px panel** (a container query), a departure from the design, which only shrank the picker. With two buttons added, the picker was 33px wide at 280px and showed no model name. Without the caption it keeps room for one. The select is still labelled "Model this skill is written for", and the 280px renderer step requires it to be at least 60px wide.
+- **Hiding the panel closes the Chats popover** (also not in the plan), so a popover left open in a hidden panel can't swallow a later Escape.
 - **Saves aren't debounced**, so the last reply isn't lost on quit. Each write is small and atomic.
 - **Known limit: unbounded growth.** With manual-only clean-up, a scope's file grows with use and is read whole when the scope loads. That's acceptable at the expected sizes (text only); a cap is a possible follow-up.
 - **Turned down:** renaming chats, searching or exporting them, one global list across workspaces, automatic archiving or deletion, and syncing two windows on the same workspace (the last write wins).
