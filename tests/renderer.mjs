@@ -240,6 +240,16 @@ try {
           sessionStorage.histories = JSON.stringify(h);
           return null;
         }
+        if (a === "chats") {
+          // Keyed by workspace root, or "app" for the app-wide chats (main's app.json).
+          const all = JSON.parse(sessionStorage.chats || "{}");
+          const k = b || "app";
+          if (c === undefined) return all[k] ?? null;
+          if (c === null) delete all[k];
+          else all[k] = c;
+          sessionStorage.chats = JSON.stringify(all);
+          return null;
+        }
       },
     };
   });
