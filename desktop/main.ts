@@ -71,6 +71,10 @@ let location = "";
 const historyDir = path.join(app.getPath("userData"), "history");
 const historyFile = (root: string) =>
   path.join(historyDir, createHash("sha256").update(root).digest("hex").slice(0, 32) + ".json");
+// The assistant's chats: one file per workspace root, plus app.json for when nothing is open.
+const chatsDir = path.join(app.getPath("userData"), "chats");
+const chatsFile = (root: string) =>
+  path.join(chatsDir, root === "" ? "app.json" : createHash("sha256").update(root).digest("hex").slice(0, 32) + ".json");
 const hadSession = fs.existsSync(recovery);
 let notesAsked = false;
 const themes = path.join(app.getPath("userData"), "themes");
@@ -461,6 +465,32 @@ ipcMain.handle("action", async (ev, action: string, a, b, c) => {
       }
       fs.mkdirSync(historyDir, { recursive: true });
       atomic(f, JSON.stringify({ root: a, history: b }));
+      return null;
+    }
+    case "chats": {
+      // a is a workspace root, or "" for the app-wide chats; the renderer never sends a path.
+      if (typeof a !== "string") throw Error("Open this skill first.");
+      if (a !== "") checkRoot(a);
+      const f = chatsFile(a);
+      if (b === undefined) {
+        if (!fs.existsSync(f)) return null;
+        // Read errors (permissions, IO) are thrown; only a corrupt file counts as no chats.
+        const text = fs.readFileSync(f, "utf8");
+        let data: any;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          return null;
+        }
+        return data?.root === a ? data.chats ?? null : null;
+      }
+      if (b === null) {
+        fs.rmSync(f, { force: true });
+        return null;
+      }
+      if (typeof b !== "object" || !Array.isArray(b.chats)) throw Error("Bad chats data");
+      fs.mkdirSync(chatsDir, { recursive: true });
+      atomic(f, JSON.stringify({ root: a, chats: b }));
       return null;
     }
     case "tree":
