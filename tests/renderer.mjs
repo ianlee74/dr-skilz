@@ -96,14 +96,18 @@ try {
           return;
         }
         if (a === "base") return "markasset://test/";
-        if (a === "providers" || a === "setKey" || a === "setOllama" || a === "setPrefer") {
+        if (a === "providers" || a === "setKey" || a === "setOllama" || a === "setPrefer" || a === "setEnabled") {
           if (a === "setPrefer") sessionStorage.prefer = c ? "1" : "";
           if (a === "setKey") sessionStorage.apikey = c ? "…" + c.slice(-4) : "";
+          const disabled = JSON.parse(sessionStorage.disabled || "[]");
+          if (a === "setEnabled") sessionStorage.disabled = JSON.stringify([...disabled.filter((d) => d !== b), ...(c ? [] : [b])]);
+          const off = JSON.parse(sessionStorage.disabled || "[]");
+          const enabled = (id) => !off.includes(id);
           const hint = sessionStorage.apikey || undefined;
           return [
-            { id: "anthropic", name: "Anthropic API", kind: "api", configured: !!hint, keyHint: hint },
-            { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, url: "http://localhost:11434" },
-            { id: "codex", name: "ChatGPT subscription (Codex)", kind: "subscription", configured: true, serves: "openai", preferred: !!sessionStorage.prefer, note: "Runs Codex at C:\\codex.exe with the account it's signed in to." },
+            { id: "anthropic", name: "Anthropic API", kind: "api", configured: !!hint, enabled: enabled("anthropic"), keyHint: hint },
+            { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, enabled: enabled("ollama"), url: "http://localhost:11434" },
+            { id: "codex", name: "ChatGPT subscription (Codex)", kind: "subscription", configured: true, enabled: enabled("codex"), serves: "openai", preferred: !!sessionStorage.prefer, note: "Runs Codex at C:\\codex.exe with the account it's signed in to." },
           ];
         }
         if (a === "models") {
@@ -657,9 +661,45 @@ try {
     await codex.getByText("Ready").waitFor();
     await codex.getByRole("button", { name: "Test connection" }).click();
     await codex.getByText("Signed in and working (Codex default, 2.1s).").waitFor();
-    await codex.getByRole("checkbox").check();
+    const prefer = codex.getByRole("checkbox", { name: /even when an API key is saved/ });
+    await prefer.check();
     await p.waitForFunction(() => sessionStorage.prefer === "1");
-    assert.ok(await codex.getByRole("checkbox").isChecked());
+    assert.ok(await prefer.isChecked());
+    // Each provider can be turned off and back on, keeping what it had.
+    const codexSwitch = codex.getByRole("checkbox", { name: "Use ChatGPT subscription (Codex)" });
+    assert.ok(await codexSwitch.isChecked());
+    const pickAssistant = p.getByLabel("Assistant model");
+    const gpt7Option = pickAssistant.locator("option", { hasText: "gpt-7 (no profile)" });
+    await codexSwitch.uncheck();
+    await codex.getByText("Off", { exact: true }).waitFor();
+    await codex.getByText("Turned off. Dr Skilz won't run Codex, even for OpenAI models without an API key.").waitFor();
+    assert.equal(await codex.getByRole("button", { name: "Test connection" }).count(), 0);
+    assert.equal(await prefer.count(), 0);
+    assert.match(await codex.getAttribute("class"), /\boff\b/);
+    await p.waitForFunction(() => [...document.querySelectorAll("option")].find((o) => o.textContent === "gpt-7 (no profile)")?.disabled === true);
+    assert.equal(await gpt7Option.isDisabled(), true, "Codex is off");
+    await codexSwitch.check();
+    await codex.getByText("Ready").waitFor();
+    assert.ok(await prefer.isChecked(), "the prefer choice comes back");
+    assert.equal(await gpt7Option.isDisabled(), false);
+    const anthropicSwitch = anthropic.getByRole("checkbox", { name: "Use Anthropic API" });
+    const opusOption = pickAssistant.locator("option", { hasText: "Claude Opus 5.5" });
+    await anthropicSwitch.uncheck();
+    await anthropic.getByText("Off", { exact: true }).waitFor();
+    assert.equal(await anthropic.getByLabel("Anthropic API key").count(), 0);
+    await anthropic.getByText(/ignores its key\. Your saved key is kept\./).waitFor();
+    assert.equal(await opusOption.isDisabled(), true, "Claude models can't be picked");
+    await anthropicSwitch.check();
+    await anthropic.getByText("Ready").waitFor();
+    assert.equal(await anthropic.getByLabel("Anthropic API key").getAttribute("placeholder"), "Saved key …9876");
+    assert.equal(await opusOption.isDisabled(), false);
+    const ollamaSwitch = ollama.getByRole("checkbox", { name: "Use Ollama (on this computer)" });
+    await ollamaSwitch.uncheck();
+    await ollama.getByText("Turned off. Dr Skilz won't contact Ollama at http://localhost:11434 or list its models.").waitFor();
+    assert.equal(await ollama.getByLabel("Ollama address").count(), 0);
+    await ollamaSwitch.check();
+    assert.equal(await ollama.getByLabel("Ollama address").inputValue(), "http://localhost:11434");
+    assert.equal(await p.evaluate(() => sessionStorage.disabled), "[]");
     // Saving a key and changing the preference ask for a fresh model list.
     assert.ok(await p.evaluate(() => window.catalogCalls.filter(([a, force]) => a === "refreshCatalog" && force).length >= 2));
     const prof = p.getByRole("region", { name: "Models" });
@@ -794,6 +834,22 @@ try {
     await p.waitForFunction(() => window.session.assistantWidth === 768);
     await handle.dblclick();
     await p.waitForFunction(() => window.session.assistantWidth === 360);
+    // With the assistant's provider turned off (and no subscription for it), the note says so.
+    const toggleProvider = async (name, on) => {
+      await p.keyboard.press("ControlOrMeta+,");
+      await p.getByRole("tab", { name: "AI providers", exact: true }).click();
+      const sw = p.getByRole("region", { name }).getByRole("checkbox", { name: "Use " + name });
+      if (on) await sw.check();
+      else await sw.uncheck();
+      await p.waitForFunction((v) => JSON.parse(sessionStorage.disabled || "[]").includes("anthropic") === v, !on);
+      await p.keyboard.press("Escape");
+      await p.waitForSelector(".ProseMirror");
+    };
+    await toggleProvider("Anthropic API", false);
+    await panel.locator(".assistant-note", { hasText: "The assistant runs on Claude Opus 5.5, but its provider is turned off in Settings." }).waitFor();
+    assert.equal(await panel.locator(".assistant-note button", { hasText: "Open settings" }).count(), 1);
+    await toggleProvider("Anthropic API", true);
+    await panel.locator(".assistant-note").waitFor({ state: "detached" });
     // Assistant: suggestions with reasons, accept one; snippets insert or replace a file.
     assert.equal(await panel.locator(".assistant-note").count(), 0, "provider is set up");
     await p.locator(".node", { hasText: "SKILL.md" }).click();

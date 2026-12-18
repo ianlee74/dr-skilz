@@ -33,10 +33,10 @@ const ENV = {};
 function setup(t, { lists = {}, configured = {}, page = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-cat-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const state = { lists, configured, page, fetches: 0, reads: [] };
+  const state = { lists, configured, page, fetches: 0, reads: [], off: {} };
   const providers = {
     status: () =>
-      ["anthropic", "openai", "ollama", "claude-code", "codex"].map((id) => ({ id, configured: id === "ollama" || !!state.configured[id] })),
+      ["anthropic", "openai", "ollama", "claude-code", "codex"].map((id) => ({ id, configured: id === "ollama" || !!state.configured[id], enabled: !state.off[id] })),
     modelList: async (id, timeoutMs) => {
       state.reads.push([id, timeoutMs]);
       const l = state.lists[id];
@@ -274,6 +274,49 @@ test("one row per id across sources, and lookups prefer the profiled row", async
   assert.equal(findModel(cat.models, "gpt-7").provider, "openai");
   assert.equal(findModel([{ id: "x", provider: "ollama", profiled: false }, { id: "x", provider: "openai" }], "x").provider, "openai");
   assert.equal(findModel(cat.models, "nope"), undefined);
+});
+
+test("Ollama that's turned off isn't asked for models or reported", async (t) => {
+  const { state, refresh } = setup(t, { lists: { ollama: [{ id: "qwen3:8b" }] } });
+  let cat = await refresh();
+  assert.ok(row(cat, "qwen3:8b"));
+  state.reads = [];
+  state.off.ollama = true;
+  cat = await refresh({ now: NOW + 1000 });
+  assert.ok(!state.reads.some((r) => r[0] === "ollama"));
+  assert.deepEqual(cat.problems, []);
+  assert.ok(!row(cat, "qwen3:8b"), "its unprofiled models leave");
+  const llama = row(cat, "llama3.2");
+  assert.ok(llama, "profiled models stay");
+  assert.ok(!llama.offeredBy?.includes("ollama"));
+});
+
+test("Anthropic set up but off: not asked, its list dropped, not failed; profiled rows stay", async (t) => {
+  const { state, refresh } = setup(t, { lists: { anthropic: [{ id: "claude-opus-5" }, { id: "claude-opus-5-5" }] }, configured: { anthropic: true } });
+  let cat = await refresh();
+  assert.ok(row(cat, "claude-opus-5"));
+  assert.ok(row(cat, "claude-opus-5-5").offeredBy.includes("anthropic"));
+  state.reads = [];
+  state.off.anthropic = true;
+  state.lists.anthropic = Error("must not be read");
+  cat = await refresh({ now: NOW + 1000 });
+  assert.ok(!state.reads.some((r) => r[0] === "anthropic"));
+  assert.deepEqual(cat.problems, []);
+  assert.ok(!row(cat, "claude-opus-5"), "the unprofiled model leaves");
+  const opus = row(cat, "claude-opus-5-5");
+  assert.ok(opus, "the profiled model stays");
+  assert.ok(!(opus.offeredBy ?? []).includes("anthropic"));
+});
+
+test("Codex off: its list and codexOnly are empty", async (t) => {
+  const { state, refresh } = setup(t, { lists: { codex: [{ id: "gpt-6-luna" }, { id: "gpt-7" }] }, configured: { codex: true } });
+  let cat = await refresh();
+  assert.ok(cat.codexOnly.includes("gpt-7"));
+  state.off.codex = true;
+  cat = await refresh({ now: NOW + 1000 });
+  assert.deepEqual(cat.codexOnly, []);
+  assert.ok(!cat.models.some((m) => m.offeredBy?.includes("codex")));
+  assert.ok(!row(cat, "gpt-7"));
 });
 
 test("priceCells splits a price into the In and Out cells of the models list", () => {
