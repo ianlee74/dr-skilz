@@ -1707,6 +1707,24 @@ body.resizing * {
 .review p.bad {
   margin: 10px 0 0;
 }
+/* Optimize: the limits under the buttons, wrapping on narrow panes, and the run's status line. */
+.review .optimize-limits {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.review .optimize-limits input {
+  width: 6em;
+}
+.review .optimize-limits input[aria-invalid="true"] {
+  border-color: var(--bad);
+  outline: 1px solid var(--bad);
+}
+.review p.optimize-status {
+  margin: 10px 0 0;
+}
+.skill-side nav .dot.optimizing {
+  color: var(--accent);
+}
 .scorecard {
   display: flex;
   gap: 28px;

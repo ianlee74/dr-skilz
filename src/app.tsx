@@ -84,6 +84,18 @@ import {
 } from "./review";
 import { estimate, sections, skillParts, perRun } from "./tokens";
 import { addEntry, changeOf, chart, entryOf, sameSetup, HISTORY_FILES, type HistoryEntry } from "./scores";
+import {
+  afterReview,
+  limitHit,
+  parseLimits,
+  progressLine,
+  stopMessage,
+  storedFields,
+  EMPTY as EMPTY_LIMITS,
+  type Fields,
+  type Limits,
+  type StopReason,
+} from "./optimize";
 import { questionsPrompt, parseQuestions, buildPrompt, parseBuilt, type Question } from "./interview";
 import {
   parseSuite,
@@ -1237,6 +1249,11 @@ function Sidebar({ w }: { w: Workspace }) {
             <Icon size={16} />
             <span>{label}</span>
             {v === "edit" && n > 0 && <b className="dot">●</b>}
+            {v === "review" && optimizing && (
+              <b className="dot optimizing" title="Optimize is running">
+                ●
+              </b>
+            )}
           </button>
         ))}
       </nav>
@@ -1992,52 +2009,237 @@ function reviewOf(w: Workspace, d: Doc) {
   reviews.set(d.id, x);
   return x;
 }
+/** Thrown by an Optimize run's checks to end a pass: a stop, a limit, or a change to the file or setup. */
+class Stopped extends Error {}
+type ReviewHooks = {
+  /** Called before each request; may throw Stopped. */
+  before?: () => void;
+  /** Given each request as it's sent, so a run can wait for the ones still in flight. */
+  sent?: (p: Promise<unknown>) => void;
+  /** Called with each request's cost as it finishes (null when its price is unknown). */
+  onCost?: (cost: number | null) => void;
+  /** Checked once the review resolves, before anything is saved: true throws Stopped and keeps nothing. */
+  discard?: () => boolean;
+};
+/** The names a review is for: the target model and the reviewer model. */
+function setupOf(w: Workspace) {
+  return { target: (profileOf(w.target) ?? profileOf(s.assistantModel))?.name ?? "the target model", model: profileOf(s.assistantModel)?.name ?? "" };
+}
+/** Reviews a file and keeps the result: saves the review and adds a score-history entry. Throws on errors. */
+async function reviewFile(w: Workspace, d: Doc, o: ReviewHooks = {}) {
+  const { target: targetName, model } = setupOf(w);
+  const text = d.text;
+  const last = reviewOf(w, d);
+  // Verdicts carry over only from a review of the same checklist, for the same target, by the same model.
+  const accepted = last ? last.review.comments.flatMap((c, i) => (last.states[i] === "accepted" && c.key ? [c.key] : [])) : [];
+  const prev = last && last.target === targetName && last.model === model ? { text: last.text, ...last.review, accepted } : undefined;
+  let spent: number | null = 0;
+  const began = Date.now();
+  const r = await reviewText({
+    skillFile: isSkillFile(w.kind, relOf(w, d)),
+    target: targetName,
+    text,
+    prev,
+    ask: async (prompt, shown) => {
+      o.before?.();
+      // Only the file: a selection or file list would make the same text read differently.
+      const p = askModel(w, d, prompt, [], { kind: w.kind, name: w.name, rel: relOf(w, d), text: shown });
+      o.sent?.(p);
+      const a = await p;
+      spent = spent === null || a.cost === null ? null : spent + a.cost;
+      o.onCost?.(a.cost);
+      return a.text;
+    },
+  });
+  // Some requests' errors are swallowed inside the review, so one that resolves after a stop isn't trusted.
+  if (o.discard?.()) throw new Stopped();
+  const meta = r.calls
+    ? `${model} · ${r.calls} request${r.calls > 1 ? "s" : ""} · ${((Date.now() - began) / 1000).toFixed(0)}s · ${money(spent)}`
+    : `${model} · no changes since the last review, so nothing was sent`;
+  const saved = { text, target: targetName, model, review: r.review, meta };
+  reviews.set(d.id, { ...saved, states: r.review.comments.map(() => "open") });
+  saveReview(w, d, saved);
+  // Every finished review counts, even one after accepted fixes that sent nothing; addEntry skips exact repeats.
+  recordReview(w, d, entryOf(r.review, { at: Date.now(), target: targetName, model, text }));
+  showComments = true;
+  if (active?.doc === d.id) active = null;
+  return { review: r.review, spent, calls: r.calls, text };
+}
 async function runReview() {
   const w = ws(),
     d = current();
-  if (!w || !d || reviewing) return;
-  const target = profileOf(w.target) ?? profileOf(s.assistantModel);
-  const targetName = target?.name ?? "the target model";
+  if (!w || !d || reviewing || optimizing) return;
   reviewing = true;
   reviewError = "";
+  optimizeEnd = null;
   draw();
   try {
-    const text = d.text;
-    const model = profileOf(s.assistantModel)?.name ?? "";
-    const last = reviewOf(w, d);
-    // Verdicts carry over only from a review of the same checklist, for the same target, by the same model.
-    const accepted = last ? last.review.comments.flatMap((c, i) => (last.states[i] === "accepted" && c.key ? [c.key] : [])) : [];
-    const prev = last && last.target === targetName && last.model === model ? { text: last.text, ...last.review, accepted } : undefined;
-    let spent: number | null = 0;
-    const began = Date.now();
-    const r = await reviewText({
-      skillFile: isSkillFile(w.kind, relOf(w, d)),
-      target: targetName,
-      text,
-      prev,
-      ask: async (prompt, shown) => {
-        // Only the file: a selection or file list would make the same text read differently.
-        const a = await askModel(w, d, prompt, [], { kind: w.kind, name: w.name, rel: relOf(w, d), text: shown });
-        spent = spent === null || a.cost === null ? null : spent + a.cost;
-        return a.text;
-      },
-    });
-    const meta = r.calls
-      ? `${model} · ${r.calls} request${r.calls > 1 ? "s" : ""} · ${((Date.now() - began) / 1000).toFixed(0)}s · ${money(spent)}`
-      : `${model} · no changes since the last review, so nothing was sent`;
-    const saved = { text, target: targetName, model, review: r.review, meta };
-    reviews.set(d.id, { ...saved, states: r.review.comments.map(() => "open") });
-    saveReview(w, d, saved);
-    // Every finished review counts, even one after accepted fixes that sent nothing; addEntry skips exact repeats.
-    recordReview(w, d, entryOf(r.review, { at: Date.now(), target: targetName, model, text }));
-    showComments = true;
-    if (active?.doc === d.id) active = null;
+    await reviewFile(w, d);
   } catch (e) {
     reviewError = errorText(e);
   } finally {
     reviewing = false;
     draw();
   }
+}
+// Optimize ---------------------------------------------------------------------
+/** The last limits used, kept in local storage and shown beside the button. */
+const OPTIMIZE_KEY = "dr-skilz.optimize";
+function readLimits(): Fields {
+  try {
+    return storedFields(localStorage.getItem(OPTIMIZE_KEY));
+  } catch {
+    return { ...EMPTY_LIMITS };
+  }
+}
+let limitFields: Fields = readLimits();
+type Run = {
+  w: Workspace;
+  d: Doc;
+  limits: Limits;
+  /** The target and reviewer names when it started. */
+  setup: string;
+  began: number;
+  spent: number | null;
+  passes: { overall: number | null; applied: number }[];
+  /** The score before the run (or after its first pass); undefined until known. */
+  start: number | null | undefined;
+  stopping: boolean;
+  /** The text the pass under way is reviewing. */
+  text: string;
+  /** Why the pass under way must end; once set it stays set. */
+  hit: StopReason | null;
+};
+let optimizing: Run | null = null,
+  /** The end message of the last run, shown on its file until the next Review or Optimize. */
+  optimizeEnd: { doc: string; text: string } | null = null;
+const priced = (p?: Profile) => p?.pricing?.input != null && p?.pricing?.output != null;
+const setupKey = (w: Workspace) => {
+  const x = setupOf(w);
+  return x.target + "|" + x.model;
+};
+const summaryOf = (run: Run) => ({
+  passes: run.passes.length,
+  start: run.start ?? null,
+  end: run.passes.at(-1)?.overall ?? null,
+  elapsedMs: Date.now() - run.began,
+  spent: run.spent,
+});
+/** Repeats review, then accept all fixes, on the open file until a stop rule, a limit, Stop or an error ends it. */
+async function optimize() {
+  const w = ws(),
+    d = current();
+  if (!w || !d || reviewing || optimizing) return;
+  // A cost limit can't be kept without a price; the field is disabled then, so it's off.
+  const { limits, invalid } = parseLimits({ ...limitFields, cost: priced(profileOf(s.assistantModel)) ? limitFields.cost : "" });
+  if (invalid.length) return;
+  try {
+    localStorage.setItem(OPTIMIZE_KEY, JSON.stringify(limits));
+  } catch {
+    // Storage full: the limits just aren't kept.
+  }
+  const last = reviewOf(w, d);
+  const run: Run = {
+    w,
+    d,
+    limits,
+    setup: setupKey(w),
+    began: Date.now(),
+    spent: 0,
+    passes: [],
+    start: last && last.text === d.text && last.target === setupOf(w).target && last.model === setupOf(w).model ? overall(last.review) : undefined,
+    stopping: false,
+    text: d.text,
+    hit: null,
+  };
+  optimizing = run;
+  optimizeEnd = null;
+  reviewError = "";
+  const tick = window.setInterval(draw, 1000);
+  const inflight = new Set<Promise<unknown>>();
+  // Why the run must stop now, or null. Time and cost come last: a review that finishes past them is still kept.
+  const why = (): StopReason | null => {
+    if (run.stopping) return "stopped";
+    if (ws() !== w || docOf(w) !== d || !s.workspaces.includes(w) || !w.docs.includes(d)) return "switched";
+    if (setupKey(w) !== run.setup) return "setup";
+    if (d.text !== run.text) return "changed";
+    return limitHit(run.limits, { elapsedMs: Date.now() - run.began, spent: run.spent });
+  };
+  const check = () => {
+    run.hit ??= why();
+    if (run.hit) throw new Stopped();
+  };
+  let reason: StopReason = "stopped";
+  try {
+    for (;;) {
+      check();
+      reviewing = true;
+      draw();
+      let res: Awaited<ReturnType<typeof reviewFile>>;
+      try {
+        res = await reviewFile(w, d, {
+          before: check,
+          sent: (p) => {
+            inflight.add(p);
+            void p.catch(() => {}).finally(() => inflight.delete(p));
+          },
+          onCost: (c) => {
+            run.spent = run.spent === null || c === null ? null : run.spent + c;
+          },
+          discard: () => {
+            if (!run.hit) {
+              const r = why();
+              if (r && r !== "time" && r !== "cost" && r !== "cost-unknown") run.hit = r;
+            }
+            return !!run.hit;
+          },
+        });
+      } finally {
+        // Requests already sent can't be cancelled: wait for them so their cost counts.
+        while (inflight.size) await Promise.allSettled([...inflight]);
+        reviewing = false;
+      }
+      const score = overall(res.review);
+      run.passes.push({ overall: score, applied: 0 });
+      if (run.start === undefined) run.start = score;
+      const kept = reviews.get(d.id)!;
+      const fixable = kept.review.comments.filter((c, i) => c.rewrite !== undefined && statusOf(d, kept, i) === "open").length;
+      const previous = run.passes.length > 1 ? run.passes[run.passes.length - 2].overall : null;
+      const stop = afterReview(run.limits, { pass: run.passes.length, overall: score, previous, fixable });
+      if (stop) {
+        reason = stop;
+        break;
+      }
+      if (d.text !== res.text) {
+        reason = "changed";
+        break;
+      }
+      const applied = acceptAll(w, d);
+      run.passes[run.passes.length - 1].applied = applied;
+      run.text = d.text;
+      if (!applied) {
+        reason = "no-fixes";
+        break;
+      }
+    }
+  } catch (e) {
+    if (e instanceof Stopped || run.hit) reason = run.hit ?? "stopped";
+    else {
+      reason = "error";
+      reviewError = errorText(e);
+    }
+  } finally {
+    clearInterval(tick);
+    reviewing = false;
+    optimizing = null;
+    optimizeEnd = { doc: d.id, text: stopMessage(reason, run.limits, summaryOf(run)) };
+    draw();
+  }
+}
+function stopOptimize() {
+  if (!optimizing || optimizing.stopping) return;
+  optimizing.stopping = true;
+  draw();
 }
 // Review comments in the editor ------------------------------------------------
 const statusOf = (d: Doc, r: { review: Review; states: CommentState[] }, i: number): CommentStatus =>
@@ -2612,9 +2814,10 @@ function ReviewPane({ w, d, children }: { w: Workspace; d: Doc; children: React.
     </div>
   );
 }
-function acceptAll(w: Workspace, d: Doc) {
+/** Applies every open comment's fix as one History step; returns how many were applied. */
+function acceptAll(w: Workspace, d: Doc): number {
   const r = reviews.get(d.id);
-  if (!r) return;
+  if (!r) return 0;
   let text = d.text;
   const done: number[] = [];
   r.review.comments.forEach((c, i) => {
@@ -2624,7 +2827,7 @@ function acceptAll(w: Workspace, d: Doc) {
     text = next;
     done.push(i);
   });
-  if (!done.length) return;
+  if (!done.length) return 0;
   track(w, d, d.text, text, `accepted ${done.length} review comment${done.length > 1 ? "s" : ""}`, "assistant");
   d.text = text;
   for (const i of done) r.states[i] = "accepted";
@@ -2633,6 +2836,7 @@ function acceptAll(w: Workspace, d: Doc) {
   if (current() === d) version++;
   persist();
   changed();
+  return done.length;
 }
 const reviewedAt = (at: number) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const toneOf = (v: number) => (v >= 4 ? "good" : v >= 3 ? "warn" : "bad");
@@ -2765,6 +2969,29 @@ function ReviewView({ w }: { w: Workspace }) {
   const score = r && overall(r.review);
   const fixable = r ? r.review.comments.filter((c, i) => c.rewrite !== undefined && statusOf(d, r, i) === "open").length : 0;
   const verdict = (id: string) => r?.review.verdicts.find((v) => v.id === id);
+  const run = optimizing;
+  const costOk = priced(model);
+  const { invalid } = parseLimits({ ...limitFields, cost: costOk ? limitFields.cost : "" });
+  const limitField = (k: keyof Fields, label: string, title: string, o: { min: number; max?: number; step: number; off?: boolean }) => (
+    <label className="field inline">
+      <span>{label}</span>
+      <input
+        type="number"
+        min={o.min}
+        max={o.max}
+        step={o.step}
+        placeholder="off"
+        title={o.off ? "The reviewer model has no price, so a cost limit can't be kept" : title}
+        disabled={!!run || o.off}
+        aria-invalid={invalid.includes(k) ? "true" : undefined}
+        value={limitFields[k]}
+        onChange={(e) => {
+          limitFields = { ...limitFields, [k]: e.target.value };
+          draw();
+        }}
+      />
+    </label>
+  );
   return (
     <div className="view review" data-screen>
       <h2>Review</h2>
@@ -2778,6 +3005,7 @@ function ReviewView({ w }: { w: Workspace }) {
           <span>Written for</span>
           <select
             value={w.target ?? s.assistantModel}
+            disabled={!!run}
             onChange={(e) => {
               w.target = e.target.value;
               changed();
@@ -2790,10 +3018,35 @@ function ReviewView({ w }: { w: Workspace }) {
             ))}
           </select>
         </label>
-        <button className="primary" disabled={reviewing} onClick={() => void runReview()}>
-          {reviewing ? "Reviewing…" : r ? "Review again" : "Review " + relOf(w, d)}
+        <button className="primary" disabled={reviewing || !!run} onClick={() => void runReview()}>
+          {run ? "Optimizing…" : reviewing ? "Reviewing…" : r ? "Review again" : "Review " + relOf(w, d)}
         </button>
+        {run ? (
+          <button className="primary" disabled={run.stopping} onClick={stopOptimize}>
+            {run.stopping ? "Stopping…" : "Stop"}
+          </button>
+        ) : (
+          <button disabled={reviewing || invalid.length > 0} title={invalid.length ? "Fix the highlighted limit first" : undefined} onClick={() => void optimize()}>
+            Optimize
+          </button>
+        )}
       </div>
+      <div className="row optimize-limits">
+        {limitField("target", "Stop at score", "Stop when the overall score reaches this (1–5)", { min: 1, max: 5, step: 0.1 })}
+        {limitField("minutes", "Max minutes", "Stop after this many minutes", { min: 0, step: 1 })}
+        {limitField("cost", "Max cost ($)", "Stop after spending this much", { min: 0, step: 0.1, off: !costOk })}
+      </div>
+      {run ? (
+        <p className="optimize-status muted" aria-live="polite">
+          {run.stopping ? "Stopping after the requests in progress…" : progressLine(summaryOf(run))}
+        </p>
+      ) : (
+        optimizeEnd?.doc === d.id && (
+          <p className="optimize-status" aria-live="polite">
+            {optimizeEnd.text}
+          </p>
+        )
+      )}
       {reviewError && <p className="bad">{reviewError}</p>}
       {!r && history.length > 0 && <ScoreHistory list={history} />}
       {r && (
@@ -2828,7 +3081,9 @@ function ReviewView({ w }: { w: Workspace }) {
               <div className="row comments-head">
                 <h3>Comments</h3>
                 {fixable > 1 && (
-                  <button onClick={() => acceptAll(w, d)}>Accept all {fixable} fixes</button>
+                  <button disabled={!!run} onClick={() => acceptAll(w, d)}>
+                    Accept all {fixable} fixes
+                  </button>
                 )}
                 <button className="primary" onClick={() => showComment()}>
                   Show in editor

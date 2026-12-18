@@ -1,0 +1,19 @@
+# 0038: Optimize
+
+Issue #38. An **Optimize** button on the Review page repeats *review, then accept all fixes* on the open file until a stop rule, a limit, Stop or an error ends it. It shows live progress and a reason when it stops. Nobody answered the spec's open questions, so the spec's defaults were used.
+
+## What was built
+- **Rules** (new `src/optimize.ts`, pure, imports only types): `parseLimits` (empty is off; target 1–5 rounded to 0.1; minutes and cost above 0), `storedFields`, `limitHit` (time, then unknown cost with a cost limit, then cost; unknown price is `spent === null`), `afterReview` (target, then no fixes, then no gain from pass 2, then `MAX_PASSES = 20`), `stopMessage`, `reasonText`, `progressLine`, `duration` and a copy of `money()` that a unit test checks against `profiles.ts`.
+- **App** (`src/app.tsx`): `runReview`'s body is now `reviewFile(w, d, hooks)`, which throws and takes `before` (before each request, may throw `Stopped`), `sent` (each request's promise, so the run can wait for in-flight requests), `onCost` (live cost per request) and `discard` (checked before anything is saved). `acceptAll` returns how many fixes it applied. `optimize()`/`stopOptimize()` keep state in a module-level `optimizing`, tied to the workspace, file, target and reviewer it started on.
+- **UI**: Optimize/Stop (Stopping…) beside Review; Stop at score, Max minutes and Max cost ($) fields, empty by default, `aria-invalid` on a bad value (Optimize disabled), cost disabled when the reviewer has no price; an `aria-live` `.optimize-status` progress line, then an end message that stays until the next Review or Optimize; Review, Written for, the limits and Accept all disabled during a run; a dot on the sidebar's Review button. Limits saved to localStorage `dr-skilz.optimize` when a run starts. `docs/design.md` and README updated.
+- **Tests**: `tests/optimize.test.mjs` (21 cases); a `tests/review.test.mjs` case that a review rejects when every request throws; renderer steps (stub `chat` waits on `window.holdChat`, `window.optimizeStub` adds two fixes) for an invalid limit, a held run, Stop, a run ending on its own, a target already met, an edit mid-run and limits across a reload. 189 unit tests, build, renderer and desktop tests pass. Not checked: themes by eye at narrow width, a manual `npm run dev` run, a pass that both spends money and applies fixes.
+
+## Decisions and why
+- **Target is the overall score**, stopped at or above it, and the fixes of that pass aren't applied so file and scorecard match. Turned down: per-area targets.
+- **Stop and limits act before the next request.** No abort path exists through `askModel` → preload → main → providers, so cancelling in-flight requests was turned down. Sent requests finish and their cost counts; a limit can be passed by one parallel batch (documented).
+- **A stop stays set and any review resolving after it is discarded**, because `reviewText` swallows some errors (verifier votes, repair, retry) and a stopped pass could look clean. A file change, file switch or setup change also discards a resolving review. Time and cost don't: that review is kept and applied, then the run stops.
+- **A cost limit needs a price**: the field is disabled without one, and an unknown price mid-run with a cost limit stops the run.
+- **No lock.** Editing, switching files or changing target/reviewer stops the run at its next check. Turned down: locking the editor.
+- **One History step per pass**, as Accept all records. Turned down: one checkpoint per run, which hides which pass helped.
+- **Comments without a rewrite are skipped.** Turned down: asking the model to write fixes, which would bypass verification.
+- **Limits beside the button, kept in local storage**, with a hidden 20-pass cap. Turned down: Settings-page limits and defaults. No CLI command, since the CLI has no review command.
