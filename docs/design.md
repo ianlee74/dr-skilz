@@ -17,7 +17,7 @@ Two document kinds:
 
 Out of scope for now: installing, packaging or publishing skills. The user opens a skill folder that's already where it belongs, or in a Git repo they commit themselves.
 
-Prompts can be any UTF-8 text file. Rich rendering applies to Markdown; other text files open in source view.
+Prompts can be any UTF-8 text file. Rich rendering applies to Markdown. Code files (JSON, TypeScript, JavaScript, Python, YAML, Shell, HTML, CSS) open in the code view, coloured for their language. Ctrl+/ (**Show formatted code**) shows them formatted with Prettier; that view is editable, but the file only changes when you edit, and an edit there saves the formatted version. **Show code as saved** goes back. Python and shell are coloured but not reformatted. Other text files open in source view, as before.
 
 ### AI providers
 - Bring-your-own API key, a subscription, or a local model.

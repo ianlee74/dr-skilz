@@ -52,6 +52,7 @@ import {
   ASSISTANT_DEFAULT,
   reconcile,
   markdownFile,
+  codeLanguage,
   join,
   relative,
   buildTree,
@@ -728,6 +729,7 @@ async function checkDisk() {
 async function exportDoc(cmd: string) {
   const d = current();
   if (!d) return;
+  if (codeLanguage(d.path)) return fail("Export works on Markdown files.");
   if (d.raw) {
     d.raw = false;
     changed();
@@ -1000,6 +1002,7 @@ window.addEventListener(
 // Components ---------------------------------------------------------------
 function Editor({ doc }: { doc: Doc }) {
   const ref = useRef<HTMLDivElement>(null);
+  const lang = codeLanguage(doc.path);
   useLayoutEffect(() => {
     ctl?.configure(s);
   }, [s.lines, s.wrap, s.spell, s.theme]);
@@ -1009,7 +1012,8 @@ function Editor({ doc }: { doc: Doc }) {
     ctl = undefined;
     async function load() {
       const [mod, base] = await Promise.all([
-        doc.raw ? import("./raw") : import("./rich"),
+        // Code files never reach Milkdown: their formatted view is the code editor too.
+        doc.raw || lang ? import("./raw") : import("./rich"),
         doc.path && !doc.created ? call("base", doc.path) : "",
       ]);
       if (!alive) return;
@@ -1019,6 +1023,8 @@ function Editor({ doc }: { doc: Doc }) {
         spell: s.spell,
         lines: s.lines,
         wrap: s.wrap,
+        language: lang?.id,
+        formatted: !doc.raw && !!lang,
         link: (url) => call("link", url),
         raw: () => command("Toggle Markdown"),
         change: (text) => {
@@ -1071,7 +1077,7 @@ function Editor({ doc }: { doc: Doc }) {
       anchoredNotes = null;
     };
   }, []);
-  return <div id={doc.raw ? "source" : "write"} ref={ref} />;
+  return <div id={doc.raw || lang ? "source" : "write"} className={!doc.raw && lang ? "formatted" : undefined} ref={ref} />;
 }
 const dateOf = (t: number) =>
   new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -5953,7 +5959,12 @@ function App() {
             {updateButton}
             {w && pending(w) > 0 && icon("Commit…", <Save />, "Commit")}
             {editing && (dirty(d!) || d!.conflict) && icon("Discard Changes", <Undo2 />)}
-            {editing && icon("Toggle Markdown", d!.raw ? <BookOpen /> : <CodeXml />)}
+            {editing &&
+              icon(
+                "Toggle Markdown",
+                d!.raw ? <BookOpen /> : <CodeXml />,
+                codeLanguage(d!.path) ? (d!.raw ? "Show formatted code" : "Show code as saved") : "Toggle Markdown",
+              )}
             {assistantButton}
             {icon("Full Screen", s.full ? <Minimize2 /> : <Maximize2 />)}
             {icon("Settings…", <Settings />, "Settings")}
