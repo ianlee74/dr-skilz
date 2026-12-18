@@ -224,6 +224,7 @@ function menus() {
       "Toggle Markdown|CmdOrCtrl+/",
       "Sidebar|CmdOrCtrl+Shift+B",
       "Assistant|CmdOrCtrl+Shift+A",
+      "History Mode|CmdOrCtrl+Shift+H",
       "Full Screen|F11",
       "Word Wrap",
       "Line Numbers",
