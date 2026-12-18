@@ -1444,13 +1444,71 @@ kbd {
   flex-direction: column;
   gap: 8px;
 }
-.provider.gated {
+.provider.gated,
+.provider.off {
   opacity: 0.75;
 }
 .provider-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
+}
+.provider-head .badge {
+  margin-left: auto;
+}
+/* The on/off switch: a checkbox drawn as a toggle. */
+.provider-head .switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  cursor: pointer;
+}
+.provider-head .switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.provider-head .switch span {
+  width: 100%;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--line);
+  transition: background 0.15s;
+  pointer-events: none;
+}
+.provider-head .switch span::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+.provider-head .switch input:checked + span {
+  background: var(--accent);
+}
+.provider-head .switch input:checked + span::after {
+  transform: translateX(14px);
+}
+.provider-head .switch input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.provider-head .switch input:disabled {
+  cursor: default;
+}
+.provider-head .switch input:disabled + span {
+  opacity: 0.6;
 }
 .provider .row input {
   flex: 1;

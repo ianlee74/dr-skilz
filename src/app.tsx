@@ -268,7 +268,9 @@ type Card = Suggestion & { state?: "applied" | "rejected" | "missing"; docId: st
 // profiled rows of it (with the catalog's merged prices), for the pickers and cost tables.
 let catalog: Profile[] = [],
   profiles: Profile[] = [],
-  ready_providers: string[] = [];
+  ready_providers: string[] = [],
+  // API providers turned off in Settings with no subscription that's on (and set up) to run their models.
+  off_providers: string[] = [];
 function takeModels(rows: Profile[] | undefined) {
   if (!Array.isArray(rows) || !rows.length) return;
   catalog = rows;
@@ -1594,11 +1596,14 @@ function HistoryView({ w }: { w: Workspace }) {
 }
 // Assistant ----------------------------------------------------------------
 async function loadProviders() {
-  const list = await call("providers").catch(() => []);
-  // A subscription that's set up runs its API provider's models too.
-  ready_providers = list
-    .filter((p: { configured: boolean; gated?: string }) => p.configured && !p.gated)
-    .flatMap((p: { id: string; serves?: string }) => (p.serves ? [p.id, p.serves] : [p.id]));
+  type Status = { id: string; kind: string; configured: boolean; enabled?: boolean; gated?: string; serves?: string };
+  const list: Status[] = await call("providers").catch(() => []);
+  // Usable: set up, not gated and turned on. A subscription that's usable runs its API provider's models too.
+  const usable = (p: Status) => p.configured && !p.gated && p.enabled !== false;
+  ready_providers = list.filter(usable).flatMap((p) => (p.serves ? [p.id, p.serves] : [p.id]));
+  off_providers = list
+    .filter((p) => p.kind !== "subscription" && p.enabled === false && !list.some((s) => s.serves === p.id && usable(s)))
+    .map((p) => p.id);
   draw();
 }
 function contextFor(w: Workspace, d: Doc) {
@@ -2181,7 +2186,9 @@ function Assistant({ w }: { w?: Workspace }) {
       </div>
       {(noProvider || (!model && s.assistantModel)) && (
         <div className="assistant-note">
-          {model
+          {model && off_providers.includes(model.provider)
+            ? `The assistant runs on ${model.name}, but its provider is turned off in Settings.`
+            : model
             ? `The assistant runs on ${model.name}. Add a key for it to start.`
             : `The assistant's model, ${s.assistantModel}, isn't available now. Pick another one or set up its provider.`}
           {!settings && <button onClick={() => void command("Settings…")}>Open settings</button>}

@@ -232,7 +232,10 @@ type ProviderStatus = {
   id: string;
   name: string;
   kind: "api" | "local" | "subscription";
+  /** Usable means `configured && !gated && enabled`. */
   configured: boolean;
+  /** Turned on in Settings (all are by default). */
+  enabled: boolean;
   keyHint?: string;
   url?: string;
   gated?: string;
@@ -240,7 +243,19 @@ type ProviderStatus = {
   preferred?: boolean;
   note?: string;
 };
-function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatus[]) => void }) {
+/** What turning a provider off does, as its card says while it's off. */
+function offLine(p: ProviderStatus) {
+  if (p.kind === "local") return `Turned off. Dr Skilz won't contact Ollama at ${p.url} or list its models.`;
+  if (p.kind === "subscription")
+    return p.serves === "anthropic"
+      ? "Turned off. Dr Skilz won't run Claude Code, even for Claude models without an API key."
+      : "Turned off. Dr Skilz won't run Codex, even for OpenAI models without an API key.";
+  const env = !p.keyHint && p.note ? /\b([A-Z_]+_API_KEY)\b/.exec(p.note)?.[1] : undefined;
+  return env
+    ? `Turned off. Dr Skilz won't send requests to it or list its models, and ignores ${env} from the environment.`
+    : "Turned off. Dr Skilz won't send requests to it or list its models, and ignores its key. Your saved key is kept.";
+}
+function ProviderCard({ p, set, servedOn = true }: { p: ProviderStatus; set: (list: ProviderStatus[]) => void; servedOn?: boolean }) {
   const [value, setValue] = useState(p.url ?? "");
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -255,6 +270,7 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
       setBusy(false);
     }
   };
+  const off = !p.gated && p.enabled === false;
   const test = () =>
     run(async () => {
       if (p.kind === "subscription") {
@@ -270,16 +286,39 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
       setResult({ ok: true, text: `Connected. ${models.length} model${models.length === 1 ? "" : "s"} available.` });
     });
   return (
-    <section className={"provider" + (p.gated ? " gated" : "")} aria-label={p.name}>
+    <section className={"provider" + (p.gated ? " gated" : off ? " off" : "")} aria-label={p.name}>
       <div className="provider-head">
         <strong>{p.name}</strong>
-        <span className={"badge " + (p.gated ? "" : p.configured ? "good" : "")}>
-          {p.gated ? "Not yet available" : p.kind === "local" ? "Local" : p.configured ? "Ready" : "Not set up"}
+        <span className={"badge " + (p.gated ? "" : off ? "off" : p.configured ? "good" : "")}>
+          {p.gated ? "Not yet available" : off ? "Off" : p.kind === "local" ? "Local" : p.configured ? "Ready" : "Not set up"}
         </span>
+        {!p.gated && (
+          <label className="switch" title="Turn off to stop Dr Skilz using this provider">
+            <input
+              type="checkbox"
+              aria-label={"Use " + p.name}
+              checked={!off}
+              disabled={busy}
+              onChange={(e) => void run(async () => set(await window.drskilz.call("setEnabled", p.id, e.target.checked)))}
+            />
+            <span aria-hidden="true" />
+          </label>
+        )}
       </div>
       {p.gated && <p className="muted">{p.gated}</p>}
-      {p.note && <p className="muted">{p.note}</p>}
-      {p.kind === "api" && (
+      {off && (
+        <>
+          <p className="muted">{offLine(p)}</p>
+          {p.keyHint && <p className="muted">Saved key {p.keyHint}</p>}
+          {result && !result.ok && (
+            <p role="status" className="bad">
+              {result.text}
+            </p>
+          )}
+        </>
+      )}
+      {!off && p.note && <p className="muted">{p.note}</p>}
+      {!off && p.kind === "api" && (
         <div className="row">
           <input
             type="password"
@@ -308,7 +347,14 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
           )}
         </div>
       )}
-      {p.kind === "subscription" && p.configured && (
+      {!off && p.kind === "subscription" && p.configured && !servedOn && (
+        <p className="muted">
+          {p.serves === "anthropic"
+            ? "Claude models run here because the Anthropic API is turned off."
+            : "OpenAI models run here because the OpenAI API is turned off."}
+        </p>
+      )}
+      {!off && p.kind === "subscription" && p.configured && servedOn && (
         <label className="check">
           <input
             type="checkbox"
@@ -321,7 +367,7 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
           </span>
         </label>
       )}
-      {p.kind === "local" && (
+      {!off && p.kind === "local" && (
         <div className="row">
           <input aria-label="Ollama address" value={value} onChange={(e) => setValue(e.target.value)} />
           <button
@@ -332,7 +378,7 @@ function ProviderCard({ p, set }: { p: ProviderStatus; set: (list: ProviderStatu
           </button>
         </div>
       )}
-      {!p.gated && (
+      {!p.gated && !off && (
         <div className="row">
           <button disabled={busy || (!p.configured && p.kind === "api")} onClick={test}>
             {busy ? "Checking…" : "Test connection"}
@@ -520,16 +566,19 @@ function ProvidersPanel({ session, update }: Props) {
       alive.current = false;
     };
   }, []);
-  // A new key, preference or Ollama address can change what's listed.
+  // A new key, preference, Ollama address or on/off switch can change what's listed.
   const setList = (l: ProviderStatus[]) => {
     set(l);
     void refresh(true);
   };
   if (!list) return <p className="muted">Loading…</p>;
-  const ready = (m: Profile) => list.some((p) => (p.id === m.provider || p.serves === m.provider) && p.configured && !p.gated);
+  // Usable: set up, not gated and turned on. A subscription counts for the models it serves.
+  const usable = (p: ProviderStatus) => p.configured && !p.gated && p.enabled !== false;
+  const ready = (m: Profile) => list.some((p) => (p.id === m.provider || p.serves === m.provider) && usable(p));
   const current = session.assistantModel;
   const missing = !!current && !models.some((m) => m.id === current);
-  const noProvider = !list.some((p) => p.kind !== "local" && p.configured && !p.gated);
+  const noProvider = !list.some((p) => p.kind !== "local" && usable(p));
+  const isOn = (id?: string) => list.find((p) => p.id === id)?.enabled !== false;
   return (
     <>
       <label className="field">
@@ -552,7 +601,7 @@ function ProvidersPanel({ session, update }: Props) {
         storage and never written to your skill folders.
       </p>
       {list.map((p) => (
-        <ProviderCard key={p.id + (p.keyHint ?? "") + (p.url ?? "")} p={p} set={setList} />
+        <ProviderCard key={p.id + (p.keyHint ?? "") + (p.url ?? "")} p={p} set={setList} servedOn={isOn(p.serves)} />
       ))}
       <ModelsSection rows={models} checking={checking} status={status} noProvider={noProvider} refresh={refresh} />
     </>

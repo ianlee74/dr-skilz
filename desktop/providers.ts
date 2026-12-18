@@ -23,7 +23,10 @@ export type ProviderStatus = {
   id: ProviderId;
   name: string;
   kind: "api" | "local" | "subscription";
+  /** Set up: a key present, the CLI found (Ollama always). Usable means `configured && !gated && enabled`. */
   configured: boolean;
+  /** Turned on in Settings. A provider that's off is never contacted. Check this together with `configured` and `gated`. */
+  enabled: boolean;
   keyHint?: string;
   url?: string;
   gated?: string;
@@ -38,7 +41,21 @@ export type Vault = {
   encrypt: (s: string) => Buffer;
   decrypt: (b: Buffer) => string;
 };
-type Stored = { keys: Partial<Record<ProviderId, string>>; ollamaUrl?: string; prefer?: Partial<Record<"anthropic" | "openai", boolean>> };
+type Stored = {
+  keys: Partial<Record<ProviderId, string>>;
+  ollamaUrl?: string;
+  prefer?: Partial<Record<"anthropic" | "openai", boolean>>;
+  /** Providers turned off in Settings. Missing or empty: all on. */
+  disabled?: ProviderId[];
+};
+const PROVIDER_IDS: ProviderId[] = ["anthropic", "openai", "ollama", "claude-code", "codex"];
+const PROVIDER_NAMES: Record<ProviderId, string> = {
+  anthropic: "Anthropic API",
+  openai: "OpenAI API",
+  ollama: "Ollama (on this computer)",
+  "claude-code": "Claude subscription (Claude Code)",
+  codex: "ChatGPT subscription (Codex)",
+};
 export type CliTools = { find: (name: Cli) => string | null; spawn: Spawner };
 export const DEFAULT_OLLAMA = "http://localhost:11434";
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
@@ -71,8 +88,24 @@ export class Providers {
     s.prefer = { ...s.prefer, [provider]: on };
     this.store(s);
   }
+  /** Whether a provider is turned on in Settings (all are by default). */
+  enabled(id: ProviderId) {
+    return !(this.load().disabled ?? []).includes(id);
+  }
+  /** Turns a provider on or off. Its key, address and prefer choice are kept. */
+  setEnabled(id: ProviderId, on: boolean) {
+    if (!PROVIDER_IDS.includes(id)) throw Error(`Unknown provider ${id}.`);
+    const s = this.load();
+    const rest = (s.disabled ?? []).filter((d) => d !== id);
+    s.disabled = on ? rest : [...rest, id];
+    this.store(s);
+  }
+  private assertEnabled(id: ProviderId) {
+    if (!this.enabled(id)) throw Error(`${PROVIDER_NAMES[id] ?? id} is turned off. Turn it on in Settings → AI providers.`);
+  }
   private hasKey(p: "anthropic" | "openai") {
-    return !!this.key(p) || !!process.env[p === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"];
+    if (!this.enabled(p)) return false;
+    return!!this.key(p) || !!process.env[p === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"];
   }
   /** Model ids that only a subscription offers (the API doesn't list them). */
   private subOnly: Record<"claude-code" | "codex", Set<string>> = { "claude-code": new Set(), codex: new Set() };
@@ -81,17 +114,20 @@ export class Providers {
   }
   /**
    * Which provider actually runs a request: a subscription when it's preferred, when there's no
-   * API key, or when the model is one only the subscription offers.
+   * API key, or when the model is one only the subscription offers. A subscription that's off is
+   * never chosen; an API that's off yields to its subscription when that's on and installed.
    */
   route(p: ProviderId, model?: string): ProviderId {
     if (p !== "anthropic" && p !== "openai") return p;
     const sub = SUBSCRIPTION[p];
-    if (!this.cli.find(sub === "claude-code" ? "claude" : "codex")) return p;
+    if (!this.enabled(sub) || !this.cli.find(sub === "claude-code" ? "claude" : "codex")) return p;
+    if (!this.enabled(p)) return sub;
     if (model && this.subOnly[sub].has(model)) return sub;
     return this.load().prefer?.[p] || !this.hasKey(p) ? sub : p;
   }
   /** Runs a request through Claude Code or Codex, optionally letting it read files in `run.cwd`. */
   async viaCli(provider: ProviderId, req: ChatRequest, run: CliRun = {}) {
+    this.assertEnabled(provider);
     const name = provider === "claude-code" ? "claude" : "codex";
     const exe = this.cli.find(name);
     if (!exe) throw Error(name === "claude" ? "Install Claude Code and sign in to use your Claude subscription." : "Install Codex and sign in to use your ChatGPT subscription.");
@@ -100,7 +136,8 @@ export class Providers {
   private load(): Stored {
     try {
       const s = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      return { keys: s.keys ?? {}, ollamaUrl: s.ollamaUrl, prefer: s.prefer };
+      const disabled: ProviderId[] = Array.isArray(s.disabled) ? s.disabled.filter((d: unknown) => PROVIDER_IDS.includes(d as ProviderId)) : [];
+      return { keys: s.keys ?? {}, ollamaUrl: s.ollamaUrl, prefer: s.prefer, ...(disabled.length ? { disabled } : {}) };
     } catch {
       return { keys: {} };
     }
@@ -143,12 +180,14 @@ export class Providers {
     const hint = (k?: string) => (k ? "…" + k.slice(-4) : undefined);
     const a = this.key("anthropic"),
       o = this.key("openai");
+    const on = (id: ProviderId) => this.enabled(id);
     return [
       {
         id: "anthropic",
         name: "Anthropic API",
         kind: "api",
         configured: !!a || !!env.ANTHROPIC_API_KEY,
+        enabled: on("anthropic"),
         keyHint: hint(a),
         note: !a && env.ANTHROPIC_API_KEY ? "Using ANTHROPIC_API_KEY from the environment." : undefined,
       },
@@ -157,10 +196,11 @@ export class Providers {
         name: "OpenAI API",
         kind: "api",
         configured: !!o || !!env.OPENAI_API_KEY,
+        enabled: on("openai"),
         keyHint: hint(o),
         note: !o && env.OPENAI_API_KEY ? "Using OPENAI_API_KEY from the environment." : undefined,
       },
-      { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, url: this.ollamaUrl() },
+      { id: "ollama", name: "Ollama (on this computer)", kind: "local", configured: true, enabled: on("ollama"), url: this.ollamaUrl() },
       this.subscription("claude-code", "anthropic"),
       this.subscription("codex", "openai"),
     ];
@@ -173,6 +213,7 @@ export class Providers {
       name: id === "claude-code" ? "Claude subscription (Claude Code)" : "ChatGPT subscription (Codex)",
       kind: "subscription",
       configured: !!exe,
+      enabled: this.enabled(id),
       serves,
       preferred: !!this.load().prefer?.[serves],
       note: exe
@@ -199,6 +240,7 @@ export class Providers {
    * models (see `openaiChatModels`); Codex's skips hidden models. `timeoutMs` bounds each read.
    */
   async modelList(id: ProviderId, timeoutMs = 120_000): Promise<ListedModel[]> {
+    this.assertEnabled(id);
     if (id === "anthropic") {
       const out: ListedModel[] = [];
       const client = this.anthropic();
@@ -218,6 +260,7 @@ export class Providers {
   }
   /** Exact input-token count from Anthropic's free counting endpoint. */
   async countTokens(model: string, text: string): Promise<number> {
+    this.assertEnabled("anthropic");
     const r = await this.anthropic().messages.countTokens({ model, messages: [{ role: "user", content: text || " " }] });
     return r.input_tokens;
   }
@@ -232,6 +275,7 @@ export class Providers {
     run: (name: string, input: Record<string, unknown>) => Promise<string | { output: string; mocked?: boolean }>,
     maxTurns = 8,
   ): Promise<ChatResult & { tools: ToolCall[] }> {
+    this.assertEnabled("anthropic");
     const start = Date.now();
     const client = this.anthropic();
     const messages: Anthropic.Beta.BetaMessageParam[] = req.messages.map((m) => ({ role: m.role, content: m.content }));
@@ -280,6 +324,7 @@ export class Providers {
   }
   async chat(req: ChatRequest): Promise<ChatResult> {
     const via = this.route(req.provider, req.model);
+    this.assertEnabled(via);
     if (via === "claude-code" || via === "codex") return this.viaCli(via, req);
     const start = Date.now();
     const done = (r: Omit<ChatResult, "ms">): ChatResult => ({ ...r, ms: Date.now() - start });

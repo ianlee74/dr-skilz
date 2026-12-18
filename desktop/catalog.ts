@@ -239,7 +239,7 @@ export type RefreshOptions = {
 /**
  * Reads each set-up provider's list and Anthropic's pricing page, merges them with the profiles and
  * the last catalog, and saves the result. A source that fails keeps its last list; a source that's
- * no longer set up loses it. Reads nothing under DRSKILZ_TEST_HOME or DRSKILZ_NO_NETWORK_MODELS=1,
+ * no longer set up or is turned off loses it. Reads nothing under DRSKILZ_TEST_HOME or DRSKILZ_NO_NETWORK_MODELS=1,
  * and nothing when the network was read in the last hour unless `force` is set.
  */
 export async function refreshCatalog(o: RefreshOptions): Promise<Catalog> {
@@ -248,8 +248,10 @@ export async function refreshCatalog(o: RefreshOptions): Promise<Catalog> {
   const old = readCache(o.cacheFile);
   if (offline(env) || (!o.force && now - old.at < HOUR)) return loadCatalog(o.profiles, o.cacheFile, now);
   const status = o.providers.status();
-  const ready = (id: ProviderId) => !!status.find((s) => s.id === id && s.configured && !s.gated);
-  const sources = SOURCES.filter((s) => s === "ollama" || ready(s));
+  // A provider that's turned off isn't read; like one no longer set up, it loses its cached list.
+  const ready = (id: ProviderId) => !!status.find((s) => s.id === id && s.configured && !s.gated && s.enabled);
+  const ollamaOn = !!status.find((s) => s.id === "ollama" && s.enabled);
+  const sources = SOURCES.filter((s) => (s === "ollama" ? ollamaOn : ready(s)));
   const [page, ...lists] = await Promise.allSettled([
     readAnthropicPrices(o.fetcher),
     ...sources.map((s) => o.providers.modelList(s, s === "ollama" ? OLLAMA_TIMEOUT : LIST_TIMEOUT)),
