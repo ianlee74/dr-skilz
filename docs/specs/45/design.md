@@ -42,7 +42,7 @@ When the served API is off, the checkbox is replaced by this note on the subscri
 - A selected model that is no longer available stays selected. It keeps the existing "(not available now)" suffix when it has dropped out of the catalog.
 
 ## Models section
-- Models of a provider that's off leave the list after the refresh that runs when the switch changes.
+- After the refresh that runs when the switch changes, unprofiled models of a provider that's off leave the list. Profiled models stay listed, with their prices.
 - "Set up a provider above to see all its models." shows when no provider other than Ollama is usable.
 
 ## Assistant panel

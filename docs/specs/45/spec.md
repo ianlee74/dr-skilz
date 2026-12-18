@@ -110,7 +110,12 @@ A provider that's off is never contacted. No fetch, SDK client call or CLI spawn
 - In `refreshCatalog`:
   - `ready(id)` also requires `enabled`;
   - the source filter becomes `s === "ollama" ? ollamaOn : ready(s)`, where `ollamaOn` is Ollama's `enabled`.
-- A source that's off is not read. Like a source that's no longer set up, it loses its cached list. Its models leave the catalog, and so do the `codexOnly` / `claudeCodeOnly` ids. It is not reported as failed.
+- A source that's off is not read. Like a source that's no longer set up, it loses its cached list, and it is not reported as failed.
+  - Its **unprofiled** models (rows only that list added) leave the catalog.
+  - Its **profiled** models stay, because `buildCatalog` keeps every profile as a row. They are just no longer `offeredBy` that source.
+  - The `codexOnly` / `claudeCodeOnly` ids drop, since they come from the lists.
+  - `buildCatalog` doesn't change. The renderer's `ready` check is what makes models of a provider that's off unpickable.
+- When `refreshCatalog` reads nothing (offline, `DRSKILZ_TEST_HOME`, or within the hour without `force`), it returns `loadCatalog` from the cache, so a provider's last list stays until the next real refresh. That's accepted. Settings forces a refresh on every switch, and the renderer still disables the models. Requests are blocked by the guard either way.
 - Turning a provider on or off in Settings calls `refresh(true)` through `setList`, so the list updates at once.
 
 ### Settings page
@@ -144,14 +149,14 @@ A provider that's off is never contacted. No fetch, SDK client call or CLI spawn
 - **A corrupt `disabled` value** (not an array, or holding unknown ids): treated as missing, or the unknown ids are dropped.
 - **Turning off a provider whose key is only in the environment**: the provider is not used. Its card still says "Using … from the environment." when it's turned back on.
 - **API on, subscription off, no API key**: `route()` returns the API, and the request fails with the existing "Add an OpenAI API key in Settings first." (or the Anthropic SDK's auth error). Today's subscription fallback is skipped.
-- **A subscription-only model (for example `gpt-7` from Codex) with Codex off**: Codex's list is dropped from the catalog, so the model is no longer offered. A saved choice of it shows "not available now". A direct request routes to the OpenAI API, and the API's own error is returned.
+- **A subscription-only model (for example `gpt-7` from Codex) with Codex off**: Codex's list is dropped. An unprofiled model like `gpt-7` leaves the catalog, and a saved choice of it shows "not available now". A profiled one stays as a disabled option. A direct request routes to the OpenAI API, and the API's own error is returned.
 - **API off, subscription on**: Claude or OpenAI models run on the subscription even when a key is saved. The prefer checkbox is hidden because it has nothing to decide.
 - **Everything off**:
-  - every model option is disabled;
+  - every model option is disabled, though profiled models stay listed;
   - "Set up a provider above…" shows;
   - the catalog refresh reads only Anthropic's pricing page, which isn't a provider;
   - the assistant shows its note.
-- **Ollama off**: no request goes to `localhost:11434` on refresh, and Ollama's models disappear from the list.
+- **Ollama off**: no request goes to `localhost:11434` on refresh. Unprofiled Ollama models leave the list, and profiled ones stay, disabled.
 - **Turning a provider off while one of its requests runs**: that request finishes. The next one fails with the off message.
 - **Re-enabling**: the saved key hint, Ollama address and prefer choice come back unchanged. The catalog refetches that provider.
 
@@ -161,7 +166,7 @@ A provider that's off is never contacted. No fetch, SDK client call or CLI spawn
   - `setEnabled(id, false)` stores `disabled: [id]`. Then a `setKey`, `setOllama` and `setPrefer` don't remove it. Turning the provider back on keeps the saved key hint, the Ollama URL and `preferred`.
   - A corrupt `disabled` (string, unknown ids) is ignored.
   - `chat`, `models` and `countTokens` on a provider that's off reject with `/is turned off/`. The injected fetcher and `spawn` are never called. A spy that throws if called proves it.
-  - Environment key ignored: with `OPENAI_API_KEY` set in `process.env` (restored after the test) and `openai` off, `chat({provider: "openai"})` rejects with the off message and doesn't fetch.
+  - Environment key ignored: with `OPENAI_API_KEY` set in `process.env` (restored after the test) `openai` off and no Codex found (`find: () => null`), `chat({provider: "openai"})` rejects with the off message and doesn't fetch. With Codex found and on, rule 2 would route the request to Codex instead, which the routing tests cover.
   - Routing, with a fake `find` that finds both CLIs:
     - Codex off: `route("openai")` returns `"openai"` even without a key, with prefer set, and for a subscription-only model.
     - OpenAI off, Codex on: `route("openai")` returns `"codex"` even with a key.
@@ -170,7 +175,7 @@ A provider that's off is never contacted. No fetch, SDK client call or CLI spawn
   - `viaCli("codex", …)` with Codex off rejects with the off message, and `spawn` isn't called.
 - `tests/catalog.test.mjs` (new tests, using the existing fake `ModelSource`):
   - Ollama with `enabled: false` is not asked for models (`modelList` is never called with `"ollama"`), and it isn't in `problems`.
-  - Anthropic configured but off: not asked, its cached list is dropped, its models leave the result, and it isn't reported as failed.
+  - Anthropic configured but off: not asked, its cached list is dropped, and it isn't reported as failed. An unprofiled model from its list leaves the result. A profiled model stays, with no `"anthropic"` in `offeredBy`.
   - Codex off: its list and `codexOnly` are empty.
   - Every provider on gives the same result as today: the existing tests pass with `enabled: true` added to their fake statuses.
 - `tests/renderer.mjs`:
@@ -193,4 +198,10 @@ A provider that's off is never contacted. No fetch, SDK client call or CLI spawn
 - **Losing the field on save**: `load()` lists fields one by one. A test covers `setKey`, `setOllama` and `setPrefer` after `setEnabled`.
 - **Renderer consumers that check `configured` without `enabled`**: there are four, `catalog.ts` `ready`, `app.tsx` `loadProviders`, and `settings.tsx` `ready` / `noProvider`. They are all listed in the plan and covered by the renderer steps. A new consumer added later could miss it. The `ProviderStatus` doc comment says to check all three fields.
 - **Behaviour change for "API on, subscription off, no key"**: the subscription fallback is skipped on purpose, which is what turning the subscription off means. The decision record notes it.
-- **The catalog drops a provider's models when it's turned off.** A saved assistant model from that provider shows "not available now" until the provider is back on. This is intended.
+- **The catalog drops a provider's unprofiled models when it's turned off.** A saved unprofiled assistant model from that provider shows "not available now" until the provider is back on. A profiled one stays selected, and the assistant note explains it. This is intended.
+- **Stale renderer state after a switch**: `ready_providers` and `off_providers` are rebuilt by `loadProviders`, which runs when Settings closes (`backToEditor`). The Run page's route cache (`routes`) is cleared each time the Run page opens (`app.tsx:790`). Both already happen when a key changes, so a switch needs no new trigger.
+- **Rule 2 (API off, subscription on) looks like a fallback.** The acceptance asks that a request to a provider that's off fails rather than falling back. Rule 2 is deliberate:
+  - The user turned off a *transport*, the API, not a model family.
+  - The subscription is on, and it is the only way left to run those models, exactly as when no key is set today.
+  - It never routes *to* anything that's off.
+  The decision record says this in one sentence. The owner can ask for "API off means its models fail" instead in review.

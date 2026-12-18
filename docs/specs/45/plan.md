@@ -42,6 +42,9 @@
 6. **Rest of the renderer**, in `src/app.tsx`:
    - `loadProviders` filters on `enabled` and builds `off_providers`.
    - The assistant note (around `app.tsx:2183`) uses the "turned off" text when `off_providers` includes the model's provider.
+   - No new trigger is needed:
+     - `loadProviders` already reruns when Settings closes (`backToEditor`);
+     - the `routes` cache already clears when the Run page opens (`app.tsx:790`).
 
    *Check:* `npx tsc` passes.
 
@@ -54,6 +57,9 @@
 8. **Docs**:
    - In `docs/design.md` (AI providers), add a bullet on turning providers off.
    - In `README.md`, add one sentence to the Settings → AI providers paragraph.
-   - Add `docs/decisions/0045-disable-providers.md`, recording the four defaults from `intent.md` and the "API on, subscription off, no key" change.
+   - Add `docs/decisions/0045-disable-providers.md`, recording three things:
+     - the four defaults from `intent.md`;
+     - the "API on, subscription off, no key" change;
+     - one sentence on why rule 2 is deliberate: an API that's off yields to a subscription that's on, and nothing ever routes to a provider that's off.
 
    *Check:* read them through, and run `npm test && npm run build && npm run test:renderer` once more.
