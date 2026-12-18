@@ -412,3 +412,31 @@ test("advice drops repeats and unknown retire targets", () => {
   assert.deepEqual(a.add.map((x) => [x.name, x.why]), [["C", "edge"]]);
   assert.deepEqual(a.retire.map((r) => r.kind + ":" + r.name), ["case:B", "trigger:Skip it"]);
 });
+
+test("test runs go out in lanes by route, each up to its own limit, side by side", async () => {
+  const { runLanes, laneLimit } = await import("../src/evals.ts");
+  const jobs = [...Array.from({ length: 20 }, (_, i) => ({ lane: "anthropic", i })), ...Array.from({ length: 6 }, (_, i) => ({ lane: "ollama", i }))];
+  const now = new Map(), peak = new Map(), order = [];
+  await runLanes(jobs, (j) => j.lane, laneLimit, async (j) => {
+    now.set(j.lane, (now.get(j.lane) ?? 0) + 1);
+    peak.set(j.lane, Math.max(peak.get(j.lane) ?? 0, now.get(j.lane)));
+    await new Promise((r) => setTimeout(r, 5));
+    if (j.lane === "anthropic") order.push(j.i);
+    now.set(j.lane, now.get(j.lane) - 1);
+  });
+  assert.equal(peak.get("anthropic"), laneLimit("anthropic"));
+  assert.equal(peak.get("ollama"), laneLimit("ollama"));
+  assert.equal(order.length, 20);
+  assert.equal(laneLimit("someday-provider"), 3);
+});
+
+test("stopping a lane run starts no new jobs but lets started ones finish", async () => {
+  const { runLanes } = await import("../src/evals.ts");
+  let stop = false, done = 0;
+  await runLanes(Array.from({ length: 10 }, () => ({})), () => "x", () => 2, async () => {
+    await new Promise((r) => setTimeout(r, 1));
+    stop = true;
+    done++;
+  }, () => stop);
+  assert.equal(done, 2);
+});
