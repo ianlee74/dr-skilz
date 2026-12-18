@@ -35,6 +35,11 @@ import {
   Check,
   Copy,
   Play,
+  SquarePen,
+  MessagesSquare,
+  Archive,
+  ArchiveRestore,
+  Trash2,
 } from "lucide-react";
 import {
   dirty,
@@ -176,6 +181,21 @@ import {
   type Context,
   type Suggestion,
 } from "./assistant";
+import {
+  openChat,
+  addEntry as addChatEntry,
+  listChats,
+  setArchived,
+  reopen,
+  removeChat,
+  toStored,
+  parseStore,
+  whenText,
+  countText,
+  type ChatEntry,
+  type ChatSession,
+  type ChatStore,
+} from "./chats";
 import { SettingsPage, CATALOG_EVENT } from "./settings";
 import "./style.css";
 import { copyText, onCopyFail, COPIED_MS } from "./copy";
@@ -243,7 +263,6 @@ const histTimers = new Map<string, number>();
 let picked: string[] = [],
   currentFiles: Record<string, string> | null = null,
   cpLabel = "";
-type ChatEntry = { role: "user" | "assistant"; content: string; meta?: string; error?: boolean };
 type Card = Suggestion & { state?: "applied" | "rejected" | "missing"; docId: string };
 // `catalog` is every model the providers offer, merged with the profiles; `profiles` is the
 // profiled rows of it (with the catalog's merged prices), for the pickers and cost tables.
@@ -256,8 +275,13 @@ function takeModels(rows: Profile[] | undefined) {
   // In profile order (provider, then name), whatever order the providers listed them in.
   profiles = rows.filter((m) => m.profiled !== false).sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
 }
-const chats = new Map<string, ChatEntry[]>();
+// The assistant's chats per scope (workspace id, or APP_CHAT), and the open chat's suggestion cards.
+const chats = new Map<string, ChatStore>();
 const cards = new Map<string, Card[]>();
+// The Chats popover: whether it's open, for which scope, and whether it lists archived chats.
+let chatsOpen = false,
+  chatsScope = "",
+  showArchived = false;
 let asking = false,
   question = "",
   assistantEdit = 0;
@@ -451,9 +475,9 @@ function switchTo(w: Workspace) {
   changed();
   void activate(w);
 }
-// Loads what a workspace needs when it becomes current: its files and its local history.
+// Loads what a workspace needs when it becomes current: its files, its local history and its chats.
 async function activate(w: Workspace) {
-  await Promise.all([refreshTree(w), loadHistory(w)]);
+  await Promise.all([refreshTree(w), loadHistory(w), loadChats(w)]);
   draw();
 }
 export async function openWorkspace(rootPath: string, kind: Kind) {
@@ -463,7 +487,7 @@ export async function openWorkspace(rootPath: string, kind: Kind) {
     s.workspaces.push(w);
   } else w.kind = kind;
   switchTo(w);
-  await Promise.all([refreshTree(w), loadHistory(w)]);
+  await Promise.all([refreshTree(w), loadHistory(w), loadChats(w)]);
   if (!w.docs.length) {
     const first = firstFile(w);
     if (first) await openFile(first);
@@ -827,6 +851,7 @@ export async function command(cmd: string, args: string[] = []) {
       break;
     case "Assistant":
       s.assistant = !s.assistant;
+      if (!s.assistant) closeChats();
       break;
     case "Full Screen":
       return full(!s.full);
@@ -870,7 +895,10 @@ window.addEventListener(
   (e) => {
     if (!ready || isAsking()) return;
     if (e.key === "Escape") {
-      if (switcher) {
+      if (chatsOpen) {
+        closeChats(true);
+        draw();
+      } else if (switcher) {
         switcher = false;
         draw();
       } else if (settings) backToEditor();
@@ -1691,27 +1719,142 @@ async function askModel(w: Workspace | undefined, d: Doc | undefined, prompt: st
   const spent = cost(model, r.usage);
   return { text: r.text as string, meta: `${model.name} · ${(r.ms / 1000).toFixed(1)}s · ${money(spent)}`, cost: spent, ms: r.ms as number, model: model.name };
 }
+// Chats ---------------------------------------------------------------------
+const chatKey = (w?: Workspace) => w?.id ?? APP_CHAT;
+// One load per scope. A scope whose saved chats couldn't be read is never written over.
+const chatLoads = new Map<string, Promise<void>>();
+const chatsUnsaved = new Set<string>();
+// Writes per scope run one after another, so an older write never lands after a newer one.
+const chatSaves = new Map<string, Promise<unknown>>();
+function loadChats(w?: Workspace) {
+  const key = chatKey(w);
+  if (chats.has(key)) return Promise.resolve();
+  let p = chatLoads.get(key);
+  if (!p) {
+    p = call("chats", w?.root ?? "")
+      .then(
+        (raw: unknown) => {
+          // A null (no file, or a corrupt or foreign one) gives an empty store.
+          if (!chats.has(key)) chats.set(key, parseStore(raw));
+        },
+        () => {
+          if (chats.has(key)) return;
+          chats.set(key, { open: null, chats: [] });
+          chatsUnsaved.add(key);
+          fail("Couldn't read the saved chats. New messages won't be saved until Dr Skilz restarts.");
+        },
+      )
+      .finally(() => {
+        chatLoads.delete(key);
+        draw();
+      });
+    chatLoads.set(key, p);
+  }
+  return p;
+}
+function saveChats(key: string, root: string) {
+  const store = chats.get(key);
+  if (!store || chatsUnsaved.has(key)) return;
+  const stored = toStored(store);
+  const value = stored && structuredClone(stored);
+  const p = (chatSaves.get(key) ?? Promise.resolve()).then(() => call("chats", root, value)).catch(fail);
+  chatSaves.set(key, p);
+}
+const newId = () => (typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+/** The scope's open chat, created on the first message; waits for the scope's saved chats first. */
+async function chatFor(w?: Workspace) {
+  await loadChats(w);
+  return openChat(chats.get(chatKey(w))!, Date.now(), newId());
+}
+function newChat(w?: Workspace) {
+  const key = chatKey(w),
+    store = chats.get(key);
+  if (!store || asking) return;
+  store.open = null;
+  cards.delete(key);
+  saveChats(key, w?.root ?? "");
+  draw();
+}
+function closeChats(focus = false) {
+  if (!chatsOpen) return;
+  chatsOpen = false;
+  showArchived = false;
+  if (focus) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".chats-toggle")?.focus());
+}
+function pickChat(w: Workspace | undefined, id: string) {
+  const key = chatKey(w),
+    store = chats.get(key);
+  if (!store || asking) return;
+  reopen(store, id);
+  cards.delete(key);
+  saveChats(key, w?.root ?? "");
+  closeChats();
+  draw();
+  requestAnimationFrame(() => document.querySelector(".chat-log")?.scrollTo({ top: 1e9 }));
+}
+function archiveChat(w: Workspace | undefined, id: string, on: boolean) {
+  const key = chatKey(w),
+    store = chats.get(key);
+  if (!store || asking) return;
+  if (on && store.open === id) cards.delete(key);
+  setArchived(store, id, on);
+  saveChats(key, w?.root ?? "");
+  draw();
+}
+async function deleteChat(w: Workspace | undefined, c: ChatSession) {
+  const key = chatKey(w);
+  if (!chats.has(key) || asking) return;
+  const choice = await confirm({
+    title: `Delete "${c.title}"?`,
+    detail: "Its messages are removed for good. This can't be undone.",
+    buttons: [{ label: "Cancel" }, { label: "Delete chat", kind: "danger" }],
+  });
+  const store = chats.get(key);
+  if (choice !== 1 || !store || asking) return;
+  if (store.open === c.id) cards.delete(key);
+  removeChat(store, c.id);
+  saveChats(key, w?.root ?? "");
+  draw();
+}
+// A click outside the Chats popover closes it (not while the delete dialog is up).
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!chatsOpen || isAsking()) return;
+    const t = e.target as Element | null;
+    if (t?.closest?.(".chats-pop, .chats-toggle")) return;
+    closeChats();
+    draw();
+  },
+  true,
+);
 /** Asks about what's on screen; withFile also sends the open file's text (quick buttons that act on the file). */
 async function ask(prompt: string, shown = prompt, withFile = false) {
   const w = ws(),
     d = current();
   if (asking || !prompt.trim()) return;
-  const key = w?.id ?? APP_CHAT;
-  const log = chats.get(key) ?? [];
-  chats.set(key, log);
-  const history = [...log];
+  const key = chatKey(w),
+    root = w?.root ?? "";
   // Read the page before the panel redraws with the new message.
   const ctx = askContext();
   if (withFile && w && d) ctx.text = d.text;
-  log.push({ role: "user", content: shown });
   asking = true;
   question = "";
   draw();
   try {
-    const r = await askModel(w, d, prompt, history, ctx);
-    log.push({ role: "assistant", content: r.text, meta: r.meta });
-  } catch (e) {
-    log.push({ role: "assistant", content: errorText(e), error: true });
+    // The reply goes to this chat: it can't be switched away from or deleted while asking.
+    const chat = await chatFor(w);
+    const history = [...chat.entries];
+    addChatEntry(chat, { role: "user", content: shown }, Date.now());
+    saveChats(key, root);
+    draw();
+    try {
+      const r = await askModel(w, d, prompt, history, ctx);
+      addChatEntry(chat, { role: "assistant", content: r.text, meta: r.meta }, Date.now());
+    } catch (e) {
+      addChatEntry(chat, { role: "assistant", content: errorText(e), error: true }, Date.now());
+    }
+    saveChats(key, root);
   } finally {
     asking = false;
     draw();
@@ -1723,22 +1866,31 @@ async function suggest() {
   const w = ws(),
     d = current();
   if (!w || !d || asking) return;
-  const log = chats.get(w.id) ?? [];
-  chats.set(w.id, log);
-  log.push({ role: "user", content: "Suggest improvements to " + relOf(w, d) });
+  const key = chatKey(w);
   asking = true;
   draw();
   try {
-    const r = await askModel(w, d, SUGGEST, []);
-    const list = parseSuggestions(r.text).map((x) => ({ ...x, docId: d.id }));
-    cards.set(w.id, list);
-    log.push({
-      role: "assistant",
-      content: list.length ? `I found ${list.length} thing${list.length > 1 ? "s" : ""} to improve. Each card says why.` : "This file reads well. Nothing to change.",
-      meta: r.meta,
-    });
-  } catch (e) {
-    log.push({ role: "assistant", content: errorText(e), error: true });
+    const chat = await chatFor(w);
+    addChatEntry(chat, { role: "user", content: "Suggest improvements to " + relOf(w, d) }, Date.now());
+    saveChats(key, w.root);
+    draw();
+    try {
+      const r = await askModel(w, d, SUGGEST, []);
+      const list = parseSuggestions(r.text).map((x) => ({ ...x, docId: d.id }));
+      cards.set(key, list);
+      addChatEntry(
+        chat,
+        {
+          role: "assistant",
+          content: list.length ? `I found ${list.length} thing${list.length > 1 ? "s" : ""} to improve. Each card says why.` : "This file reads well. Nothing to change.",
+          meta: r.meta,
+        },
+        Date.now(),
+      );
+    } catch (e) {
+      addChatEntry(chat, { role: "assistant", content: errorText(e), error: true }, Date.now());
+    }
+    saveChats(key, w.root);
   } finally {
     asking = false;
     draw();
@@ -1881,39 +2033,151 @@ function emptyText(w?: Workspace) {
   if (w.view !== "edit") return "Ask anything about what's on this page.";
   return `Ask anything about this ${w.kind === "prompt" ? "prompt" : "skill"}, or select text first to ask about just that part.`;
 }
+/** The Chats list under the assistant's header: reopen, archive, unarchive or delete a chat. */
+function ChatsPopover({ w, store }: { w?: Workspace; store?: ChatStore }) {
+  const WAIT = "Wait for the reply first";
+  if (!store)
+    return (
+      <div className="chats-pop" role="dialog" aria-label="Chats">
+        <h3>Chats</h3>
+        <p className="muted">Loading chats…</p>
+      </div>
+    );
+  const now = Date.now();
+  const active = listChats(store, false),
+    archived = listChats(store, true);
+  const row = (c: ChatSession) => {
+    const isOpen = c.id === store.open;
+    return (
+      <li key={c.id} className={isOpen ? "current" : undefined} title={c.title}>
+        <button
+          className="chat-pick"
+          aria-current={isOpen ? "true" : undefined}
+          title={asking ? WAIT : c.title}
+          disabled={asking}
+          onClick={() => pickChat(w, c.id)}
+        >
+          <span className="chat-title">{c.title}</span>
+          <small>
+            {countText(c.entries.length)} · {whenText(c.updated, now)}
+          </small>
+        </button>
+        {c.archived ? (
+          <button className="icon" aria-label={`Unarchive "${c.title}"`} title={asking ? WAIT : `Unarchive "${c.title}"`} disabled={asking} onClick={() => archiveChat(w, c.id, false)}>
+            <ArchiveRestore size={15} />
+          </button>
+        ) : (
+          <button className="icon" aria-label={`Archive "${c.title}"`} title={asking ? WAIT : `Archive "${c.title}"`} disabled={asking} onClick={() => archiveChat(w, c.id, true)}>
+            <Archive size={15} />
+          </button>
+        )}
+        <button className="icon" aria-label={`Delete "${c.title}"`} title={asking ? WAIT : `Delete "${c.title}"`} disabled={asking} onClick={() => void deleteChat(w, c)}>
+          <Trash2 size={15} />
+        </button>
+      </li>
+    );
+  };
+  return (
+    <div className="chats-pop" role="dialog" aria-label="Chats">
+      <h3>Chats</h3>
+      {active.length > 0 ? (
+        <ul className="chat-rows">{active.map(row)}</ul>
+      ) : (
+        !archived.length && <p className="muted">No chats yet. They're listed here once you ask something.</p>
+      )}
+      {showArchived && archived.length > 0 && (
+        <>
+          <h4>Archived</h4>
+          <ul className="chat-rows archived">{archived.map(row)}</ul>
+        </>
+      )}
+      {archived.length > 0 && (
+        <label className="chats-foot">
+          <input
+            type="checkbox"
+            checked={showArchived}
+            onChange={(e) => {
+              showArchived = e.target.checked;
+              draw();
+            }}
+          />
+          Show archived ({archived.length})
+        </label>
+      )}
+    </div>
+  );
+}
 function Assistant({ w }: { w?: Workspace }) {
   const d = docOf(w);
-  const key = w?.id ?? APP_CHAT;
-  const log = chats.get(key) ?? [];
+  const key = chatKey(w);
+  const store = chats.get(key);
+  const openOne = store?.open ? store.chats.find((c) => c.id === store.open) : undefined;
+  const log = openOne?.entries ?? [];
   const list = (cards.get(key) ?? []).filter((c) => !c.state || c.state === "missing");
+  // The popover closes when the scope changes: another workspace, closing it, or Settings with none open.
+  const scope = key + (w ? "" : settings ? ":settings" : "");
+  if (chatsOpen && chatsScope !== scope) closeChats();
+  const WAIT = "Wait for the reply first";
+  const canNew = !!store && (log.length > 0 || list.length > 0);
   const model = profileOf(s.assistantModel);
   const noProvider = model && !ready_providers.includes(model.provider);
   const width = clampAssistantWidth(s.assistantWidth, window.innerWidth);
   return (
     <aside className="assistant" aria-label="Assistant" style={{ width }}>
       <ResizeHandle width={width} />
-      <div className="assistant-head">
-        <Sparkles size={16} />
-        <strong>Assistant</strong>
-        {w && (
-          <label className="target">
-            <small>Writing for</small>
-            <select
-              aria-label="Model this skill is written for"
-              value={w.target ?? s.assistantModel}
-              onChange={(e) => {
-                w.target = e.target.value;
-                changed();
+      <div className="assistant-top">
+        <div className="assistant-head">
+          <Sparkles size={16} />
+          <strong>Assistant</strong>
+          {w && (
+            <label className="target">
+              <small>Writing for</small>
+              <select
+                aria-label="Model this skill is written for"
+                value={w.target ?? s.assistantModel}
+                onChange={(e) => {
+                  w.target = e.target.value;
+                  changed();
+                }}
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="chat-buttons">
+            <button
+              className="icon chat-new"
+              aria-label="New chat"
+              title={asking ? WAIT : !store ? "Loading chats…" : !canNew ? "This chat is already empty" : "New chat"}
+              disabled={asking || !canNew}
+              onClick={() => newChat(w)}
+            >
+              <SquarePen size={16} />
+            </button>
+            <button
+              className={"icon chats-toggle" + (chatsOpen ? " on" : "")}
+              aria-label="Chats"
+              title="Chats"
+              aria-haspopup="dialog"
+              aria-expanded={chatsOpen}
+              onClick={() => {
+                if (chatsOpen) closeChats();
+                else {
+                  chatsOpen = true;
+                  chatsScope = scope;
+                }
+                draw();
               }}
             >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+              <MessagesSquare size={16} />
+            </button>
+          </div>
+        </div>
+        {chatsOpen && <ChatsPopover w={w} store={store} />}
       </div>
       {(noProvider || (!model && s.assistantModel)) && (
         <div className="assistant-note">
@@ -1974,7 +2238,7 @@ function Assistant({ w }: { w?: Workspace }) {
         ))}
         {log.map((m, i) => (
           <div key={i} className={"msg " + m.role + (m.error ? " error" : "")}>
-            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} at={(w?.id ?? "") + ":" + i} /> : <p>{m.content}</p>}
+            {m.role === "assistant" && !m.error ? <Reply text={m.content} w={w} at={(w?.id ?? "") + ":" + (openOne?.id ?? "") + ":" + i} /> : <p>{m.content}</p>}
             {m.meta && <small>{m.meta}</small>}
           </div>
         ))}
@@ -5809,6 +6073,7 @@ async function start() {
   window.addEventListener("resize", draw);
   api.listen(command);
   draw();
+  void loadChats();
   const launched = (data.open ?? []) as { root: string; kind: Kind }[];
   if (launched.length) s.full = false; // never resume full screen on a launch with a file
   else if (s.full) full(true);
