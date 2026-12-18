@@ -1,0 +1,18 @@
+# 0053: Unchecked fixes and Write a fix
+
+Issue #53. Every open review comment now has a button that changes the document. Before this, a comment got **Accept** only when its fix passed checking; the rest showed only Reject and Discuss. Nobody answered the spec's open questions, so the spec's defaults were used. The owner can overrule them.
+
+## What was built
+- **Data** (`src/review.ts`): `Issue.draft` (`{ quote, rewrite, why }`) is a fix that wasn't checked, or didn't pass checking. It lives on the verdict's issue, so a review of unchanged text keeps it. `Comment.unchecked` is the reason. `checkedFix(c)` (a rewrite and no `unchecked`) is what every count and bulk action uses. Saved reviews from before have no `unchecked`, and every rewrite in them was checked, so no migration was needed and `RUBRIC` wasn't bumped.
+- **Keeping dropped fixes** (`reviewText`): a `drafts` map records the first reason each candidate edit was dropped: unfinished sentence, a code check, the verifiers' "doesn't fix" or "breaks", the lookahead's three cases, an edit `applyAll` skipped for overlapping, the round-3 clear, and anything checked alone but not kept in the end. An edit that doesn't apply gets no draft. No requests were added; the review tests still count 17, 10 and 24.
+- **Write a fix** (`writeFix`): one `repairPrompt` request for one comment, then placement, `unfinished` and the code checks, all in code. Returns null when nothing usable comes back. Throws when the request fails.
+- **App** (`src/app.tsx`): `Bubble` shows a primary Accept (checked), a **Not checked** tag and reason with a plain Accept (unchecked), or **Write a fix** / **Writing a fix…** / **Try again** (no fix; also for "About the whole file" and "Appears more than once"). `writeFixFor` keeps its result on the comment and on the verdict's issue, made immutably, and saves the review. It throws the result away if a new review replaced the review, or if a Review or an Optimize run is going on.
+
+## Decisions and why
+- **Show dropped fixes, labelled, instead of making the review try harder.** It costs nothing extra and takes no longer. Turned down: more repair or verify passes during every review.
+- **Write a fix asks the model on click, and is never verified.** The fix goes through code's free checks only; a failure only changes the reason. Turned down: sending on-click fixes to verifiers or a lookahead. That would cost 10 to 20 requests per click, and the label already tells the user where they stand.
+- **The rule from 0038 stands for Accept all and Optimize.** Both still apply checked fixes only ("comments without a checked rewrite are skipped"), so for those paths accepting fixes still never lowers the score. Accept all says "Applies the checked fixes only" in its title when an unchecked fix is open.
+- **`offered()` lists verified fixes only, so accepting an unchecked fix means the file is judged again.** An unchecked key isn't among the offered edits, so `afterFixes` returns null, and the next review judges the file (anchored to the last review) instead of deriving verdicts from the lookahead. Accepting an unchecked fix can move the score either way. That is what the label warns about, and `docs/design.md` now promises "never lowers" for checked fixes only.
+- **Drafts never carry into a new review's fixes.** `unverify` and `afterFixes` strip them, so a rewrite can't be reused against text that changed.
+- **A comment with an empty quote takes the fix's quote**, as checked fixes do with `fixQuote`. It then moves into the margin beside that line. A failing check with no issues gets `issues: [{ comment: "", draft }]` to hold the fix.
+- **"Already changed" comments get no fix button.** Their text is gone, so the problem may be too.

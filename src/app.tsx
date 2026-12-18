@@ -4000,7 +4000,7 @@ function ReviewView({ w }: { w: Workspace }) {
       <h2>Review</h2>
       <p className="lede">
         Checks {relOf(w, d)} against a fixed checklist for the model below. Several independent reads vote on each check, and a check
-        earns the share of reads that pass it. Unchanged text keeps its score, and every suggested fix is checked before it's shown. The review itself runs on{" "}
+        earns the share of reads that pass it. Unchanged text keeps its score, and a suggested fix is checked before it's shown, or labelled Not checked. The review itself runs on{" "}
         {model?.name ?? "the assistant's model"}.
       </p>
       <div className="row">
