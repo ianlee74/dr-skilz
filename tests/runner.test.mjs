@@ -252,6 +252,91 @@ test("requests without tools or mocks keep today's paths", async (t) => {
   assert.equal(r.tools[0].output, "Do X");
   assert.equal(r.warnings, undefined);
 });
+// #56: without a signal or onEvent (the Tests page), providers get exactly today's calls.
+test("without the new fields, runCase calls the providers exactly as before", async (t) => {
+  const { root } = toolSkill(t);
+  const seen = [];
+  const spy = (p) => ({
+    ...p,
+    chat: (...a) => (seen.push(["chat", a.length]), p.chat(...a)),
+    viaCli: (...a) => (seen.push(["viaCli", a.length, Object.keys(a[2]).sort().join()]), p.viaCli(...a)),
+    agent: (...a) => (seen.push(["agent", a.length]), p.agent(...a)),
+  });
+  await runCase(spy(fake({ route: "claude-code" })), base(root, { scripts: true, live: true }));
+  await runCase(spy(fake({ route: "claude-code" })), base(root, { kind: "prompt", files: { "p.md": "x" } }));
+  await runCase(spy(fake()), base(root), { fetch: noFetch() });
+  assert.deepEqual(seen, [["viaCli", 3, "cwd,files,live,scripts"], ["chat", 1], ["agent", 3]]);
+  // `live` reaches the CLI only with consent for scripts too (the Run page sends both).
+  const cli = fake({ route: "claude-code" });
+  await runCase(cli, base(root, { scripts: true }));
+  await runCase(cli, base(root, { scripts: false, live: true }));
+  assert.deepEqual(cli.log.cli.map(([, , run]) => !!run.live), [false, false]);
+});
+/** Real Providers on a stubbed Anthropic API that plays back tool uses, then answers. */
+async function realAgent(t, uses) {
+  const { Providers } = await import("../desktop/providers.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "drskilz-agentrun-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let n = 0;
+  const fetcher = async () => {
+    const u = uses[n++];
+    const msg = u ? { stop_reason: "tool_use", content: [{ type: "tool_use", id: "t" + n, ...u }] } : { stop_reason: "end_turn", content: [{ type: "text", text: "done" }] };
+    return new Response(JSON.stringify({ id: "m" + n, type: "message", role: "assistant", model: "claude-haiku-5-5", usage: { input_tokens: 10, output_tokens: 2 }, ...msg }), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const vault = { available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() };
+  const p = new Providers(path.join(dir, "p.json"), vault, fetcher, { find: () => null, spawn: async () => ({ code: 1, out: "", err: "" }) });
+  p.setKey("anthropic", "sk-ant-test");
+  return p;
+}
+test("runCase sends status, tool and usage events on the Anthropic tool loop", async (t) => {
+  const { root } = toolSkill(t);
+  const p = await realAgent(t, [{ name: "read_file", input: { path: "SKILL.md" } }]);
+  const events = [];
+  const r = await runCase(p, base(root), { fetch: noFetch(), onEvent: (e) => events.push(e) });
+  assert.equal(r.text, "done");
+  assert.deepEqual(events.map((e) => [e.kind, e.text]), [["status", "Turn 1"], ["usage", ""], ["tool", "read_file SKILL.md"], ["status", "Turn 2"], ["usage", ""]]);
+  assert.deepEqual(events.at(-1).usage, { input: 20, output: 4, cacheRead: 0 });
+  assert.ok(events.every((e) => typeof e.t === "number"));
+});
+test("Stop in the middle of a script kills it, ends the run and removes the temporary copy", async (t) => {
+  const { root } = toolSkill(t);
+  const marker = path.join(root, "..", path.basename(root) + "-cwd");
+  t.after(() => fs.rmSync(marker, { force: true }));
+  fs.writeFileSync(path.join(root, "scripts", "wait.js"), `require("fs").writeFileSync(${JSON.stringify(marker)}, process.cwd()); setInterval(() => {}, 1000);`);
+  const p = await realAgent(t, [{ name: "run_script", input: { path: "scripts/wait.js" } }, { name: "read_file", input: { path: "SKILL.md" } }]);
+  const ctl = new AbortController();
+  const started = Date.now();
+  const run = runCase(p, base(root, { mode: "live", live: true, scripts: true }), { fetch: noFetch(), signal: ctl.signal });
+  while (!fs.existsSync(marker)) await new Promise((r) => setTimeout(r, 20));
+  const dir = fs.readFileSync(marker, "utf8");
+  assert.ok(fs.existsSync(dir), "the copy exists while the script runs");
+  ctl.abort();
+  await assert.rejects(run, { name: "AbortError", message: "Stopped." });
+  assert.ok(Date.now() - started < 10_000, "well before the script's 30 s limit");
+  assert.ok(!fs.existsSync(dir), "the temporary copy is gone");
+});
+test("a stopped Claude Code run rejects and removes its copy", async (t) => {
+  const { root } = toolSkill(t);
+  let cwd = "";
+  const ctl = new AbortController();
+  const p = {
+    ...fake({ route: "claude-code" }),
+    viaCli: (via, req, run) =>
+      new Promise((_, reject) => {
+        cwd = run.cwd;
+        assert.equal(run.signal, ctl.signal);
+        run.signal.addEventListener("abort", () => reject(Object.assign(Error("Stopped."), { name: "AbortError" })));
+      }),
+  };
+  const r = runCase(p, base(root, { scripts: true, live: true }), { fetch: noFetch(), signal: ctl.signal, onEvent: () => {} });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(fs.existsSync(cwd));
+  ctl.abort();
+  await assert.rejects(r, { name: "AbortError" });
+  assert.ok(!fs.existsSync(cwd));
+});
 test("a prompt suite with web_fetch runs the prompt through the tool loop with only that tool", async (t) => {
   const { root } = toolSkill(t);
   const p = fake({ uses: [{ name: "web_fetch", input: { url: "https://x.example" } }] });

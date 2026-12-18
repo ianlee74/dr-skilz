@@ -72,6 +72,8 @@ try {
     window.drskilz = {
       mac: navigator.platform.startsWith("Mac"),
       listen: (f) => (window.command = f),
+      // #56: tests push Run page log events through window.runProgress(id, event).
+      progress: (f) => (window.runProgress = f),
       persist: (s) => {
         window.session = structuredClone(s);
         sessionStorage.session = JSON.stringify(s);
@@ -239,9 +241,15 @@ try {
         if (a === "countTokens") return 321;
         if (a === "refreshProfiles") return b ? { updated: ["claude-opus-5-5"], problems: [] } : null;
         if (a === "route") return window.routeAs || "anthropic";
+        if (a === "cancelRun") {
+          (window.cancelled ||= []).push(b);
+          return null;
+        }
         if (a === "runCase") {
           (window.runs ||= []).push(b);
           if (window.hold) await window.hold;
+          // The Run page's runs report one step to the live log.
+          if (b.runId && window.runProgress) window.runProgress(b.runId, { t: 300, kind: "status", text: "Turn 1" });
           // The Run page's requests (typed there) mention the status page; tests send the cases' inputs.
           if (b.input.includes("status page")) {
             if (window.routeAs === "claude-code") return { text: "Answer from Claude Code.", model: b.model, usage: { input: 10, output: 5 }, ms: 900, stop: "end_turn" };
@@ -1835,7 +1843,7 @@ try {
     const run = p.locator(".view.run");
     await run.waitFor();
     assert.equal(await run.locator("h2").innerText(), "Run invoice-extractor");
-    await run.getByText("The answer and every tool call show here.").waitFor();
+    await run.getByText("The answer, a live log and every tool call show here.").waitFor();
     assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch Edit tools");
     await run.getByText("send_note has no script, so it's only offered in mocked runs.").waitFor();
     await run.getByText("A mock for send_mail is never used: no tool by that name is offered.").waitFor();
@@ -1905,6 +1913,65 @@ try {
     assert.deepEqual(await run.locator(".tool-calls summary").allInnerTexts(), ["read_file references/fields.md live", "web_fetch https://status.example.com live"]);
     await run.locator(".tool-calls summary").nth(1).click();
     assert.match(await run.locator(".tool-calls details").nth(1).innerText(), /Input\s*\{\s*"url": "https:\/\/status\.example\.com"\s*\}\s*Output\s*\[HTTP 200\]\nAll systems normal\./);
+    // #56: the finished run keeps its log, collapsed above the answer.
+    assert.equal(await run.locator(".run-log-details summary").innerText(), "Log (1 event)");
+    assert.equal(await run.locator(".run-log-details").getAttribute("open"), null);
+    // #56: while a run is busy, a live log and stats show, and Stop ends it at once.
+    ranBefore = await runCount();
+    // (Braces: evaluate would otherwise wait for the held promise itself.)
+    const holdRuns = () =>
+      p.evaluate(() => {
+        window.hold = new Promise((r) => (window.release = r));
+      });
+    await holdRuns();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    const runId = await p.evaluate(() => window.runs.at(-1).runId);
+    assert.ok(typeof runId === "string" && runId.length > 8, "each run has an id");
+    const stop = run.getByRole("button", { name: "Stop" });
+    await stop.waitFor();
+    assert.equal(await stop.getAttribute("title"), "Stop this run (Esc)");
+    assert.match(await run.locator(".run-stats").innerText(), /^Running on Claude Haiku 5\.5 · \d+\.\d s · — tokens · —$/);
+    await p.evaluate((id) => {
+      window.runProgress(id, { t: 1200, kind: "status", text: "Turn 1" });
+      window.runProgress(id, { t: 2500, kind: "usage", text: "", usage: { input: 3000, output: 200 } });
+      window.runProgress(id, { t: 3000, kind: "tool", text: "read_file SKILL.md" });
+      window.runProgress(id, { t: 3100, kind: "tool-error", text: "web_fetch https://x.test: offline" });
+      window.runProgress("someone-else", { t: 0, kind: "tool", text: "not this run" });
+    }, runId);
+    await p.waitForFunction(() => document.querySelectorAll(".run-log li").length === 3);
+    assert.deepEqual(await run.locator(".run-log li").allInnerTexts(), ["+00:01 Turn 1", "+00:03 read_file SKILL.md", "+00:03 ⚠ web_fetch https://x.test: offline"]);
+    assert.equal(await run.locator(".run-log").getAttribute("role"), "log");
+    assert.match(await run.locator(".run-stats").innerText(), /^Running on Claude Haiku 5\.5 · \d+\.\d s · 3\.2k tokens · ~\$0\.\d+$/);
+    await stop.click();
+    assert.deepEqual(await p.evaluate(() => window.cancelled), [runId]);
+    await run.getByText(/^Stopped after \d+\.\d s · 3\.2k tokens · ~\$0\.\d+$/).waitFor();
+    assert.match(await run.locator(".run-log li").last().innerText(), /^\+00:\d\d Stopped by you\.$/);
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    // The held answer and later events arrive after Stop and are dropped.
+    await p.evaluate((id) => {
+      window.hold = null;
+      window.release();
+      window.runProgress(id, { t: 9000, kind: "tool", text: "too late" });
+    }, runId);
+    await p.waitForTimeout(150);
+    await run.getByText(/^Stopped after/).waitFor();
+    assert.equal(await run.getByText("too late").count(), 0);
+    assert.equal(await run.locator("pre.answer").count(), 0, "the stopped run's late answer isn't shown");
+    // Esc with the focus on the Run page stops a busy run too.
+    await holdRuns();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await stop.waitFor();
+    const escId = await p.evaluate(() => window.runs.at(-1).runId);
+    assert.notEqual(escId, runId);
+    await stop.focus();
+    await p.keyboard.press("Escape");
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    assert.deepEqual(await p.evaluate(() => window.cancelled), [runId, escId]);
+    await p.evaluate(() => {
+      window.hold = null;
+      window.release();
+    });
     // Mocked: the suite's mocks plus the chosen case's, never scripts or live tools, and no consent.
     ranBefore = await runCount();
     await run.getByRole("button", { name: "Mocked" }).click();

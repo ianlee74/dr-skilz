@@ -3,6 +3,14 @@ import fs from "node:fs";
 import { atomic } from "./files.ts";
 import { findCli, spawnCli, claudeCode, codex, codexModelList, type Cli, type CliRun, type Spawner } from "./cli.ts";
 import type { ToolCall } from "./tools.ts";
+import { stoppedError, isStopped, toolLine, oneLine, type RunEvent } from "../src/runlog.ts";
+/** Stop and the live log for one run (#56). Both optional; without them nothing changes. */
+export type RunHooks = { signal?: AbortSignal; onEvent?: (ev: RunEvent) => void };
+/** Rethrows a stopped request as the one AbortError every layer uses. */
+function stopCheck(e: unknown, signal?: AbortSignal): never {
+  if (signal && isStopped(e, signal)) throw stoppedError();
+  throw e;
+}
 /** How much of each tool call's output a run records. */
 const RECORDED = 2000;
 
@@ -126,7 +134,7 @@ export class Providers {
     return this.load().prefer?.[p] || !this.hasKey(p) ? sub : p;
   }
   /** Runs a request through Claude Code or Codex, optionally letting it read files in `run.cwd`. */
-  async viaCli(provider: ProviderId, req: ChatRequest, run: CliRun = {}) {
+  async viaCli(provider: ProviderId, req: ChatRequest, run: CliRun = {}): Promise<ChatResult & { tools?: string[]; warnings?: string[] }> {
     this.assertEnabled(provider);
     const name = provider === "claude-code" ? "claude" : "codex";
     const exe = this.cli.find(name);
@@ -274,27 +282,41 @@ export class Providers {
     tools: Anthropic.Beta.BetaTool[],
     run: (name: string, input: Record<string, unknown>) => Promise<string | { output: string; mocked?: boolean }>,
     maxTurns = 8,
+    hooks: RunHooks = {},
   ): Promise<ChatResult & { tools: ToolCall[] }> {
     this.assertEnabled("anthropic");
     const start = Date.now();
+    const { signal } = hooks;
+    const emit = (kind: RunEvent["kind"], text: string, u?: Usage) => hooks.onEvent?.({ t: Date.now() - start, kind, text: oneLine(text), ...(u ? { usage: { ...u } } : {}) });
+    const stopIfAborted = () => {
+      if (signal?.aborted) throw stoppedError();
+    };
     const client = this.anthropic();
-    const messages: Anthropic.Beta.BetaMessageParam[] = req.messages.map((m) => ({ role: m.role, content: m.content }));
+    const messages: Anthropic.Beta.BetaMessageParam[] = req.messages.map((m) => ({ role: m.role, content: anthropicContent(m) }));
     const usage: Usage = { input: 0, output: 0, cacheRead: 0 };
     const calls: ToolCall[] = [];
     const fallback = FALLBACK_MODELS.has(req.model);
     for (let turn = 0; ; turn++) {
-      const r = await client.beta.messages.create({
-        model: req.model,
-        max_tokens: req.maxTokens ?? 16000,
-        ...(req.system ? { system: req.system } : {}),
-        ...(req.effort ? { output_config: { effort: req.effort } } : {}),
-        ...(fallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
-        tools,
-        messages,
-      });
+      stopIfAborted();
+      emit("status", `Turn ${turn + 1}`);
+      const r = await client.beta.messages
+        .create(
+          {
+            model: req.model,
+            max_tokens: req.maxTokens ?? 16000,
+            ...(req.system ? { system: req.system } : {}),
+            ...(req.effort ? { output_config: { effort: req.effort } } : {}),
+            ...(fallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
+            tools,
+            messages,
+          },
+          signal ? { signal } : undefined,
+        )
+        .catch((e) => stopCheck(e, signal));
       usage.input += r.usage.input_tokens;
       usage.output += r.usage.output_tokens;
       usage.cacheRead! += r.usage.cache_read_input_tokens ?? 0;
+      emit("usage", "", usage);
       if (r.stop_reason === "refusal")
         throw Error("The model declined this request" + (r.stop_details?.explanation ? ": " + r.stop_details.explanation : "."));
       const uses = r.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
@@ -307,27 +329,41 @@ export class Providers {
       messages.push({ role: "assistant", content: r.content });
       const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
       for (const u of uses) {
+        stopIfAborted();
         const input = (u.input ?? {}) as Record<string, unknown>;
         try {
           const r = await run(u.name, input);
+          // A stopped tool (a killed script) isn't a result to send back.
+          stopIfAborted();
           const output = typeof r === "string" ? r : r.output;
-          calls.push({ name: u.name, input, output: output.slice(0, RECORDED), mocked: typeof r !== "string" && !!r.mocked });
+          const mocked = typeof r !== "string" && !!r.mocked;
+          calls.push({ name: u.name, input, output: output.slice(0, RECORDED), mocked });
+          emit("tool", toolLine(u.name, input) + (mocked ? " (mocked)" : ""));
           results.push({ type: "tool_result", tool_use_id: u.id, content: output });
         } catch (e) {
+          if (signal?.aborted) throw stoppedError();
           const message = (e as Error).message;
-          calls.push({ name: u.name, input, output: message.slice(0, RECORDED), error: true, mocked: !!(e as { mocked?: boolean }).mocked });
+          const mocked = !!(e as { mocked?: boolean }).mocked;
+          calls.push({ name: u.name, input, output: message.slice(0, RECORDED), error: true, mocked });
+          emit("tool-error", `${toolLine(u.name, input)}${mocked ? " (mocked)" : ""}: ${message}`);
           results.push({ type: "tool_result", tool_use_id: u.id, content: message, is_error: true });
         }
       }
       messages.push({ role: "user", content: results });
     }
   }
-  async chat(req: ChatRequest): Promise<ChatResult> {
+  async chat(req: ChatRequest, hooks: RunHooks = {}): Promise<ChatResult> {
     const via = this.route(req.provider, req.model);
     this.assertEnabled(via);
-    if (via === "claude-code" || via === "codex") return this.viaCli(via, req);
+    if (via === "claude-code" || via === "codex") return this.viaCli(via, req, hooks.signal || hooks.onEvent ? { signal: hooks.signal, onEvent: hooks.onEvent } : {});
     const start = Date.now();
-    const done = (r: Omit<ChatResult, "ms">): ChatResult => ({ ...r, ms: Date.now() - start });
+    const { signal } = hooks;
+    if (signal?.aborted) throw stoppedError();
+    hooks.onEvent?.({ t: 0, kind: "status", text: `Waiting for ${ROUTE_NAMES[via] ?? via}…` });
+    const done = (r: Omit<ChatResult, "ms">): ChatResult => {
+      hooks.onEvent?.({ t: Date.now() - start, kind: "usage", text: "", usage: { ...r.usage } });
+      return { ...r, ms: Date.now() - start };
+    };
     if (req.provider === "anthropic") {
       const client = this.anthropic();
       const params = {
@@ -335,11 +371,13 @@ export class Providers {
         max_tokens: req.maxTokens ?? 16000,
         ...(req.system ? { system: req.system } : {}),
         ...(req.effort ? { output_config: { effort: req.effort } } : {}),
-        messages: req.messages,
+        messages: req.messages.map((m) => ({ role: m.role, content: anthropicContent(m) })),
       };
-      const r = FALLBACK_MODELS.has(req.model)
-        ? await client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" })
-        : await client.messages.create(params);
+      const opts = signal ? { signal } : undefined;
+      const r = await (FALLBACK_MODELS.has(req.model)
+        ? client.beta.messages.create({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, opts)
+        : client.messages.create(params, opts)
+      ).catch((e) => stopCheck(e, signal));
       const text = r.content.map((b) => (b.type === "text" ? b.text : "")).join("");
       if (r.stop_reason === "refusal")
         throw Error("The model declined this request" + (r.stop_details?.explanation ? ": " + r.stop_details.explanation : "."));
@@ -350,36 +388,65 @@ export class Providers {
         usage: { input: r.usage.input_tokens, output: r.usage.output_tokens, cacheRead: r.usage.cache_read_input_tokens ?? 0 },
       });
     }
-    const messages = [...(req.system ? [{ role: "system", content: req.system }] : []), ...req.messages];
+    const system = req.system ? [{ role: "system", content: req.system }] : [];
     if (req.provider === "openai") {
-      const r = await this.json("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: "Bearer " + this.openaiKey(), "Content-Type": "application/json" },
-        body: JSON.stringify({ model: req.model, messages, max_completion_tokens: req.maxTokens ?? 16000 }),
-      });
+      const messages = [...system, ...req.messages.map(openaiMessage)];
+      const r = await this.json(
+        "https://api.openai.com/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { Authorization: "Bearer " + this.openaiKey(), "Content-Type": "application/json" },
+          body: JSON.stringify({ model: req.model, messages, max_completion_tokens: req.maxTokens ?? 16000 }),
+        },
+        undefined,
+        signal,
+      );
       return done(parseOpenAI(r));
     }
     if (req.provider === "ollama") {
-      const r = await this.json(this.ollamaUrl() + "/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: req.model, messages, stream: false }),
-      });
+      const messages = [...system, ...req.messages.map(ollamaMessage)];
+      const r = await this.json(
+        this.ollamaUrl() + "/api/chat",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: req.model, messages, stream: false }),
+        },
+        undefined,
+        signal,
+      );
       return done(parseOllama(r));
     }
     throw Error("Unknown provider " + req.provider);
   }
-  private async json(url: string, init?: RequestInit, timeoutMs = 120_000) {
+  /** GETs or POSTs JSON. `signal` (Stop) rejects with an AbortError, kept apart from the time limit. */
+  private async json(url: string, init?: RequestInit, timeoutMs = 120_000, signal?: AbortSignal) {
+    if (signal?.aborted) throw stoppedError();
     let res: Response;
     try {
-      res = await this.fetcher(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      res = await this.fetcher(url, { ...init, signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs) });
     } catch (e) {
+      if (signal?.aborted) throw stoppedError();
       throw Error(url.startsWith(this.ollamaUrl()) ? `Can't reach Ollama at ${this.ollamaUrl()}. Is it running?` : String(e));
     }
     const body = await res.json().catch(() => ({}));
+    if (signal?.aborted) throw stoppedError();
     if (!res.ok) throw Error(body?.error?.message ?? body?.error ?? `Request failed (${res.status}).`);
     return body;
   }
+}
+const ROUTE_NAMES: Partial<Record<ProviderId, string>> = { anthropic: "the Anthropic API", openai: "OpenAI", ollama: "Ollama" };
+/** A message's content for the Anthropic API. */
+export function anthropicContent(m: Message): string {
+  return m.content;
+}
+/** A message for OpenAI's chat completions. */
+export function openaiMessage(m: Message): { role: string; content: unknown } {
+  return { role: m.role, content: m.content };
+}
+/** A message for Ollama's chat API. */
+export function ollamaMessage(m: Message): { role: string; content: string } {
+  return { role: m.role, content: m.content };
 }
 /** Models that aren't for chat: embeddings, speech, moderation, realtime and legacy completions (night-shift's rule). */
 const NOT_TEXT = /embedding|tts|whisper|transcribe|moderation|audio|realtime|search-preview|davinci|babbage/i;
