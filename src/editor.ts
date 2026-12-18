@@ -11,6 +11,10 @@ export type Options = {
   pick?: (id: string) => void;
   /** Scroll, resize, document or layout change: review mark positions may have moved. */
   moved?: () => void;
+  /** A code file's language id (codeLanguage in model.ts): colours for that language instead of Markdown. */
+  language?: string;
+  /** Show the code formatted for reading (the code file's formatted view). */
+  formatted?: boolean;
 };
 /** A review comment to highlight: its quote is markdown source. */
 export type Mark = { id: string; quote: string; severity: "high" | "medium" | "low"; active: boolean };

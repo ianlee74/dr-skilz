@@ -21,3 +21,22 @@ export const markdownHighlight = syntaxHighlighting(
     { tag: tags.link, textDecoration: "underline" },
   ]),
 );
+
+// Code files: keywords, strings, numbers, comments, properties, types and
+// functions, each in its own theme colour.
+export const codeHighlight = syntaxHighlighting(
+  HighlightStyle.define([
+    {
+      tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword, tags.modifier, tags.definitionKeyword, tags.moduleKeyword],
+      color: "var(--syntax-keyword)",
+    },
+    { tag: [tags.string, tags.special(tags.string), tags.regexp, tags.character], color: "var(--syntax-string)" },
+    { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "var(--syntax-number)" },
+    { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "var(--syntax-comment)", fontStyle: "italic" },
+    { tag: [tags.propertyName, tags.attributeName], color: "var(--syntax-property)" },
+    { tag: [tags.typeName, tags.className, tags.namespace, tags.tagName], color: "var(--syntax-type)" },
+    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: "var(--syntax-function)" },
+    { tag: [tags.meta, tags.processingInstruction, tags.escape], color: "var(--syntax-mark)" },
+    { tag: tags.invalid, color: "var(--bad)" },
+  ]),
+);

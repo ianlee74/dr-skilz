@@ -169,6 +169,42 @@ export type Tree = { name: string; rel: string; dir: boolean; children: Tree[] }
 export const MAX_RECENT = 12;
 export const markdownFile = (p: string) =>
   /\.(md|markdown|mdown|mkd|mdx)$/i.test(p);
+/** A known code language: its id (for the highlighter), label (for notes) and Prettier parser, if Prettier can format it. */
+export type CodeLang = { id: string; label: string; parser?: string };
+const codeLanguages: Record<string, CodeLang> = {
+  json: { id: "json", label: "JSON", parser: "json" },
+  jsonc: { id: "jsonc", label: "JSON", parser: "jsonc" },
+  ts: { id: "typescript", label: "TypeScript", parser: "typescript" },
+  mts: { id: "typescript", label: "TypeScript", parser: "typescript" },
+  cts: { id: "typescript", label: "TypeScript", parser: "typescript" },
+  tsx: { id: "tsx", label: "TypeScript", parser: "typescript" },
+  js: { id: "javascript", label: "JavaScript", parser: "babel" },
+  mjs: { id: "javascript", label: "JavaScript", parser: "babel" },
+  cjs: { id: "javascript", label: "JavaScript", parser: "babel" },
+  jsx: { id: "jsx", label: "JavaScript", parser: "babel" },
+  py: { id: "python", label: "Python" },
+  yaml: { id: "yaml", label: "YAML", parser: "yaml" },
+  yml: { id: "yaml", label: "YAML", parser: "yaml" },
+  sh: { id: "shell", label: "Shell" },
+  bash: { id: "shell", label: "Shell" },
+  zsh: { id: "shell", label: "Shell" },
+  html: { id: "html", label: "HTML", parser: "html" },
+  htm: { id: "html", label: "HTML", parser: "html" },
+  css: { id: "css", label: "CSS", parser: "css" },
+};
+/** The code language of a file, from the extension after the last dot of its name; undefined for Markdown, text and unknown files. */
+export function codeLanguage(path: string): CodeLang | undefined {
+  const name = path.split(/[\\/]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return undefined;
+  const lang = codeLanguages[name.slice(dot + 1).toLowerCase()];
+  return lang && { ...lang };
+}
+/** The code language with this id, as codeLanguage gives it. */
+export function languageById(id: string): CodeLang | undefined {
+  const lang = Object.values(codeLanguages).find((l) => l.id === id);
+  return lang && { ...lang };
+}
 export const sepOf = (root: string) => (root.includes("\\") ? "\\" : "/");
 export function join(root: string, rel: string) {
   const sep = sepOf(root);

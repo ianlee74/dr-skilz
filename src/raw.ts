@@ -1,11 +1,13 @@
 import { EditorView, minimalSetup } from "codemirror";
-import { lineNumbers, highlightActiveLine, keymap } from "@codemirror/view";
+import { lineNumbers, highlightActiveLine, keymap, showPanel } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { Decoration, type DecorationSet } from "@codemirror/view";
-import { Compartment, StateEffect, StateField, Text, type EditorState } from "@codemirror/state";
+import { Compartment, StateEffect, StateField, Text, type EditorState, type Transaction } from "@codemirror/state";
 import { SearchCursor } from "@codemirror/search";
-import { markdownHighlight } from "./highlight";
+import { codeHighlight, markdownHighlight } from "./highlight";
+import { languageById } from "./model";
+import type { Formatted } from "./format";
 import { typingElsewhere, type Anchor, type Controller, type Mark, type Options, type Span } from "./editor";
 import { findSource } from "./review";
 /** Review marks, kept apart from search results so neither clears the other. */
@@ -44,7 +46,35 @@ function spanDecorations(state: EditorState, list: Placed[]): DecorationSet {
   }
   return Decoration.set(ranges, true);
 }
-export function mount(parent: HTMLElement, o: Options): Controller {
+/** A change the user made (typing, deleting, moving text, undo, redo, paste or drop), as opposed to a change made by code. */
+const byUser = (t: Transaction) => ["input", "delete", "move", "undo", "redo"].some((e) => t.isUserEvent(e));
+/** The note above the formatted view, for each state. */
+export function codeNote(label: string, f: Formatted | "edited"): string {
+  if (f === "edited") return label + " · Edited. Saving writes the formatted version with your changes.";
+  switch (f.note) {
+    case "formatted":
+      return label + " · Formatted for reading. The file changes only if you edit here.";
+    case "same":
+      return label + " · Already formatted.";
+    case "unsupported":
+      return label + " · Dr Skilz can't format " + label + " yet, so it's shown as saved.";
+    case "large":
+      return label + " · This file is too large to format, so it's shown as saved.";
+    case "failed":
+      return label + " · Couldn't format this file, so it's shown as saved: " + f.reason;
+  }
+}
+export async function mount(parent: HTMLElement, o: Options): Promise<Controller> {
+  const lang = o.language ? languageById(o.language) : undefined;
+  // The formatted view: what Prettier made of the file, shown until the user edits it.
+  const fmt = lang && o.formatted ? await (await import("./format")).formatCode(o.text, lang) : undefined;
+  /** The formatted text as the editor holds it (LF); only set when it differs from the file. */
+  const formattedDoc = fmt?.note === "formatted" ? fmt.text.replaceAll("\r\n", "\n") : undefined;
+  let edited = false;
+  const bom = fmt && o.text.startsWith("﻿") ? "﻿" : "";
+  /** Line spans count the file's lines, so they're placed only while the editor shows the file's own text. */
+  const placeable = () => formattedDoc === undefined || edited;
+  let spanList: Span[] = [];
   const set = StateEffect.define<string>();
   const marks = StateField.define({
     create: () => Decoration.none,
@@ -100,16 +130,24 @@ export function mount(parent: HTMLElement, o: Options): Controller {
   });
   let index = 0;
   const numbers = new Compartment(),
-    wrapping = new Compartment();
+    wrapping = new Compartment(),
+    language = new Compartment();
   const newline = o.text.includes("\r\n") ? "\r\n" : "\n";
+  const note = document.createElement("div");
+  note.className = "code-note";
+  note.setAttribute("aria-live", "polite");
+  if (fmt && lang) note.textContent = codeNote(lang.label, fmt);
+  /** Re-places or hides the line spans once the update that changed placeable() is over. */
+  const respan = () => queueMicrotask(() => alive && view.dispatch({ effects: setSpans.of(placeable() ? spanList : []) }));
+  let alive = true;
   const view = new EditorView({
-    doc: Text.of(o.text.split(/\r?\n/)),
+    doc: Text.of((fmt ? fmt.text : o.text).split(/\r?\n/)),
     parent,
     extensions: [
       minimalSetup,
       keymap.of([indentWithTab]),
-      markdown(),
-      markdownHighlight,
+      lang ? [language.of([]), codeHighlight] : [markdown(), markdownHighlight],
+      fmt ? showPanel.of(() => ({ dom: note, top: true })) : [],
       marks,
       review,
       spanField,
@@ -117,8 +155,24 @@ export function mount(parent: HTMLElement, o: Options): Controller {
       numbers.of(o.lines ? lineNumbers() : []),
       wrapping.of(o.wrap ? EditorView.lineWrapping : []),
       EditorView.updateListener.of((u) => {
-        if (u.docChanged)
-          o.change(u.state.doc.toString().replaceAll("\n", newline));
+        if (u.docChanged && !fmt) o.change(u.state.doc.toString().replaceAll("\n", newline));
+        // The formatted view changes the file only for the user's own edits.
+        else if (u.docChanged && u.transactions.some(byUser)) {
+          const text = u.state.doc.toString();
+          const was = edited;
+          if (formattedDoc !== undefined && text === formattedDoc) {
+            // Undone back to the formatted text: the file is as it was when the view opened.
+            edited = false;
+            o.change(o.text);
+          } else {
+            edited = true;
+            o.change(bom + text.replaceAll("\n", newline));
+          }
+          if (formattedDoc !== undefined && was !== edited) {
+            note.textContent = codeNote(lang!.label, edited ? "edited" : fmt!);
+            respan();
+          }
+        }
         if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some((t) => t.effects.some((e) => e.is(setReview) || e.is(setSpans))))
           o.moved?.();
       }),
@@ -131,6 +185,13 @@ export function mount(parent: HTMLElement, o: Options): Controller {
       }),
     ],
   });
+  // The language loads in its own chunk; until then (or if it fails) the code is plain text.
+  const languageReady = lang
+    ? import("./languages")
+        .then((m) => m.loadLanguage(lang.id))
+        .then((ext) => alive && view.dispatch({ effects: language.reconfigure(ext) }))
+        .catch(() => {})
+    : Promise.resolve();
   const onScroll = () => o.moved?.();
   view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
   if (!typingElsewhere()) view.focus();
@@ -154,7 +215,8 @@ export function mount(parent: HTMLElement, o: Options): Controller {
   return {
     focus: () => view.focus(),
     spans(list) {
-      view.dispatch({ effects: setSpans.of(list) });
+      spanList = list;
+      view.dispatch({ effects: setSpans.of(placeable() ? list : []) });
     },
     spanAnchors() {
       return view.state.field(spanField).list.map((s) => place(s.id, s.from, view.state.doc.lineAt(s.to).to));
@@ -168,10 +230,11 @@ export function mount(parent: HTMLElement, o: Options): Controller {
       });
     },
     destroy() {
+      alive = false;
       view.scrollDOM.removeEventListener("scroll", onScroll);
       view.destroy();
     },
-    ready: async () => {},
+    ready: () => languageReady,
     marks(list) {
       view.dispatch({ effects: setReview.of(list) });
     },
@@ -194,11 +257,12 @@ export function mount(parent: HTMLElement, o: Options): Controller {
     },
     insert(s, literal) {
       const sel = view.state.selection.main;
-      view.dispatch(
-        view.state.replaceSelection(
+      view.dispatch({
+        ...view.state.replaceSelection(
           literal ? s : s.replace("…", () => view.state.sliceDoc(sel.from, sel.to) || "text"),
         ),
-      );
+        userEvent: "input",
+      });
       view.focus();
     },
     search(q, step) {

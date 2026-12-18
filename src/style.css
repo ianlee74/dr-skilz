@@ -12,6 +12,13 @@
   --syntax-rule: var(--accent);
   --syntax-link: var(--accent);
   --syntax-comment: var(--muted);
+  /* Code files (dark palette; Graphite and Espresso use it too). */
+  --syntax-keyword: #c792ea;
+  --syntax-string: #a5d67f;
+  --syntax-number: #f78c6c;
+  --syntax-property: #82aaff;
+  --syntax-type: #ffcb6b;
+  --syntax-function: #7fdbca;
   --line: #31405b;
   --sel: #303e66;
   --serif: Georgia, "Times New Roman", serif;
@@ -31,6 +38,16 @@
   --line: #d4dfcc;
   --sel: #deedd3;
   --accent: #39672c;
+}
+/* Code files (light palette). */
+:root[data-theme="Sage"],
+:root[data-theme="Paper"] {
+  --syntax-keyword: #7a2d8f;
+  --syntax-string: #2e6a1e;
+  --syntax-number: #a3480e;
+  --syntax-property: #1d5a8a;
+  --syntax-type: #8a5a00;
+  --syntax-function: #155f6b;
 }
 :root[data-theme="Paper"] {
   color-scheme: light;
@@ -463,6 +480,18 @@ article > #source {
 .cm-editor.cm-focused {
   outline: none;
 }
+/* The note above a code file's formatted view; it stays put while the code scrolls. */
+.cm-editor .cm-panels {
+  background: var(--panel);
+  color: var(--muted);
+}
+.cm-editor .cm-panels-top {
+  border-bottom: 1px solid var(--line);
+}
+.code-note {
+  padding: 6px 12px;
+  font: 13px/1.5 "Segoe UI", system-ui, sans-serif;
+}
 .cm-editor .cm-activeLine,
 .cm-editor.cm-focused .cm-selectionBackground {
   background: var(--sel);
@@ -729,6 +758,13 @@ section[hidden] {
   --line: color-mix(in srgb, var(--ink) 18%, var(--paper));
   --muted: color-mix(in srgb, var(--ink) 75%, var(--paper));
   --serif: var(--font-family, Georgia, serif);
+  /* Code colours lean on the theme's own text colour, so they stay readable on its paper. */
+  --syntax-keyword: color-mix(in srgb, var(--accent) 70%, var(--ink));
+  --syntax-string: color-mix(in srgb, var(--ink) 60%, #2e9d4a);
+  --syntax-number: color-mix(in srgb, var(--ink) 60%, #d0662a);
+  --syntax-property: color-mix(in srgb, var(--ink) 60%, #3a78c8);
+  --syntax-type: color-mix(in srgb, var(--ink) 60%, #b8860b);
+  --syntax-function: color-mix(in srgb, var(--ink) 60%, #2a8fa0);
 }
 :is([data-theme^="zip-"], [data-theme="Imported"]) aside {
   background: var(--side-bar-bg-color, var(--panel));

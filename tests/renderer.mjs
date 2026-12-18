@@ -2014,6 +2014,124 @@ try {
     assert.equal(await clickTask(-3, 15), false, "at −3 a click past the small checkbox doesn't toggle");
     await p.keyboard.press("ControlOrMeta+0");
     if (process.env.DRSKILZ_SCREENSHOT) await p.screenshot({ path: process.env.DRSKILZ_SCREENSHOT });
+    // Code files (#43): coloured for their language; Ctrl+/ shows them formatted, and only an edit changes the file.
+    const settingsJson = '{"name":"x","count":1.0, "tags":["a"]}';
+    await p.evaluate((json) => {
+      Object.assign(window.disk, {
+        "/prompts/settings.json": json,
+        "/prompts/total.ts": "const  total:number=1 // sum\n",
+        "/prompts/bad.json": "{ oops",
+      });
+    }, settingsJson);
+    const openPrompt = async (path) => {
+      await p.evaluate((r) => (window.pickResult = { root: r, kind: "prompt" }), path);
+      await p.keyboard.press("ControlOrMeta+p");
+      await p.waitForSelector(".switcher");
+      await p.locator(".switcher button", { hasText: "Open prompt file" }).click();
+      await p.waitForFunction((n) => document.querySelector(".skill-switch")?.textContent.includes(n), path.split("/").pop());
+    };
+    /** The computed colour of the first token whose text is exactly t, once the language has coloured it. */
+    const tokenColor = async (t) => {
+      const h = await p.waitForFunction((t) => {
+        const el = [...document.querySelectorAll("#source .cm-content span")].find((s) => s.textContent === t);
+        return el && getComputedStyle(el).color;
+      }, t);
+      return h.jsonValue();
+    };
+    /** A theme variable resolved to a computed colour. */
+    const varColor = (name) =>
+      p.evaluate((name) => {
+        const el = document.createElement("span");
+        el.style.color = "var(" + name + ")";
+        document.body.append(el);
+        const c = getComputedStyle(el).color;
+        el.remove();
+        return c;
+      }, name);
+    const note = p.locator("#source .code-note");
+    await openPrompt("/prompts/settings.json");
+    await p.waitForSelector("#source:not(.formatted) .cm-content");
+    assert.equal(await p.locator("#source .cm-content").textContent(), settingsJson);
+    assert.equal(await note.count(), 0);
+    const keyColor = await tokenColor('"name"');
+    const valueColor = await tokenColor('"x"');
+    const ink = await varColor("--ink");
+    assert.notEqual(keyColor, valueColor);
+    assert.notEqual(keyColor, ink);
+    assert.notEqual(valueColor, ink);
+    assert.equal(await p.getAttribute('header [title="Show formatted code"]', "aria-label"), "Show formatted code");
+    // The formatted view: pretty-printed, coloured, and the file isn't touched.
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector("#source.formatted .cm-content");
+    await note.waitFor();
+    assert.equal(await note.innerText(), "JSON · Formatted for reading. The file changes only if you edit here.");
+    assert.equal(await p.locator("#source .cm-line").count(), 6);
+    assert.match(await p.locator("#source .cm-content").textContent(), /"count": 1\.0/);
+    assert.notEqual(await tokenColor('"name"'), await tokenColor('"x"'));
+    await p.locator('header [title="Show code as saved"]').waitFor();
+    await p.waitForTimeout(200);
+    assert.equal(await p.evaluate(() => window.disk["/prompts/settings.json"]), settingsJson);
+    assert.equal(await p.locator('header [title="Discard Changes"]').count(), 0);
+    assert.equal(await p.locator("header .crumb b").count(), 0);
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    assert.doesNotMatch(await p.locator(".switcher .recent button.pick", { hasText: "settings.json" }).innerText(), /unsaved/);
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".switcher", { state: "detached" });
+    // One keystroke makes it dirty; undo makes it clean again.
+    await p.click("#source .cm-content");
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.type("x");
+    await p.locator("header .crumb b").waitFor();
+    await p.locator('header [title="Discard Changes"]').waitFor();
+    assert.equal(await note.innerText(), "JSON · Edited. Saving writes the formatted version with your changes.");
+    await p.keyboard.press("ControlOrMeta+z");
+    await p.locator("header .crumb b").waitFor({ state: "detached" });
+    assert.equal(await note.innerText(), "JSON · Formatted for reading. The file changes only if you edit here.");
+    assert.equal(await p.evaluate(() => window.disk["/prompts/settings.json"]), settingsJson);
+    // Saving after an edit writes the formatted text with the edit.
+    await p.keyboard.type("x");
+    await p.locator("header .crumb b").waitFor();
+    await p.keyboard.press("ControlOrMeta+s");
+    await p.waitForSelector("dialog.confirm[open]");
+    await p.keyboard.press("Enter");
+    await p.locator("header .crumb b").waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => window.disk["/prompts/settings.json"]), '{\n  "name": "x",\n  "count": 1.0,\n  "tags": ["a"]\n}\nx');
+    // TypeScript: keywords and comments in their theme colours; formatted by Prettier.
+    await openPrompt("/prompts/total.ts");
+    await p.waitForSelector("#source:not(.formatted) .cm-content");
+    assert.equal(await tokenColor("const"), await varColor("--syntax-keyword"));
+    assert.equal(await tokenColor("// sum"), await varColor("--syntax-comment"));
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector("#source.formatted .cm-content");
+    await note.waitFor();
+    assert.equal(await p.locator("#source .cm-line").first().textContent(), "const total: number = 1; // sum");
+    assert.equal(await p.evaluate(() => window.disk["/prompts/total.ts"]), "const  total:number=1 // sum\n");
+    // Export works on Markdown files only.
+    await p.evaluate(() => (window.exported = undefined));
+    await p.evaluate(() => window.command("Export HTML"));
+    await p.locator(".notice", { hasText: "Export works on Markdown files." }).waitFor();
+    assert.equal(await p.evaluate(() => window.exported), undefined);
+    await p.locator(".notice button").first().click();
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector("#source:not(.formatted) .cm-content");
+    assert.equal(await p.locator("#source .cm-content").textContent(), "const  total:number=1 // sum");
+    // Invalid JSON is shown as saved, still coloured, with the reason.
+    await openPrompt("/prompts/bad.json");
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector("#source.formatted .cm-content");
+    await note.waitFor();
+    assert.match(await note.innerText(), /^JSON · Couldn't format this file, so it's shown as saved: \S/);
+    assert.equal(await p.locator("#source .cm-content").textContent(), "{ oops");
+    assert.equal(await p.locator("header .crumb b").count(), 0);
+    // A text file still toggles to the rendered Markdown view.
+    await openPrompt("/prompts/support-reply.txt");
+    await p.waitForSelector("#source .cm-content");
+    assert.equal(await p.locator('header [title="Toggle Markdown"]').count(), 1);
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".ProseMirror");
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector("#source .cm-content");
     console.log("Renderer passed");
   } catch (e) {
     console.log("FAIL:", e.stack?.slice(0, 1500));
