@@ -1491,8 +1491,11 @@ function nowFiles(w: Workspace): Record<string, string> {
   }
   return out;
 }
+let refreshing = false;
 function ensureNow(w: Workspace) {
-  if (currentRoot !== w.root || !currentFiles) void refreshCurrent();
+  if ((currentRoot === w.root && currentFiles) || refreshing || ws() !== w) return;
+  refreshing = true;
+  void refreshCurrent().finally(() => (refreshing = false));
 }
 function filesAt(w: Workspace, id: string): Record<string, string> {
   if (id === NOW) return nowFiles(w);
@@ -1580,6 +1583,7 @@ function VersionChips({ w, id }: { w: Workspace; id: string }) {
 }
 /** The Timeline tab outside History mode: each version offers Compare with now. */
 function TimelineList({ w }: { w: Workspace }) {
+  if (!histories.has(w.id)) void loadHistory(w).then(draw);
   const list = [...historyOf(w).versions].reverse();
   if (!list.length)
     return <p className="timeline-empty">No versions yet. Saving a checkpoint, committing, reviewing or running tests saves one.</p>;
@@ -1871,12 +1875,14 @@ function CompareEdit({ w, c }: { w: Workspace; c: Compare }) {
 }
 const Change = ({ a, b, lower, fmt }: { a?: number | null; b?: number | null; lower?: boolean; fmt?: (n: number) => string }) => {
   if (a == null || b == null) return <span className="muted">—</span>;
-  const d = Math.round((b - a) * 100) / 100;
-  if (!d) return <span className="muted">no change</span>;
+  const show = fmt ?? ((n: number) => n.toFixed(1));
+  // The same when it reads the same at the precision shown.
+  if (show(a) === show(b)) return <span className="muted">no change</span>;
+  const d = b - a;
   const good = lower ? d < 0 : d > 0;
   return (
     <span className={good ? "good" : "bad"}>
-      {d > 0 ? "▲" : "▼"} {fmt ? fmt(Math.abs(d)) : Math.abs(d).toFixed(1)}
+      {d > 0 ? "▲" : "▼"} {show(Math.abs(d))}
     </span>
   );
 };
@@ -2033,6 +2039,11 @@ function CompareTests({ w, c }: { w: Workspace; c: Compare }) {
               </div>
             </div>
             {(!ta || !tb) && <p className="hint">{!ta ? "A" : "B"} has no test results, so only the other version's are shown.</p>}
+            {(ta?.partial || tb?.partial) && (
+              <p className="hint">
+                {ta?.partial && tb?.partial ? "Both runs" : ta?.partial ? "A's run" : "B's run"} covered only some rows; the other rows are from the run before it.
+              </p>
+            )}
             <div className="table-scroll">
               <table className="hm-table tests">
                 <thead>

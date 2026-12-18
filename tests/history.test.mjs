@@ -101,3 +101,13 @@ test("file status from A to B", () => {
   const b = { same: "1", changed: "2", added: "1" };
   assert.deepEqual(["same", "changed", "gone", "added", "neither"].map((r) => statusOf(a, b, r)), ["", "M", "D", "A", ""]);
 });
+
+test("a review of unchanged files keeps the test results already on the version", () => {
+  const tests = { at: 1, runs: 2, partial: false, setups: [] };
+  let h = addVersion(blank(), { kind: "tests", label: "Test run", files: { "SKILL.md": "x" }, tests, time: 1 });
+  h = addVersion(h, { kind: "review", label: "Review of SKILL.md", files: { "SKILL.md": "x" }, review: { rel: "SKILL.md", overall: 4, scores: {}, target: "t", model: "m", comments: 0 }, time: 2 });
+  assert.equal(h.versions.length, 1);
+  assert.deepEqual(h.versions[0].tests, tests);
+  assert.equal(h.versions[0].reviews["SKILL.md"].overall, 4);
+  assert.equal(h.versions[0].label, "Review of SKILL.md", "a review outranks a test run");
+});

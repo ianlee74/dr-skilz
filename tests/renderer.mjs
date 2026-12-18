@@ -1466,6 +1466,19 @@ try {
     assert.match(await p.locator(".hm-tests .hm-table").innerText(), /ACME invoice[\s\S]*Trigger tests/);
     assert.match(await p.locator(".hm-timeline").innerText(), /Test run[\s\S]*T 50%/);
     if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + "/tests.png" });
+    // With both sides reviewed, Review shows the change and shades A to B on the chart.
+    await p.getByRole("button", { name: "Review", exact: true }).click();
+    await p.getByRole("button", { name: "Set A to Review of SKILL.md" }).last().click();
+    const [scoreA, scoreB] = await Promise.all([".hm-score.a strong", ".hm-score.b strong"].map((s) => p.locator(s).innerText()));
+    const diff = Number(scoreB) - Number(scoreA);
+    assert.ok(!Number.isNaN(diff), "both sides have a score: " + scoreA + " " + scoreB);
+    assert.match(
+      await p.locator(".hm-score.change").innerText(),
+      Math.abs(diff) < 0.05 ? /no change/ : new RegExp((diff > 0 ? "▲ " : "▼ ") + Math.abs(diff).toFixed(1)),
+    );
+    assert.equal(await p.locator(".hm-chart rect.range").count(), 1);
+    if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + "/review-ab.png" });
+    await p.getByRole("button", { name: "Tests", exact: true }).click();
     await p.keyboard.press("ControlOrMeta+Shift+H");
     await p.locator(".view.tests").waitFor();
     // A failing case is diagnosed: here the test is wrong, and the fix can be applied and rerun alone.

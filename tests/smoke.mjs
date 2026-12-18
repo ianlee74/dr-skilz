@@ -149,9 +149,13 @@ await launch([], async (p, app) => {
   await p.keyboard.press("Enter");
   await p.waitForTimeout(350);
   assert.match(fs.readFileSync(file, "utf8"), /Recovery/);
-  // Local history lives in app data, never in the skill folder, and commit clears it.
+  // Local history lives in app data, never in the skill folder. Commit clears the undo list and keeps a version (#44).
   await p.waitForTimeout(900);
-  assert.equal(fs.readdirSync(path.join(home, "history")).length, 0);
+  const kept = fs.readdirSync(path.join(home, "history"));
+  assert.equal(kept.length, 1);
+  const { history } = JSON.parse(fs.readFileSync(path.join(home, "history", kept[0]), "utf8"));
+  assert.equal(history.steps.length, 0);
+  assert.equal(history.versions.at(-1).kind, "commit");
   assert.deepEqual(fs.readdirSync(dir).sort(), ["SKILL.md", "references"]);
 });
 await launch([prompt], async (p, app) => {
@@ -180,6 +184,14 @@ await launch([prompt], async (p, app) => {
   await p.keyboard.press(mod + "+Shift+A");
   await p.locator(".assistant").waitFor();
   await p.click('[title="Close settings"]');
+  await p.waitForSelector(".cm-content");
+  // History mode's shortcut works through the menu, here on a prompt file (#44): the file compares with itself.
+  await p.keyboard.press(mod + "+Shift+H");
+  await p.locator(".hm-side").waitFor();
+  await p.locator(".hm-edit .side-diff").waitFor();
+  assert.match(await p.locator(".hm-crumb").innerText(), /support-reply\.txt/);
+  await p.keyboard.press(mod + "+Shift+H");
+  await p.locator(".hm-side").waitFor({ state: "detached" });
   await p.waitForSelector(".cm-content");
   // A file outside any opened workspace can't be read.
   const denied = await p.evaluate((f) => window.drskilz.call("read", f).then(() => "read", (e) => String(e)), path.join(home, "recovery.json"));
