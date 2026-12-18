@@ -1,0 +1,28 @@
+{
+  "id": "gpt-6-luna",
+  "name": "GPT-6 Luna",
+  "family": "GPT",
+  "provider": "openai",
+  "defaultEffort": "medium",
+  "effort": [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "contextWindow": 1050000,
+  "maxOutput": 128000,
+  "tokenizer": "OpenAI (o200k)",
+  "pricing": {
+    "input": 0.1,
+    "output": 0.5,
+    "cacheRead": 0.01,
+    "verified": "2026-12-18",
+    "note": "Short-context (up to 272K tokens) standard price. Past that, the whole request is billed at 2x input and cache rates and 1.5x output."
+  },
+  "thinking": "Reasoning model. Effort defaults to medium; none turns reasoning off.",
+  "source": "OpenAI model and pricing pages (developers.openai.com/api/docs)",
+  "updated": "2026-12-18T12:00Z"
+}

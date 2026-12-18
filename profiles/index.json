@@ -20,8 +20,16 @@
     "updated": "2026-12-16T12:00Z"
   },
   {
+    "id": "gpt-6-luna",
+    "updated": "2026-12-18T12:00Z"
+  },
+  {
     "id": "gpt-6-sol",
     "updated": "2026-12-16T12:00Z"
+  },
+  {
+    "id": "gpt-6.1-terra",
+    "updated": "2026-12-18T12:00Z"
   },
   {
     "id": "gpt-6.2-sol",
