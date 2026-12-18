@@ -135,6 +135,8 @@ try {
         if (a === "chat" && b.provider === "codex") return { text: "OK", model: "Codex default", usage: { input: 1, output: 1 }, ms: 2100, stop: "end_turn" };
         if (a === "chat") {
           window.lastChat = b;
+          // A test holds replies here to keep an Optimize run mid-pass.
+          if (window.holdChat) await window.holdChat;
           const q = b.messages.at(-1).content;
           const reply = (text) => ({ text, model: b.model, usage: { input: 100, output: 20 }, ms: 400, stop: "end_turn" });
           if (q.includes("Write tests for the open skill"))
@@ -175,6 +177,13 @@ try {
                     : []),
                   ...(q.includes("one JSON object") && q.includes("written for GPT-6 Sol")
                     ? [{ id: "tok-references", pass: false, issues: [{ quote: "description: Extracts vendor, date and totals from invoices.", comment: "Say when not to use it." }] }]
+                    : []),
+                  // Optimize's steps (#38): two fixable problems, gone once fixed.
+                  ...(window.optimizeStub && q.includes("as one JSON object.")
+                    ? [{ id: "clear-output", pass: false, issues: [{ quote: "Return vendor, date and total as one JSON object.", comment: "Say it's a single object.", rewrite: "Return vendor, date and total as a single JSON object." }] }]
+                    : []),
+                  ...(window.optimizeStub && q.includes("Use when the user shares an invoice.")
+                    ? [{ id: "desc-when", pass: false, issues: [{ quote: "Use when the user shares an invoice.", comment: "Say what it is used for.", rewrite: "Use it when the user shares an invoice." }] }]
                     : []),
                 ],
               })
@@ -1046,6 +1055,124 @@ try {
     assert.equal(await historyRows.count(), 12);
     await history.getByRole("button", { name: "Show fewer" }).click();
     assert.equal(await historyRows.count(), 10);
+    // Optimize (#38): repeat review and accept all fixes, with live progress, Stop and limits.
+    const view = p.locator(".view.review");
+    const optimizeBtn = view.getByRole("button", { name: "Optimize", exact: true });
+    const stopBtn = view.getByRole("button", { name: /^(Stop|Stopping…)$/ });
+    const status = view.locator(".optimize-status");
+    const targetField = view.getByLabel("Stop at score");
+    const minutesField = view.getByLabel("Max minutes");
+    const reviewNavDot = p.locator(".skill-side nav button", { hasText: "Review" }).locator(".dot.optimizing");
+    const storedHistory = () =>
+      p.evaluate(() => Object.entries(JSON.parse(localStorage["dr-skilz.reviewHistory"])).find(([k]) => k.endsWith("invoice-extractor|SKILL.md"))[1].length);
+    const hold = () =>
+      p.evaluate(() => {
+        window.holdChat = new Promise((r) => (window.releaseChat = r));
+      });
+    const release = () =>
+      p.evaluate(() => {
+        window.holdChat = null;
+        window.releaseChat();
+      });
+    assert.deepEqual(await view.locator(".optimize-limits input").evaluateAll((xs) => xs.map((x) => [x.placeholder, x.value])), [
+      ["off", ""],
+      ["off", ""],
+      ["off", ""],
+    ]);
+    assert.equal(await optimizeBtn.isEnabled(), true);
+    // An invalid limit is marked and disables Optimize.
+    await targetField.fill("7");
+    assert.equal(await targetField.getAttribute("aria-invalid"), "true");
+    assert.equal(await optimizeBtn.isDisabled(), true);
+    assert.equal(await optimizeBtn.getAttribute("title"), "Fix the highlighted limit first");
+    await targetField.fill("");
+    assert.equal(await targetField.getAttribute("aria-invalid"), null);
+    assert.equal(await optimizeBtn.isEnabled(), true);
+    // A review with two fixes, then a run for another target held mid-pass: the controls are disabled until Stop.
+    await p.evaluate(() => (window.optimizeStub = true));
+    await p.getByRole("button", { name: "Review again" }).click();
+    const acceptAllBtn = view.getByRole("button", { name: "Accept all 2 fixes" });
+    await acceptAllBtn.waitFor();
+    const beforeStop = await skillText();
+    await view.getByLabel("Written for").selectOption("claude-opus-5-5");
+    await hold();
+    await optimizeBtn.click();
+    await status.getByText(/^Optimizing · pass 1 · score — · \d+s · /).waitFor();
+    assert.equal(await status.getAttribute("aria-live"), "polite");
+    assert.equal(await view.getByRole("button", { name: "Optimizing…" }).isDisabled(), true);
+    assert.equal(await view.getByLabel("Written for").isDisabled(), true);
+    assert.equal(await acceptAllBtn.isDisabled(), true);
+    assert.equal(await targetField.isDisabled(), true);
+    assert.equal(await reviewNavDot.getAttribute("title"), "Optimize is running");
+    assert.equal(await stopBtn.innerText(), "Stop");
+    await stopBtn.click();
+    assert.equal(await stopBtn.innerText(), "Stopping…");
+    assert.equal(await stopBtn.isDisabled(), true);
+    await status.getByText("Stopping after the requests in progress…").waitFor();
+    await release();
+    await status.getByText(/^Optimize stopped: you stopped it\. 0 passes · \d+s · \$\d+\.\d+$/).waitFor();
+    assert.equal(await skillText(), beforeStop, "a stopped pass changes nothing");
+    assert.equal(await reviewNavDot.count(), 0);
+    assert.equal(await acceptAllBtn.isEnabled(), true, "the unfinished pass's review wasn't kept");
+    // A run that ends on its own: it accepts both fixes, reviews again and finds nothing left to fix.
+    await view.getByLabel("Written for").selectOption("claude-haiku-5-5");
+    const historyBefore = await storedHistory();
+    await optimizeBtn.click();
+    await status.getByText(/^Optimize stopped: (no fixes left to apply|the score stopped improving)\. 2 passes · \d\.\d → \d\.\d · /).waitFor();
+    assert.ok((await skillText()).includes("Use it when the user shares an invoice."));
+    assert.ok((await skillText()).includes("as a single JSON object."));
+    assert.equal(await storedHistory(), historyBefore + 1, "one entry for the pass that changed the text");
+    assert.equal(await view.locator(".scorecard .overall b").innerText(), "5.0");
+    await p.locator(".skill-side nav button", { hasText: "History" }).click();
+    assert.match(await p.locator(".steps li").first().innerText(), /Assistant\s+accepted 2 review comments/);
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    assert.match(await status.innerText(), /^Optimize stopped: /, "the end message stays until the next run");
+    // A target already met: one pass, nothing changed.
+    const beforeTarget = await skillText();
+    await targetField.fill("4.5");
+    await minutesField.fill("30");
+    await optimizeBtn.click();
+    await status.getByText(/^Optimize stopped: reached the target score of 4\.5\. 1 pass · 5\.0 → 5\.0 · /).waitFor();
+    assert.equal(await skillText(), beforeTarget);
+    // Editing the file during a run stops it before anything is applied.
+    await view.getByLabel("Written for").selectOption("claude-opus-5-5");
+    await targetField.fill("");
+    await hold();
+    await optimizeBtn.click();
+    await status.getByText(/^Optimizing · pass 1/).waitFor();
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await reviewNavDot.waitFor();
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".cm-content");
+    await p.click(".cm-content");
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.type("Z");
+    await p.waitForFunction(() =>
+      window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text.endsWith("Z"),
+    );
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await release();
+    await status.getByText(/^Optimize stopped: the file changed during the run\. 0 passes · /).waitFor();
+    assert.equal(await skillText(), beforeTarget + "Z", "nothing was applied");
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.click(".cm-content");
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.press("Backspace");
+    await p.waitForFunction((t) => window.session.workspaces.find((w) => w.root.endsWith("invoice-extractor")).docs.find((d) => d.path.endsWith("SKILL.md")).text === t, beforeTarget);
+    await p.keyboard.press("ControlOrMeta+/");
+    await p.waitForSelector(".ProseMirror");
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await view.getByLabel("Written for").selectOption("claude-haiku-5-5");
+    await p.evaluate(() => (window.optimizeStub = false));
+    // The last limits used are kept across a reload.
+    assert.deepEqual(await p.evaluate(() => JSON.parse(localStorage["dr-skilz.optimize"])), { target: null, minutes: 30, cost: null });
+    await p.waitForTimeout(1200);
+    await p.reload();
+    await p.waitForSelector(".skill-switch");
+    await p.locator(".skill-side nav button", { hasText: "Review" }).click();
+    await minutesField.waitFor();
+    assert.equal(await minutesField.inputValue(), "30");
+    assert.equal(await targetField.inputValue(), "");
     // Tokens & cost: what loads when, cost across models, exact count.
     await p.locator(".skill-side nav button", { hasText: "Tokens & cost" }).click();
     await p.locator(".parts").getByText("Only if the model opens it").first().waitFor();
