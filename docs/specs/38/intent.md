@@ -14,6 +14,13 @@ Today, raising a file's score means clicking Review, then Accept all, then Revie
 - A Stop control works at any point.
 - Optional limits: a target score, a maximum run time and a maximum cost. The run stops at whichever it reaches first.
 
+## Affected areas (file paths)
+- `src/app.tsx`: `runReview` (~1995), `acceptAll` (~2615), `askModel` (~1605), the Review page buttons and scorecard (~2800), `recordReview` / `ScoreHistory`, `track()` checkpoints
+- `src/review.ts` (`applyComment`, `Comment.rewrite`), `src/scores.ts` (`addEntry` skips exact repeats and keeps at most 50 entries)
+- `src/profiles.ts` (`money`, cost)
+- Stop and cancel plumbing, if needed: `desktop/preload.ts`, `desktop/main.ts`, `desktop/providers.ts`. The spec doesn't need it, since Stop doesn't cancel requests in flight.
+- `src/style.css`, `docs/design.md`, `tests/renderer.mjs`, `tests/review.test.mjs`, `tests/scores.test.mjs`
+
 ## Acceptance hints
 - An Optimize button sits next to Review. While it runs, a visible Stop button and live progress show the pass, the current overall score, time and cost.
 - Each pass is a normal review followed by accepting the fixable open comments. It records a score-history entry and an undoable History step.

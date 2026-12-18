@@ -77,7 +77,8 @@ The loop always ends on a review, unless the user stops it, a limit is reached m
   - the workspace or file on screen is no longer `w`/`d` (**switched**);
   - the target model of `w` or the reviewer model changed (**setup**);
   - the file's text no longer matches what this pass is reviewing (**changed**).
-- The flag stays set: every later request in that pass throws too. Some paths in `reviewText` swallow errors from `ask` (verifier votes, the repair request and the one-retry in `sample`). So the loop also **discards any review that resolves after the flag was set**. An unfinished pass is never saved, recorded or applied.
+- The flag stays set: every later request in that pass throws too. Some paths in `reviewText` swallow errors from `ask` (verifier votes, the repair request and the one-retry in `sample`). So **any review that resolves after the flag was set is discarded**. The check sits inside `reviewFile`, between `reviewText` resolving and `reviews.set` / `saveReview` / `recordReview`: `reviewFile` takes a `discard?: () => boolean` and throws `Stopped` when it returns true. An unfinished pass is never saved, recorded or applied.
+- **Cost is counted per request, as each one finishes.** `reviewFile` takes an `onCost?: (cost: number | null) => void`, which the `ask` callback calls with each `askModel` result's `cost`. The run adds it to `optimizing.spent` (once `null`, it stays `null`). The run total and the mid-pass cost limit use this live total, not `reviewFile`'s return value, so the cost of a pass thrown away still counts.
 - Requests already sent finish, since they can't be cancelled, and their cost is added to the run's total. A judge round sends 7–19 requests in parallel, so a time or cost limit can be passed by up to one batch of requests. The design doc and the decision record say so.
 - The same conditions are also checked between passes, so a limit reached while applying fixes stops the run before the next review.
 - After Stop is pressed, the Stop button reads **Stopping…** and is disabled, and the progress line says "Stopping after the requests in progress…".
@@ -102,6 +103,7 @@ An error from a review stops the run with reason **error**. It is shown in the e
 - "Accept all N fixes": disabled.
 - Accept and Reject in the editor margin stay usable. A change to the text stops the run (reason **changed**) before the next request or before applying.
 - Switching files or workspaces, or changing the reviewer model in Settings, stops the run at its next check.
+- Stop and the progress line are only on the Review page, which is intended. Leaving Review for another page of the same file (Edit, Run, History…) doesn't stop the run, and going back to Review shows its progress and Stop. To keep a run visible elsewhere, the **Review** nav button in the sidebar shows a small running dot (`.optimizing`, title "Optimize is running") while a run is going.
 
 ## Edge cases
 - **Already at the target**: pass 1 reviews (often sending nothing) and stops with **target**. The text is unchanged and no History step is added.
@@ -126,7 +128,7 @@ An error from a review stops the run with reason **error**. It is shown in the e
   - `parseLimits`: empty, `"0"`, negative, a target above 5 or below 1, non-numbers, a target rounded to 0.1, a corrupt stored value;
   - `stopMessage` for every reason, and duration formatting (`45s`, `2m 14s`, `1h 03m`).
 - `tests/review.test.mjs` adds one case: `reviewText` rejects when every `ask` call throws. The sticky sentinel relies on this.
-- `tests/renderer.mjs` adds a section after the existing score-history steps, with the stub model:
+- `tests/renderer.mjs` adds a section after the existing score-history steps, with the stub model. The stub's `chat` handler gets a hold hook: when `window.holdChat` is a promise, it awaits it before replying. That keeps a run mid-pass for the Stop, disabled-controls and edit steps. The steps:
   - Optimize runs, the progress line appears, and the run ends with a no-fixes, no-gain or target message.
   - Score history gains one row per pass that changed the text.
   - History lists an "accepted … review comment(s)" step per applied pass.
@@ -134,6 +136,7 @@ An error from a review stops the run with reason **error**. It is shown in the e
   - A target at or below the current score stops after one pass with the target message, and the text is unchanged.
   - Review, "Written for" and Accept all are disabled during a run.
   - Editing the file during a run stops it with the changed message.
+  - The Review nav button shows the running dot during a run and not after it.
   - The limit values survive a reload.
   - An invalid limit disables Optimize.
 - `npm test`, the type check and build (`npm run build`) and `npm run test:renderer` all pass.

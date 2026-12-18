@@ -29,6 +29,9 @@ Optimizing · pass 3 · score 3.2 → 4.1 · 2m 14s · $0.84
 - The status line (`.optimize-status`, muted text, `aria-live="polite"`) updates after each pass and each second. Before the first pass finishes: `Optimizing · pass 1 · score — · 12s · $0.05`.
 - The scorecard, summary, Score history and comments below refresh after each pass, as they do after a manual review.
 
+### Running, seen from another page
+On another page of the same file (Edit, Run, History…), the run continues. The sidebar's **Review** nav button shows a small accent-coloured dot (`.optimizing`, title "Optimize is running"). Stop and the progress line are on the Review page only.
+
 ### Stopping (after Stop is pressed)
 ```
 [Optimizing…](disabled)  [Stopping…](disabled)
