@@ -1637,7 +1637,8 @@ try {
     assert.match(await p.locator("#confirm-title").innerText(), /run this skill's scripts/);
     await p.keyboard.press("Enter");
     await p.locator(".live-panel").waitFor();
-    assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · 0 of 16 runs/);
+    // Trigger checks aren't held, so some may already be done.
+    assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · \d+ of 16 runs/);
     assert.equal(await p.locator(".run-bar").count(), 0);
     await p.locator(".matrix .rate.running").first().waitFor();
     await p.evaluate(() => {
