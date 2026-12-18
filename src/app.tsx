@@ -6027,10 +6027,13 @@ function stopRun(w: Workspace) {
 }
 const RUN_LOG_MAX = 500;
 function pushRunEvent(st: RunState, ev: RunEvent) {
+  // Usage events carry running totals for the stats line; they aren't log rows.
+  if (ev.kind === "usage") {
+    if (ev.usage) st.usage = ev.usage;
+    return;
+  }
   st.log.push(ev);
   if (st.log.length > RUN_LOG_MAX) st.log.splice(0, st.log.length - RUN_LOG_MAX);
-  // Usage events carry running totals.
-  if (ev.kind === "usage" && ev.usage) st.usage = ev.usage;
 }
 /** Log events from main, routed to the run with that id; events for old or unknown runs are dropped. */
 function onRunProgress(id: string, ev: RunEvent) {

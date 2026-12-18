@@ -170,7 +170,8 @@ test("running out of turns gives a plain message", async () => {
   const req = { provider: "anthropic", model: "m", messages: [{ role: "user", content: "x" }] };
   const out = claudeJson({ subtype: "error_max_turns", is_error: true, num_turns: 31, result: "" });
   await assert.rejects(claudeCode("claude", req, { cwd: "/s", files: true, live: true, onEvent: () => {} }, streaming([out])), /^Error: Claude Code stopped after 30 turns without finishing\.$/);
-  await assert.rejects(claudeCode("claude", req, { cwd: "/s", files: true }, async () => ({ code: 1, out, err: "" })), /stopped after 12 turns/);
+  // Without onEvent (the Tests page, the assistant), today's error text.
+  await assert.rejects(claudeCode("claude", req, { cwd: "/s", files: true }, async () => ({ code: 1, out, err: "" })), /^Error: Claude Code: error_max_turns$/);
 });
 test("Codex lines become events", async () => {
   const lines = [J({ type: "item.completed", item: { type: "command_execution", command: "ls", exit_code: 0, status: "completed" } }), J({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 2 } })];

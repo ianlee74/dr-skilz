@@ -1881,6 +1881,13 @@ try {
     };
     await run.getByLabel("Effort").waitFor();
     await assertRunRowAligned("Live");
+    // A model without effort levels has no Effort control, and the row still lines up.
+    const modelBefore = await run.getByLabel("Model").inputValue();
+    await run.getByLabel("Model").selectOption("gpt-6-sol");
+    await run.getByLabel("Effort").waitFor({ state: "detached" });
+    await assertRunRowAligned("Live, no Effort");
+    await run.getByLabel("Model").selectOption(modelBefore);
+    await run.getByLabel("Effort").waitFor();
     const runCount = () => p.evaluate(() => window.runs.length);
     let ranBefore = await runCount();
     await run.getByLabel("Input").fill("Check the status page");

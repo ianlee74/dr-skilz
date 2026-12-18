@@ -302,7 +302,8 @@ export async function claudeCode(
     } catch {
       throw Error("Claude Code: " + (r.err.trim() || (stream ? "" : r.out.trim()) || `exited with code ${r.code}`).slice(0, 500));
     }
-    if (j.subtype === "error_max_turns") throw Error(`Claude Code stopped after ${turns || j.num_turns || "too many"} turns without finishing.`);
+    // The plain message is for the Run page; other callers keep today's error text.
+    if (stream && j.subtype === "error_max_turns") throw Error(`Claude Code stopped after ${turns || j.num_turns || "too many"} turns without finishing.`);
     if (j.is_error) throw Error("Claude Code: " + String(j.result || j.subtype || "the request failed").slice(0, 500));
     if (j.stop_reason === "refusal") throw Error("The model declined this request.");
     const u = j.usage ?? {};
