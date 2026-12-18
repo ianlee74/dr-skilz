@@ -264,3 +264,34 @@ test("a prompt suite with web_fetch runs the prompt through the tool loop with o
   assert.equal(p.log.agent[0].req.system, "Be brief.");
   assert.match(r.tools[0].output, /Add one under mocks: in brief\.md\.evals\.yaml\./);
 });
+test("other skills are copied in as skills/<name>/, under the test's fixture files", async (t) => {
+  const root = skill(t);
+  const dep = path.join(path.dirname(root), path.basename(root) + "-dep");
+  fs.mkdirSync(path.join(dep, "references"), { recursive: true });
+  fs.mkdirSync(path.join(dep, "evals"));
+  t.after(() => fs.rmSync(dep, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dep, "SKILL.md"), "Dependency");
+  fs.writeFileSync(path.join(dep, "references", "a.md"), "ref");
+  fs.writeFileSync(path.join(dep, "evals", "cases.yaml"), "x");
+  fs.writeFileSync(path.join(dep, "logo.png"), Buffer.from([137, 80, 0, 1]));
+  const { skillFiles } = await import("../desktop/runner.ts");
+  const name = path.basename(dep);
+  assert.deepEqual(skillFiles(root, ["../" + name]), { [`skills/${name}/SKILL.md`]: "Dependency", [`skills/${name}/references/a.md`]: "ref" });
+  assert.throws(() => skillFiles(root, ["scripts"]), /no SKILL\.md/);
+  const p = fake({ route: "openai" });
+  await runCase(p, base(root, { provider: "openai", skills: ["../" + name], files: { "SKILL.md": "Do X", [`skills/${name}/SKILL.md`]: "Stub" } }));
+  const sys = p.log.chat.at(-1).system;
+  assert.match(sys, new RegExp(`Other skills are installed beside this one: ${name}\\.`));
+  assert.match(sys, new RegExp(`skills/${name}/references/a\\.md`));
+});
+test("the baseline runs the request with no skill: no system prompt, no files, no skill tools", async (t) => {
+  const root = skill(t);
+  const p = fake({ route: "openai" });
+  await runCase(p, base(root, { provider: "openai", baseline: true, skills: ["../nowhere"] }));
+  assert.equal(p.log.chat.at(-1).system, "");
+  const q = fake();
+  await runCase(q, base(root, { baseline: true, mocks: { suite: [{ tool: "web_fetch", result: "ok" }], case: [] }, tools: ["web_fetch"] }));
+  const names = q.log.agent.at(-1).tools.map((x) => x.name);
+  assert.deepEqual(names, ["web_fetch"]);
+  assert.equal(q.log.agent.at(-1).req.system, "");
+});
