@@ -3604,8 +3604,9 @@ body.resizing * {
   font: 12px var(--mono, ui-monospace, monospace);
 }
 /* Run ------------------------------------------------------------------------ */
+/* Wide enough for the whole options row on one line, Mocks from included (#56). */
 .run-form {
-  max-width: 900px;
+  max-width: 1120px;
 }
 /* Only the Input field: the Model field is the first child of .run-options and stays in line. */
 .run-form > .field:first-child {
@@ -3717,6 +3718,9 @@ body.resizing * {
   height: var(--run-control-h);
   padding-top: 0;
   padding-bottom: 0;
+  /* A long model or case name can't push the Run button onto a second line. */
+  max-width: 220px;
+  text-overflow: ellipsis;
 }
 .run-options .segmented {
   box-sizing: border-box;
