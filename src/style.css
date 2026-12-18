@@ -2805,6 +2805,18 @@ body.resizing * {
 .bubble pre {
   max-height: 140px;
 }
+/* A fix the review didn't check: a small outlined tag above the rewrite. */
+.bubble > small.unchecked {
+  align-self: flex-start;
+  display: inline-block;
+  width: fit-content;
+  padding: 0 6px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.6;
+}
 .review-dot,
 .review-more {
   position: absolute;

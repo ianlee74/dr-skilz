@@ -25,6 +25,11 @@ import {
   RUBRIC,
   unfinished,
   credit,
+  checkedFix,
+  offered,
+  assemble,
+  writeFix,
+  WHY,
 } from "../src/review.ts";
 const SKILL = "---\nname: demo\ndescription: Does a thing. Use when asked.\n---\n\n# Demo\n\nSay hello.\nBe nice.\nReturn JSON.\n";
 const pass = (checks) => JSON.stringify({ checks: checks.map((c) => ({ id: c.id, pass: true })) });
@@ -175,10 +180,14 @@ test("a review votes, checks each rewrite and ties every comment to a failing ch
     { check: r.comments[0].check, rewrite: r.comments[0].rewrite, severity: r.comments[0].severity },
     { check: "clear-output", rewrite: "Greet the user by name.", severity: "high" },
   );
+  assert.equal(r.comments[0].unchecked, undefined);
+  assert.equal(checkedFix(r.comments[0]), true);
   assert.ok(log.some((p) => /Edit 1, for clear-output/.test(p)));
-  // A rewrite that fails its check isn't offered, but the failure still is.
+  // A rewrite that fails its check isn't offered as checked: it's shown as not checked, with the reason.
   const bad = await review({ skillFile: true, target: "T", text: SKILL, ask: fake({ "clear-output": { quote: "Be nice.", rewrite: "x" } }, { verify: false }) });
-  assert.equal(bad.review.comments[0].rewrite, undefined);
+  assert.equal(bad.review.comments[0].rewrite, "x");
+  assert.equal(bad.review.comments[0].unchecked, "Checking didn't confirm it fixes this problem.");
+  assert.equal(checkedFix(bad.review.comments[0]), false);
   assert.equal(bad.calls, 10);
 });
 test("a fix that fails another check once it's in is not offered", async () => {
@@ -198,7 +207,10 @@ test("a fix that fails another check once it's in is not offered", async () => {
   };
   const { review: r, calls } = await review({ skillFile: true, target: "T", text: SKILL, ask });
   assert.equal(calls, 24, "seven votes, three verifiers, a lookahead, and the same fix alone");
-  assert.equal(r.comments.find((c) => c.check === "clear-output").rewrite, undefined);
+  const c = r.comments.find((c) => c.check === "clear-output");
+  assert.equal(c.rewrite, "Greet the user, client or customer.");
+  assert.match(c.unchecked, /^(No set of fixes passed checking together\.|With all the fixes in)/);
+  assert.equal(checkedFix(c), false);
 });
 test("places the vote missed are found by the lookahead and fixed in the same review", async () => {
   // The judge names one filler place at a time: "Say hello." first, then "Be nice." once it's gone.
@@ -225,7 +237,7 @@ test("places the vote missed are found by the lookahead and fixed in the same re
 test("after accepting offered fixes, the next review knows the result without asking", async () => {
   const fails = { "clear-output": { quote: "Be nice.", rewrite: "Greet the user by name." }, "tok-filler": { quote: "Say hello.", rewrite: "" } };
   const first = await review({ skillFile: true, target: "T", text: SKILL, ask: fake(fails) });
-  assert.equal(first.review.comments.filter((c) => c.rewrite !== undefined).length, 2);
+  assert.equal(first.review.comments.filter(checkedFix).length, 2);
   assert.ok(first.review.ahead, "the lookahead's verdicts are kept");
   const c = first.review.comments.find((x) => x.check === "tok-filler");
   assert.equal(c.key, "tok-filler#0");
@@ -297,7 +309,7 @@ test("with samples that split, accepting the offered fixes never lowers the scor
   for (let run = 0; run < 25; run++) {
     seed = 1000 + run;
     const first = (await review({ skillFile: true, target: "T", text: SKILL, ask })).review;
-    const fixes = first.comments.filter((c) => c.rewrite !== undefined);
+    const fixes = first.comments.filter(checkedFix);
     if (first.verdicts.some((v) => v.votes && v.votes[0] > 0 && v.votes[0] < v.votes[1])) split++;
     if (!fixes.length) continue;
     tried++;
@@ -447,4 +459,96 @@ test("bubbles stack without overlapping, around the active one", () => {
   // The active bubble keeps its place; those above move up and those below move down.
   assert.deepEqual(stack([0, 20, 40], [50, 50, 50], 1), [-38, 20, 78]);
   assert.deepEqual(stack([0, 20, 40], [50, 50, 50], 2), [-76, -18, 40]);
+});
+test("a fix dropped for leaving a sentence unfinished is kept, not checked, with the reason", async () => {
+  const r = (await review({ skillFile: true, target: "T", text: SKILL, ask: fake({ "clear-output": { quote: "Return JSON.", rewrite: "Return JSON and" } }) })).review;
+  const c = r.comments.find((x) => x.check === "clear-output");
+  assert.deepEqual([c.quote, c.rewrite, c.unchecked], ["Return JSON.", "Return JSON and", WHY.unfinished]);
+  // A rewrite whose quote can't be placed, with no repair that comes back, can't be applied: no fix at all.
+  const none = (await review({ skillFile: true, target: "T", text: SKILL, ask: fake({ "tok-filler": { quote: "Say hello.", rewrite: "Say hello." } }) })).review;
+  const f = none.comments.find((x) => x.check === "tok-filler");
+  assert.deepEqual([f.rewrite, f.unchecked], [undefined, undefined]);
+});
+test("an edit skipped for overlapping an earlier fix is kept with the overlap reason", async () => {
+  const fails = { "clear-output": { quote: "Say hello.\nBe nice.", rewrite: "Greet the user by name." }, "tok-filler": { quote: "Say hello.", rewrite: "" } };
+  const r = (await review({ skillFile: true, target: "T", text: SKILL, ask: fake(fails) })).review;
+  const out = r.comments.find((x) => x.check === "clear-output");
+  const filler = r.comments.find((x) => x.check === "tok-filler");
+  assert.equal(checkedFix(out), true);
+  assert.deepEqual([filler.quote, filler.rewrite, filler.unchecked], ["Say hello.", "", WHY.overlap]);
+});
+test("unchecked fixes are never offered, and accepting one means the file is judged again", async () => {
+  const fails = { "clear-output": { quote: "Be nice.", rewrite: "x" } };
+  const first = (await review({ skillFile: true, target: "T", text: SKILL, ask: fake(fails, { verify: false }) })).review;
+  assert.deepEqual(offered(first.verdicts), []);
+  const c = first.comments[0];
+  assert.equal(c.key, "clear-output#0");
+  const text = applyComment(SKILL, c);
+  const prev = { text: SKILL, ...first, accepted: [c.key] };
+  assert.equal(afterFixes(prev, text), null);
+  const next = await review({ skillFile: true, target: "T", text, prev, ask: fake(fails, { verify: false }), fixes: false });
+  assert.ok(next.calls > 0);
+});
+test("drafts stay on a review of unchanged text and are dropped when the text changes", async () => {
+  const fails = { "clear-output": { quote: "Be nice.", rewrite: "x" } };
+  const first = (await review({ skillFile: true, target: "T", text: SKILL, ask: fake(fails, { verify: false }) })).review;
+  const prev = { text: SKILL, ...first };
+  const again = await review({ skillFile: true, target: "T", text: SKILL, prev, ask: fake({}) });
+  assert.equal(again.calls, 0);
+  assert.deepEqual(again.review.comments.map((c) => [c.rewrite, c.unchecked]), [["x", "Checking didn't confirm it fixes this problem."]]);
+  // Changed text: the old draft isn't a candidate; the judge gives no rewrite now, so one is asked for.
+  const log = [];
+  const changed = await review({ skillFile: true, target: "T", text: SKILL + "More.\n", prev, ask: fake({ "clear-output": { quote: "Be nice." } }, { log }) });
+  assert.ok(log.some((p) => p.startsWith("The open file")), "a repair request is sent");
+  assert.ok(!log.some((p) => p.startsWith("These edits")), "the old draft isn't verified again");
+  const c = changed.review.comments.find((x) => x.check === "clear-output");
+  assert.deepEqual([c.rewrite, c.unchecked], [undefined, undefined]);
+});
+test("a failing verdict with no issues keeps a written fix on unchanged text only", async () => {
+  const draft = { quote: "Be nice.", rewrite: "Greet the user.", why: WHY.written };
+  const verdicts = checksFor(true).map((c) => (c.id === "clear-output" ? { id: c.id, pass: false, issues: [{ comment: "", draft }] } : { id: c.id, pass: true }));
+  const prev = { text: SKILL, verdicts, rubric: RUBRIC, skill: true };
+  const same = await review({ skillFile: true, target: "T", text: SKILL, prev, ask: fake({}) });
+  assert.equal(same.calls, 0);
+  const c = same.review.comments.find((x) => x.check === "clear-output");
+  assert.deepEqual([c.quote, c.rewrite, c.unchecked], ["Be nice.", "Greet the user.", WHY.written]);
+  const changed = await review({ skillFile: true, target: "T", text: SKILL + "More.\n", prev, ask: fake({ "clear-output": { quote: "Be nice." } }) });
+  assert.ok(changed.review.comments.every((x) => x.unchecked === undefined && x.rewrite === undefined));
+});
+test("assemble shows a draft as an unchecked fix, and a verified fix ignores any draft", () => {
+  const draft = { quote: "Be nice.\nReturn JSON.", rewrite: "r", why: "w" };
+  const [a] = assemble([{ id: "clear-output", pass: false, issues: [{ quote: "Be nice.", comment: "c", draft }] }], true).comments;
+  assert.deepEqual([a.quote, a.rewrite, a.unchecked, checkedFix(a)], ["Be nice.\nReturn JSON.", "r", "w", false]);
+  const [b] = assemble([{ id: "clear-output", pass: false, issues: [{ quote: "Be nice.", comment: "c", rewrite: "v", verified: true, draft }] }], true).comments;
+  assert.deepEqual([b.quote, b.rewrite, b.unchecked, checkedFix(b)], ["Be nice.", "v", undefined, true]);
+});
+test("writeFix sends one repair request and checks the reply in code", async () => {
+  const verdicts = checksFor(true).map((c) => (c.id === "clear-output" ? { id: c.id, pass: false, issues: [{ quote: "Be nice.", comment: "bad" }] } : { id: c.id, pass: true }));
+  const comment = { check: "clear-output", comment: "Say what to return.", quote: "Be nice." };
+  const run = async (fixes, o = {}) => {
+    const log = [];
+    const ask = async (prompt) => {
+      log.push(prompt);
+      return JSON.stringify({ fixes });
+    };
+    const out = await writeFix({ skillFile: true, target: "T", text: SKILL, ask, verdicts, comment, ...o });
+    return { out, log };
+  };
+  const ok = await run([{ n: 1, quote: "Be nice.", rewrite: "Return one JSON object." }]);
+  assert.equal(ok.log.length, 1);
+  assert.match(ok.log[0], /Say what to return\.\n   At: "Be nice\."/);
+  assert.deepEqual(ok.out, { quote: "Be nice.", rewrite: "Return one JSON object.", why: WHY.written });
+  assert.equal((await run([{ n: 1, quote: "Nowhere.", rewrite: "x" }])).out, null);
+  assert.equal((await run([])).out, null);
+  assert.equal((await run([{ n: 1, quote: "Be nice.", rewrite: "Be nice." }])).out, null);
+  assert.equal((await run([{ n: 1, quote: "Return JSON.", rewrite: "Return JSON and" }])).out.why, WHY.unfinished);
+  assert.equal((await run([{ n: 1, quote: "name: demo", rewrite: "" }])).out.why, WHY.code("desc-present"));
+  const offline = async () => {
+    throw Error("offline");
+  };
+  await assert.rejects(writeFix({ skillFile: true, target: "T", text: SKILL, verdicts, comment, ask: offline }), /offline/);
+  await assert.rejects(writeFix({ skillFile: true, target: "T", text: SKILL, verdicts, comment, ask: async () => "nope" }));
+  const general = await run([{ n: 1, quote: "Return JSON.", rewrite: "Return one JSON object." }], { comment: { ...comment, quote: "" } });
+  assert.doesNotMatch(general.log[0], /At:/);
+  assert.equal(general.out.quote, "Return JSON.");
 });

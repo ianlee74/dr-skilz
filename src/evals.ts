@@ -814,3 +814,31 @@ export function meanDelta(r: ConfigResult): number | null {
     .filter((x): x is number => x != null);
   return ds.length ? ds.reduce((a, x) => a + x, 0) / ds.length : null;
 }
+
+/**
+ * How many test requests run at once on each route. Routes don't share rate limits, so each gets its own lane.
+ * The Anthropic SDK retries 429 and 529 with backoff; OpenAI requests have no retry, so their lane is smaller.
+ * Subscription CLIs start a process per request, and Ollama runs on this computer.
+ */
+export const LANE_LIMITS: Record<string, number> = { anthropic: 8, openai: 4, "claude-code": 4, codex: 4, ollama: 2 };
+export const DEFAULT_LANE = 3;
+export const laneLimit = (route: string) => LANE_LIMITS[route] ?? DEFAULT_LANE;
+
+/**
+ * Runs jobs in lanes: jobs in one lane run at most `limit(lane)` at a time, in order, and lanes run side by side.
+ * `stop` is checked before each job starts; jobs already started finish.
+ */
+export async function runLanes<J>(jobs: J[], laneOf: (j: J) => string, limit: (lane: string) => number, work: (j: J) => Promise<void>, stop: () => boolean = () => false) {
+  const lanes = new Map<string, J[]>();
+  for (const j of jobs) {
+    const k = laneOf(j);
+    lanes.set(k, [...(lanes.get(k) ?? []), j]);
+  }
+  await Promise.all(
+    [...lanes].flatMap(([k, queue]) =>
+      Array.from({ length: Math.max(1, Math.min(limit(k), queue.length)) }, async () => {
+        while (queue.length && !stop()) await work(queue.shift()!);
+      }),
+    ),
+  );
+}
