@@ -75,8 +75,9 @@ export async function formatCode(source: string, lang: CodeLang | undefined): Pr
     return { text, note: "failed", reason: "Formatter unavailable" };
   }
   try {
-    const json = parser === "json" || parser === "jsonc";
-    const formatted = await format(json ? expandObjects(text) : text, {
+    // Minified JSON (all on one line) is opened up; a file that already has lines keeps Prettier's own layout.
+    const minified = (parser === "json" || parser === "jsonc") && !text.trimEnd().includes("\n");
+    const formatted = await format(minified ? expandObjects(text) : text, {
       parser,
       plugins: loaded,
       endOfLine: text.includes("\r\n") ? "crlf" : "lf",

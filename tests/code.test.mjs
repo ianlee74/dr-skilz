@@ -64,6 +64,9 @@ test("formatCode keeps comments in JSON and reports unchanged text as same", asy
   const r = await json(src);
   assert.equal(r.text, src);
   assert.equal(r.note, "same");
+  // Only one-line (minified) JSON has its objects opened up.
+  const inline = '{\n  "paths": { "@/*": ["src/*"] }\n}\n';
+  assert.deepEqual(await json(inline), { text: inline, note: "same" });
 });
 
 test("formatCode formats TypeScript", async () => {

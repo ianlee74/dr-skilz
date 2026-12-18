@@ -5608,7 +5608,7 @@ function EditView({ w }: { w: Workspace }) {
       )}
       <div className="crumbs">
         <span>{relOf(w, d)}</span>
-        {d.raw ? <small>Source</small> : <small>Rendered</small>}
+        {d.raw ? <small>Source</small> : codeLanguage(d.path) ? <small>Formatted</small> : <small>Rendered</small>}
         {marginFor(d).open > 0 && (
           <button
             className={"comments-toggle" + (showComments ? " on" : "")}
