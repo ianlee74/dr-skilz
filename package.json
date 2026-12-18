@@ -66,7 +66,27 @@
     ],
     "icon": "build/icon.png",
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "fileAssociations": [
+        {
+          "ext": [
+            "md",
+            "markdown",
+            "mdown",
+            "mkd",
+            "mdx"
+          ],
+          "name": "DrSkilz.Markdown",
+          "description": "Markdown Document",
+          "role": "Editor"
+        },
+        {
+          "ext": "txt",
+          "name": "DrSkilz.Text",
+          "description": "Text Document",
+          "role": "Editor"
+        }
+      ]
     },
     "nsis": {
       "artifactName": "DrSkilz-Setup-${version}.${ext}",
@@ -79,26 +99,26 @@
         "zip"
       ],
       "category": "public.app-category.productivity",
-      "artifactName": "DrSkilz-${version}-${arch}.${ext}"
+      "artifactName": "DrSkilz-${version}-${arch}.${ext}",
+      "fileAssociations": [
+        {
+          "ext": [
+            "md",
+            "markdown",
+            "mdown",
+            "mkd",
+            "mdx"
+          ],
+          "name": "Markdown Document",
+          "role": "Editor"
+        },
+        {
+          "ext": "txt",
+          "name": "Text Document",
+          "role": "Editor"
+        }
+      ]
     },
-    "fileAssociations": [
-      {
-        "ext": [
-          "md",
-          "markdown",
-          "mdown",
-          "mkd",
-          "mdx"
-        ],
-        "name": "Markdown Document",
-        "role": "Editor"
-      },
-      {
-        "ext": "txt",
-        "name": "Text Document",
-        "role": "Editor"
-      }
-    ],
     "publish": [
       {
         "provider": "github",
