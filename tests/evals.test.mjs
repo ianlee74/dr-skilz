@@ -440,3 +440,127 @@ test("stopping a lane run starts no new jobs but lets started ones finish", asyn
   }, () => stop);
   assert.equal(done, 2);
 });
+
+test("the check prompt for suggested cases holds each case and its why, and isn't keyed like the advisor or diagnosis", async () => {
+  const { checkCasesPrompt } = await import("../src/evals.ts");
+  const cases = [
+    { name: "Vendor", input: "Who is the vendor?", expect: { includes: ["ACME"], rubric: "Names the vendor" }, why: "No case asks for the vendor." },
+    { name: "Two", input: "Two invoices", expect: { excludes: ["sorry"] }, why: "Nothing checks two." },
+  ];
+  const p = checkCasesPrompt(cases, "SKILL TEXT");
+  assert.match(p, /^You check new test cases for an AI skill before they run\./);
+  assert.match(checkCasesPrompt(cases, "x", "prompt"), /^You check new test cases for an AI prompt/);
+  assert.ok(p.includes("SKILL TEXT"));
+  for (const c of cases) {
+    assert.ok(p.includes(caseYaml(c)), c.name);
+    assert.ok(p.includes(c.why), c.why);
+  }
+  assert.ok(!p.includes("You review the test suite"));
+  assert.ok(!p.includes("A test case for an AI skill failed"));
+});
+
+test("the check's reply is read by name, with fixes forced to the original name and empty or no-op fixes dropped", async () => {
+  const { parseCheck } = await import("../src/evals.ts");
+  const cases = [
+    { name: "A", input: "a", expect: { includes: ["x"] } },
+    { name: "B", input: "b", expect: { rubric: "r" } },
+    { name: "C", input: "c", expect: { rubric: "r" } },
+    { name: "D", input: "d", expect: { rubric: "r" } },
+    { name: "E", input: "e", expect: { rubric: "r" } },
+    { name: "F", input: "f", expect: { rubric: "r" } },
+  ];
+  const m = parseCheck(
+    "Here: " +
+      JSON.stringify({
+        cases: [
+          { name: "A", problems: ["Too literal."], fixed: { name: "A renamed", input: "a", expect: { rubric: "Mentions x" } } },
+          { name: "B", problems: ["Bad."], fixed: { name: "B", input: "  ", expect: { rubric: "r2" } } },
+          { name: "C", problems: ["Same."], fixed: { name: "C", input: "c", expect: { rubric: "r" } } },
+          { name: "D", problems: [], fixed: { name: "D", input: "d2", expect: { rubric: "r" } } },
+          { name: "E", problems: ["No fix."], fixed: null },
+          { name: "Z", problems: ["Unknown."], fixed: { name: "Z", input: "z", expect: {} } },
+        ],
+      }),
+    cases,
+  );
+  assert.deepEqual([...m.keys()], ["A", "B", "C", "D", "E", "F"]);
+  assert.deepEqual(m.get("A").problems, ["Too literal."]);
+  assert.equal(m.get("A").fixed.name, "A");
+  assert.equal(m.get("A").fixed.expect.rubric, "Mentions x");
+  assert.equal(m.get("B").fixed, undefined);
+  assert.deepEqual(m.get("B").problems, ["Bad."]);
+  assert.equal(m.get("C").fixed, undefined);
+  assert.equal(m.get("D").fixed, undefined);
+  assert.deepEqual(m.get("D").problems, []);
+  assert.deepEqual(m.get("E"), { problems: ["No fix."] });
+  assert.deepEqual(m.get("F"), { problems: [] });
+  assert.equal(m.has("Z"), false);
+  assert.throws(() => parseCheck("not json at all", cases));
+});
+
+test("a lane run with skip never hands skipped jobs to work", async () => {
+  const { runLanes } = await import("../src/evals.ts");
+  const seen = [];
+  await runLanes(Array.from({ length: 10 }, (_, i) => i), () => "x", () => 3, async (j) => {
+    await new Promise((r) => setTimeout(r, 1));
+    seen.push(j);
+  }, undefined, { skip: (j) => j % 3 === 0 });
+  assert.deepEqual(seen.sort((a, b) => a - b), [1, 2, 4, 5, 7, 8]);
+});
+
+test("a lane run waits at the gate: no new job starts while it's closed, started ones finish, the rest run after", async () => {
+  const { runLanes } = await import("../src/evals.ts");
+  let open = null, release;
+  const started = [], finished = [];
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const run = runLanes(Array.from({ length: 6 }, (_, i) => i), () => "x", () => 2, async (j) => {
+    started.push(j);
+    if (j === 0) open = new Promise((r) => (release = r)); // close the gate while job 0 runs
+    await tick();
+    finished.push(j);
+  }, undefined, { gate: () => open ?? undefined });
+  await tick();
+  await tick();
+  await tick();
+  assert.deepEqual([...started].sort(), [0, 1]);
+  assert.deepEqual([...finished].sort(), [0, 1]);
+  release();
+  await run;
+  assert.equal(started.length, 6);
+  assert.equal(finished.length, 6);
+});
+
+test("stopping during the gate starts no more jobs", async () => {
+  const { runLanes } = await import("../src/evals.ts");
+  let stop = false, closed = false, release;
+  const gate = new Promise((r) => (release = r));
+  const started = [];
+  const run = runLanes(Array.from({ length: 6 }, (_, i) => i), () => "x", () => 2, async (j) => {
+    started.push(j);
+    closed = true;
+    await new Promise((r) => setTimeout(r, 1));
+  }, () => stop, { gate: () => (closed ? gate : undefined) });
+  await new Promise((r) => setTimeout(r, 15));
+  stop = true;
+  release();
+  await run;
+  assert.deepEqual([...started].sort(), [0, 1]);
+});
+
+test("a gate released with more workers waiting than jobs left never calls work with undefined", async () => {
+  const { runLanes } = await import("../src/evals.ts");
+  let closed = false, begun = 0, release;
+  const gate = new Promise((r) => (release = r));
+  const seen = [];
+  const run = runLanes(Array.from({ length: 5 }, (_, i) => i), () => "x", () => 4, async (j) => {
+    seen.push(j);
+    if (++begun === 4) closed = true;
+    await new Promise((r) => setTimeout(r, 1));
+  }, undefined, { gate: () => (closed ? gate : undefined) });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(seen.length, 4);
+  release();
+  await run;
+  assert.equal(seen.length, 5);
+  assert.ok(seen.every((j) => j !== undefined));
+});
