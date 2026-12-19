@@ -4,103 +4,138 @@
       "url": "https://platform.claude.com/docs/en/models/overview",
       "provider": "anthropic",
       "covers": "Model ids, context windows, max output, retirements",
-      "hash": null,
+      "hash": "e99380ccdffcbbc1b487870a7263605751bbb94a20db027e9336392ca32a20fb",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://platform.claude.com/docs/en/about-claude/pricing",
       "provider": "anthropic",
       "covers": "Input, output and cache prices",
-      "hash": null,
+      "hash": "cb30cb6ca4303070976c09027855342938bde880c4c0f30ef11aec5bc1a3f5f2",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
       "provider": "anthropic",
       "covers": "Prompting guidance",
-      "hash": null,
+      "hash": "0643fbb4331ea5006c1c916eb7f0f66d3cd9208a609730aa7bb077acbff4d5d5",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://developers.openai.com/api/docs/models",
       "provider": "openai",
       "covers": "Model ids, context windows, max output",
-      "hash": null,
+      "hash": "382bc9d76069b15e9f0aacbf634c7becab6070c65c703bd7e859bf8c5e81d974",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://developers.openai.com/api/docs/pricing",
       "provider": "openai",
       "covers": "Input, output and cached-input prices",
-      "hash": null,
-      "etag": null,
-      "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "hash": "cbe343eb2ee8f8e87a7d89b4b665f3198a16783a4aeb09697a08a4569f614e57",
+      "etag": "W/\"db21d3b9b6d3ed821d55c07bd2efe69b\"",
+      "lastModified": "Fri, 18 Dec 2026 22:52:28 GMT",
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://developers.openai.com/api/docs/guides/prompt-engineering",
       "provider": "openai",
       "covers": "Prompting guidance",
-      "hash": null,
-      "etag": null,
-      "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "hash": "0d569f66b87b13607f4b7d0c3dd8c7edf36bbc5e1a47c522ef97725f8ada6928",
+      "etag": "W/\"93dd729bcd7a961cee3445aa893c8d4b\"",
+      "lastModified": "Fri, 18 Dec 2026 22:53:10 GMT",
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://ollama.com/library/llama3.2",
       "provider": "ollama",
       "covers": "llama3.2 context length and sizes",
-      "hash": null,
+      "hash": "df6346483b3a06900601c1b154bcb7cb1c17f64f1107de0c8e0ab66dba5b40f4",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
       "provider": "openai",
       "covers": "gpt-6.2-sol context window, max output, effort and reasoning",
-      "hash": null,
+      "hash": "0a1eb7b9a4263ec19a7453758d22a282f0763dfda10c5fc7b0f78fe4cb250766",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
       "provider": "openai",
       "covers": "gpt-6.3-astra context window, max output, effort and reasoning",
-      "hash": null,
+      "hash": "3bf0453d5419f5fd8c4fd371c512f95d48fbbdae04136aa4303fa271bdfc8d43",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     },
     {
       "url": "https://ollama.com/library/qwen3",
       "provider": "ollama",
       "covers": "qwen3 context length and sizes",
-      "hash": null,
+      "hash": "12a83634035b1fb1027615d42e53a9ecd34a648b76802fdf693b2a49f08a8c64",
       "etag": null,
       "lastModified": null,
-      "lastChecked": null,
-      "lastChanged": null
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "provider": "openai",
+      "covers": "gpt-6.1-terra context window, max output, effort and pricing",
+      "hash": "092bc80be6499021503b11c713076b87beb054df7b47c801b9be1758ceadbc1e",
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
+    },
+    {
+      "url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "provider": "openai",
+      "covers": "gpt-6-luna context window, max output, effort and pricing",
+      "hash": "34d2e65b00b7a9f1caca850b9d8c23a7d40b9eb3cd69e38d200d839a750595e3",
+      "etag": null,
+      "lastModified": null,
+      "lastChecked": "2026-12-18",
+      "lastChanged": "2026-12-18"
     }
   ],
-  "suggested": [],
+  "suggested": [
+    {
+      "url": "https://developers.openai.com/api/docs/deprecations",
+      "provider": "openai",
+      "covers": "Model shutdown dates and replacements",
+      "why": "Official list of OpenAI retirements; the gpt-5 and gpt-6-sol notes depend on it and no pinned source covers it.",
+      "found": "2026-12-18"
+    },
+    {
+      "url": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+      "provider": "anthropic",
+      "covers": "Claude retirement dates",
+      "why": "Official Anthropic deprecation schedule; the models overview only links to it.",
+      "found": "2026-12-18"
+    }
+  ],
   "rejected": []
 }
