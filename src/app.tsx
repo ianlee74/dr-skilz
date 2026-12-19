@@ -4814,6 +4814,8 @@ async function runTests(w: Workspace, keys?: string[]) {
     gate ??= new Promise((r) => (openGate = r));
     draw();
     try {
+      // Lanes already past the gate take their job first, so the count below is what's really left.
+      await new Promise((r) => setTimeout(r, 0));
       while (early.queue.length && live()) {
         // confirm() answers 0 at once while another dialog is open, which would read as Stop.
         while (isAsking()) await new Promise((r) => setTimeout(r, 200));

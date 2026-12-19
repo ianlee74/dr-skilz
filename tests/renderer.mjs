@@ -183,6 +183,24 @@ try {
           if (q.includes('{"name": a short kebab-case name'))
             return reply(JSON.stringify({ name: "Receipt Reader", files: { "SKILL.md": "---\nname: receipt-reader\ndescription: Reads receipts.\n---\n# Receipt reader\n", "evals/cases.yaml": "cases:\n  - name: one\n    input: a receipt\n    expect:\n      rubric: ok\n" } }));
           if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
+          // #60: the check before suggestions appear. "fix" fixes Two invoices, "fail" throws; checkHold holds the reply.
+          if (q.includes("You check new test cases")) {
+            (window.chatLog ||= []).push("check");
+            if (window.checkHold) await window.checkHold;
+            if (window.checkStub === "fail") throw new Error("Check failed");
+            const names = [...q.matchAll(/^- name: (.+)$/gm)].map((m) => m[1]);
+            return reply(
+              JSON.stringify({
+                cases: names.map((name) =>
+                  window.checkStub === "fix" && name === "Two invoices"
+                    ? { name, problems: ["The rubric doesn't say what handling both means."], fixed: { name, input: "Two invoices from ACME", expect: { rubric: "Handles both invoices" } } }
+                    : { name, problems: [], fixed: null },
+                ),
+              }),
+            );
+          }
+          if (q.includes("A test case for an AI skill failed")) (window.chatLog ||= []).push("diagnose");
+          if (q.includes("You review the test suite")) (window.chatLog ||= []).push("advise");
           if (q.includes("A test case for an AI skill failed"))
             return reply(
               JSON.stringify({
@@ -271,6 +289,8 @@ try {
         if (a === "runCase") {
           (window.runs ||= []).push(b);
           if (window.hold) await window.hold;
+          // #60: hold runCase calls numbered holdFrom and up (counted in window.runs) until hold2 resolves.
+          if (window.holdFrom && window.runs.length >= window.holdFrom && window.hold2) await window.hold2;
           // The Run page's runs report one step to the live log.
           if (b.runId && window.runProgress) window.runProgress(b.runId, { t: 300, kind: "status", text: "Turn 1" });
           // The Run page's requests (typed there) mention the status page; tests send the cases' inputs.
@@ -1649,12 +1669,15 @@ try {
     assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · \d+ of 16 runs/);
     assert.equal(await p.locator(".run-bar").count(), 0);
     await p.locator(".matrix .rate.running").first().waitFor();
+    // #60: every case run has started before any fails, so the early check has nothing to pause.
+    await p.waitForFunction(() => window.runs.length === 8);
     await p.evaluate(() => {
       window.hold = null;
       window.release();
     });
     await p.locator(".live-panel").waitFor({ state: "detached" });
     await p.locator(".run-bar").waitFor();
+    assert.equal(await p.locator("dialog.confirm[open]").count(), 0, "no early-check dialog");
     const runs = await p.evaluate(() => window.runs);
     assert.equal(runs.length, 8);
     assert.equal(runs[0].scripts, true);
@@ -1711,10 +1734,53 @@ try {
     assert.match(await matrixRow("Blank").innerText(), /rubric · 4 runs\s+100%\s+100%/);
     assert.match(await matrixRow("ACME invoice").innerText(), /100%\s+100%/);
     // The advisor suggests cases, which run only when picked and join the tests only when kept.
+    // #60: each new suggestion is checked first, and its row appears only once the check has replied.
+    await p.evaluate(() => {
+      window.chatLog = [];
+      window.checkHold = new Promise((r) => (window.releaseCheck = r));
+    });
     await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await p.getByRole("button", { name: "Checking…" }).waitFor();
+    assert.equal(await matrixRow("Two invoices").count(), 0, "no row before the check replies");
+    await p.evaluate(() => {
+      window.checkHold = null;
+      window.releaseCheck();
+    });
     await matrixRow("Two invoices").waitFor();
+    assert.deepEqual(await p.evaluate(() => window.chatLog), ["advise", "check"]);
     assert.match(await matrixRow("Two invoices").innerText(), /Suggested\s+Two invoices\s+Nothing checks more than one invoice\.[\s\S]*Not run yet/);
+    assert.match(await matrixRow("Two invoices").innerText(), /Not run yet\s+✓ Checked/);
     assert.match(await matrixRow("Trigger tests").innerText(), /Advisor: 1 to retire/);
+    await p
+      .getByText("Judging rubrics, checking suggested cases and diagnosing failures (after a run, or early when a test looks wrong) use the assistant's model; that cost isn't counted in the cost per run.")
+      .waitFor();
+    // A fix from the check is applied and shown as a diff, and Undo brings back the advisor's version.
+    await matrixRow("Two invoices").getByRole("button", { name: "Discard" }).click();
+    await matrixRow("Two invoices").waitFor({ state: "detached" });
+    await p.evaluate(() => (window.checkStub = "fix"));
+    await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await matrixRow("Two invoices").getByText("Fixed by the check").waitFor();
+    assert.match(await matrixRow("Two invoices").innerText(), /Not run yet\s+Fixed by the check\s+Undo/);
+    await matrixRow("Two invoices").locator(".case-name").click();
+    const sugInsp = p.getByRole("complementary", { name: "Suggested case Two invoices" });
+    await sugInsp.getByText("What the check found").waitFor();
+    assert.match(await sugInsp.innerText(), /The rubric doesn't say what handling both means\./);
+    assert.match(await sugInsp.locator(".diff").innerText(), /- {5}rubric: Handles both\n[\s\S]*\+ {5}rubric: Handles both invoices/);
+    await sugInsp.getByRole("button", { name: "Undo the fix" }).click();
+    await matrixRow("Two invoices").getByText("Original kept").waitFor();
+    assert.match(await sugInsp.innerText(), /You kept the advisor's original\./);
+    await sugInsp.getByRole("tab", { name: "Case" }).click();
+    assert.equal(await sugInsp.getByLabel("Judge passes it when").inputValue(), "Handles both");
+    await sugInsp.getByRole("button", { name: "Close" }).click();
+    // A failed check still shows the suggestion, as not checked, with Check again.
+    await matrixRow("Two invoices").getByRole("button", { name: "Discard" }).click();
+    await matrixRow("Two invoices").waitFor({ state: "detached" });
+    await p.evaluate(() => (window.checkStub = "fail"));
+    await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await matrixRow("Two invoices").getByText("Not checked").waitFor();
+    await p.evaluate(() => (window.checkStub = undefined));
+    await matrixRow("Two invoices").getByRole("button", { name: "Check again" }).click();
+    await matrixRow("Two invoices").getByText("✓ Checked").waitFor();
     // Run all ticked every row; Clear empties the selection.
     assert.match(await p.locator(".run-bar").innerText(), /3 of 4 selected/);
     await p.locator(".run-bar").getByRole("button", { name: "Clear" }).click();
@@ -2184,6 +2250,88 @@ try {
     await p.keyboard.press("Escape");
     await p.click(".notes-dialog button.primary");
     await p.waitForSelector(".notes-dialog", { state: "detached" });
+    // #60: when a case's first failures point to a bad test, the run pauses and asks: skip it, run them all, or stop.
+    await p.evaluate(() => {
+      const r = "/skills/bad-test";
+      Object.assign(window.disk, {
+        [r + "/SKILL.md"]: "# Bad test\n\nReturn the vendor of the invoice.\n",
+        [r + "/evals/cases.yaml"]: "runs: 5\nconfigs:\n  - model: claude-haiku-5-5\ncases:\n  - name: Blank\n    input: nothing here\n    expect:\n      includes: [vendor]\n",
+      });
+      window.pickResult = { root: r, kind: "skill" };
+      // Ollama's lane runs 2 at a time, so the case's later runs are still waiting when the first two fail.
+      window.routeAs = "ollama";
+    });
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    await p.locator(".switcher button", { hasText: "Open skill folder" }).click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("bad-test"));
+    await p.locator(".skill-side nav button", { hasText: "Tests" }).click();
+    const badRow = p.locator(".matrix tbody tr", { hasText: "Blank" });
+    await badRow.waitFor();
+    const testVersions = () =>
+      p.evaluate(() => (JSON.parse(sessionStorage.histories || "{}")["/skills/bad-test"]?.versions ?? []).filter((v) => v.kind === "tests").length);
+    const pausedRun = async () => {
+      await p.evaluate(() => {
+        window.runs = [];
+        window.chatLog = [];
+        window.holdFrom = 3;
+        window.hold2 = new Promise((r) => (window.release2 = r));
+      });
+      // Run all ticks the row, so later runs read "Run selected".
+      await p.getByRole("button", { name: /^(Run all|Run selected) · 5 runs$/ }).click();
+      await p.waitForSelector("dialog.confirm[open]");
+      assert.equal(await p.locator("#confirm-title").innerText(), "“Blank” looks like a bad test");
+      assert.match(await p.locator("#confirm-detail").innerText(), /can't name a vendor[\s\S]* 1 of its runs haven't started yet\.$/);
+      assert.deepEqual(await p.locator("dialog.confirm .actions button").allInnerTexts(), ["Stop the run", "Run them all", "Skip this case"]);
+      assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · Paused for your choice/);
+    };
+    const releaseHeld = async () => {
+      await p.evaluate(() => {
+        window.hold2 = null;
+        window.release2();
+      });
+      await p.locator(".run-bar").waitFor();
+    };
+    // Skip this case: its unstarted run is dropped, the cell says so, and the early diagnosis isn't paid for twice.
+    await pausedRun();
+    await p.locator("dialog.confirm").getByRole("button", { name: "Skip this case" }).click();
+    await p.waitForFunction(() => /· 1 skipped/.test(document.querySelector(".live-panel")?.textContent ?? ""));
+    assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · 2 of 4 runs · 1 skipped/);
+    await releaseHeld();
+    assert.equal(await p.evaluate(() => window.runs.length), 4);
+    assert.equal(await badRow.locator(".rate").getAttribute("title"), "1 runs skipped: the test looked wrong");
+    await badRow.getByText("TEST").waitFor();
+    await p.waitForTimeout(200);
+    assert.deepEqual(await p.evaluate(() => window.chatLog), ["diagnose"]);
+    await badRow.locator(".case-name").click();
+    const badInsp = p.getByRole("complementary", { name: "Case Blank" });
+    await badInsp.getByRole("tab", { name: "Runs" }).click();
+    await badInsp.getByText("1 runs were skipped because the test looked wrong.").waitFor();
+    await badInsp.getByRole("button", { name: "Close" }).click();
+    // Run them all: every run happens, nothing more is asked, and the case is diagnosed again after the run.
+    const versionsBefore = await testVersions();
+    await pausedRun();
+    await p.locator("dialog.confirm").getByRole("button", { name: "Run them all" }).click();
+    await releaseHeld();
+    assert.equal(await p.evaluate(() => window.runs.length), 5);
+    await p.waitForFunction(() => window.chatLog.length === 2);
+    assert.equal(await p.locator("dialog.confirm[open]").count(), 0);
+    assert.equal(await badRow.locator(".rate").getAttribute("title"), null);
+    await p.waitForFunction((n) => (JSON.parse(sessionStorage.histories || "{}")["/skills/bad-test"]?.versions ?? []).filter((v) => v.kind === "tests").length > n, versionsBefore);
+    // Esc means Stop the run: nothing more starts, and no version is saved.
+    const versionsStop = await testVersions();
+    await pausedRun();
+    await p.keyboard.press("Escape");
+    await releaseHeld();
+    assert.equal(await p.evaluate(() => window.runs.length), 4);
+    await p.waitForTimeout(300);
+    assert.equal(await testVersions(), versionsStop);
+    await p.evaluate(() => {
+      window.routeAs = undefined;
+      window.holdFrom = undefined;
+    });
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.waitForSelector(".ProseMirror");
     // A model without a profile runs the assistant; its cost shows as unknown.
     await p.keyboard.press("ControlOrMeta+,");
     await p.getByRole("tab", { name: "AI providers", exact: true }).click();
