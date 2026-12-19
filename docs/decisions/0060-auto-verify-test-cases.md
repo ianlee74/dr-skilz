@@ -17,6 +17,7 @@ Nobody answered the intent's open questions, so these are the spec's defaults:
 - **Esc or a click outside the dialog means Stop the run**, as `confirm()` resolves 0 for both. The run waits for any other dialog to close before asking, because `confirm()` answers 0 at once while one is open.
 - **The pause fires only while runs of the case are still unstarted.** Once every run has started, the cost is already spent, so pausing would only add a click; the diagnosis after the run covers it. With small suites (lane limits of 2–8, 2–3 runs per case) this is common, and the docs say so.
 - **Before asking, the pause yields one tick** so lanes that were already past the gate take their job, and the count in the dialog is what's really left.
+- **Undo, Check again and Use the fixed case are disabled during a run**, so a change to a case can't drop results mid-run.
 - A run that skipped a **kept** case is partial: no metrics update, and its version is saved as partial. Skipping only suggestions doesn't make it partial, because suggestions never count in the metrics.
 
 ## Not done
