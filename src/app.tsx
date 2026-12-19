@@ -167,8 +167,14 @@ import {
   parseDiagnosis,
   advisePrompt,
   parseAdvice,
+  checkCasesPrompt,
+  parseCheck,
+  EARLY_FAILS,
   type Advice,
   type Case,
+  type CaseResult,
+  type Failure,
+  type Suggested,
   type Diagnosis,
   type Retire,
   type Explained,
@@ -381,6 +387,9 @@ let testing: {
     /** Runs left and cells started, by "row|setup index". */
     pending: Map<string, number>;
     started: Set<string>;
+    /** Waiting for the user's choice about a case that looks like a bad test; runs skipped after that choice. */
+    paused: boolean;
+    skipped: number;
   } | null = null,
   testError = "",
   drafting = false;
@@ -4512,7 +4521,8 @@ const diagOf = (w: Workspace) => {
   if (!m) diagnoses.set(w.id, (m = new Map()));
   return m;
 };
-type AdviceState = Advice & { busy: boolean; error: string };
+/** `phase`: "checking" while the new suggestions are being checked, before they're shown. */
+type AdviceState = Advice & { busy: boolean; error: string; phase?: "checking" };
 const advice = new Map<string, AdviceState>();
 const adviceOf = (w: Workspace) => {
   let a = advice.get(w.id);
@@ -4665,6 +4675,7 @@ async function runTests(w: Workspace, keys?: string[]) {
         return {
           name: c.name,
           runs: fresh ? [] : was.runs,
+          ...(!fresh && was.skipped ? { skipped: was.skipped } : {}),
           ...(arms ? { without: fresh ? [] : (was.without ?? []) } : {}),
           ...(na ? { na } : {}),
         };
@@ -4676,7 +4687,9 @@ async function runTests(w: Workspace, keys?: string[]) {
   });
   const pending = new Map<string, number>();
   const started = new Set<string>();
-  const jobs: { cell: string; lane: string; go: () => Promise<void> }[] = [];
+  // `row` and `arm` for the early check; `begun` once a lane takes the job; `skip` when the user skipped its case.
+  type Job = { cell: string; lane: string; row: string; arm: "with" | "without" | "trigger"; begun: boolean; skip?: boolean; res?: CaseResult; go: () => Promise<void> };
+  const jobs: Job[] = [];
   results.forEach((res, ci) => {
     const prof = profileOf(res.config.model)!;
     // Requests go out in lanes by route (API, subscription CLI, Ollama), each with its own limit.
@@ -4689,6 +4702,10 @@ async function runTests(w: Workspace, keys?: string[]) {
           jobs.push({
             cell: row + "|" + ci,
             lane,
+            row,
+            arm,
+            begun: false,
+            res: res.cases[k],
             go: async () => {
               const into = arm === "with" ? res.cases[k].runs : res.cases[k].without!;
               try {
@@ -4738,6 +4755,9 @@ async function runTests(w: Workspace, keys?: string[]) {
           jobs.push({
             cell: "t|" + ci,
             lane,
+            row: "t",
+            arm: "trigger",
+            begun: false,
             go: async () => {
               try {
                 const r = await call("chat", {
@@ -4758,11 +4778,91 @@ async function runTests(w: Workspace, keys?: string[]) {
   });
   for (const j of jobs) pending.set(j.cell, (pending.get(j.cell) ?? 0) + 1);
   // A rerun clears the old diagnosis of the rows it runs.
-  for (const k of run) if (k.startsWith("c:")) diagOf(w).delete(k.slice(2));
+  for (const k of run) if (k.startsWith("c:") || k.startsWith("s:")) diagOf(w).delete(k.slice(2));
   const onlySug = [...run].every((k) => k.startsWith("s:"));
   const label =
     run.size === all.length ? "All cases" : onlySug ? `${run.size} suggested case${run.size === 1 ? "" : "s"}` : `${run.size} of ${all.length} rows`;
-  testing = { done: 0, total: jobs.length, stop: false, label, partial: run.size < all.length, pending, started };
+  const skillText = await mainText(w);
+  // The early check: a case whose first failures point to a bad test pauses the run and asks what to do.
+  const early = { asked: new Set<string>(), skipped: new Set<string>(), all: false, queue: [] as string[], over: false };
+  const caseByRow = new Map(cases.map((c) => [rowOf(c), c]));
+  const unstarted = (row: string) => jobs.filter((j) => j.row === row && !j.begun && !j.skip).length;
+  const failuresOf = (name: string): Failure[] =>
+    results
+      .map((r) => ({ setup: setupName(r.config), runs: (r.cases.find((x) => x.name === name)?.runs ?? []).filter((x) => !x.ok && !x.error) }))
+      .filter((f) => f.runs.length);
+  let gate: Promise<void> | null = null;
+  let openGate: (() => void) | null = null;
+  let asking = false;
+  const live = () => !!testing && !testing.stop && !early.all && !early.over;
+  const skipRow = (row: string) => {
+    early.skipped.add(row);
+    for (const j of jobs)
+      if (j.row === row && !j.begun && !j.skip) {
+        j.skip = true;
+        pending.set(j.cell, pending.get(j.cell)! - 1);
+        if (testing) {
+          testing.total--;
+          testing.skipped++;
+        }
+        if (j.res) j.res.skipped = (j.res.skipped ?? 0) + 1;
+      }
+  };
+  const pause = async () => {
+    asking = true;
+    if (testing) testing.paused = true;
+    gate ??= new Promise((r) => (openGate = r));
+    draw();
+    try {
+      // Lanes already past the gate take their job first, so the count below is what's really left.
+      await new Promise((r) => setTimeout(r, 0));
+      while (early.queue.length && live()) {
+        // confirm() answers 0 at once while another dialog is open, which would read as Stop.
+        while (isAsking()) await new Promise((r) => setTimeout(r, 200));
+        const row = early.queue.shift()!;
+        const n = unstarted(row);
+        if (!n || !live()) continue;
+        const name = row.slice(2);
+        const d = diagOf(w).get(name)?.d;
+        const choice = await confirm({
+          title: `“${name}” looks like a bad test`,
+          detail: `${d?.summary ? d.summary + " " : ""}${n} of its runs haven't started yet.`,
+          buttons: [{ label: "Stop the run" }, { label: "Run them all" }, { label: "Skip this case", kind: "primary" }],
+          focus: 2,
+        });
+        if (choice === 2) skipRow(row);
+        else if (choice === 1) early.all = true;
+        else if (testing) testing.stop = true;
+      }
+    } finally {
+      asking = false;
+      if (testing) testing.paused = false;
+      const open = openGate;
+      gate = null;
+      openGate = null;
+      open?.();
+      draw();
+    }
+  };
+  const checkEarly = (j: Job) => {
+    if (j.arm !== "with" || j.row === "t" || early.asked.has(j.row) || !live()) return;
+    const c = caseByRow.get(j.row);
+    if (!c) return;
+    const failures = failuresOf(c.name);
+    if (failures.reduce((n, f) => n + f.runs.length, 0) < EARLY_FAILS || !unstarted(j.row)) return;
+    early.asked.add(j.row);
+    void (async () => {
+      const d = parseDiagnosis(await assistantJson(diagnosePrompt(c, failures, skillText, w.kind)));
+      if (!live() || d.verdict !== "test" || !unstarted(j.row)) return;
+      diagOf(w).set(c.name, { d });
+      early.queue.push(j.row);
+      draw();
+      if (!asking) await pause();
+    })().catch(() => {
+      // A failed early check changes nothing: kept cases are still diagnosed after the run.
+    });
+  };
+  testing = { done: 0, total: jobs.length, stop: false, label, partial: run.size < all.length, pending, started, paused: false, skipped: 0 };
   testResults.set(w.id, { at: Date.now(), results });
   uiOf(w).menu = false;
   draw();
@@ -4771,27 +4871,36 @@ async function runTests(w: Workspace, keys?: string[]) {
     (j) => j.lane,
     laneLimit,
     async (j) => {
+      j.begun = true;
       started.add(j.cell);
       draw();
       await j.go();
       pending.set(j.cell, pending.get(j.cell)! - 1);
       if (testing) testing.done++;
+      checkEarly(j);
       draw();
     },
     () => !!testing?.stop,
+    { gate: () => gate ?? undefined, skip: (j) => !!j.skip },
   );
+  early.over = true;
   const stopped = testing?.stop;
   testing = null;
   testResults.set(w.id, { at: Date.now(), results });
-  if (!stopped && run.size === all.length) setMetrics(w, keptResults(results, suite), suite.runs);
-  if (!stopped)
-    void saveVersion(w, { kind: "tests", label: "Test run", tests: tally(keptResults(results, suite), setupName, suite.runs, run.size < all.length), metrics: w.metrics });
+  // Skipping a kept case leaves its numbers incomplete, so the run doesn't update the metrics.
+  const partial = run.size < all.length || [...early.skipped].some((k) => k.startsWith("c:"));
+  if (!stopped && !partial) setMetrics(w, keptResults(results, suite), suite.runs);
+  if (!stopped) void saveVersion(w, { kind: "tests", label: "Test run", tests: tally(keptResults(results, suite), setupName, suite.runs, partial), metrics: w.metrics });
   persist();
   changed();
-  // Each kept case that failed somewhere gets a diagnosis: is the test wrong, or the skill?
+  // Each kept case that failed somewhere gets a diagnosis: is the test wrong, or the skill? A skipped case keeps its early one.
   if (!stopped)
     for (const c of suite.cases)
-      if (run.has("c:" + c.name) && results.some((r) => r.cases.find((x) => x.name === c.name)?.runs.some((x) => !x.ok && !x.error)))
+      if (
+        run.has("c:" + c.name) &&
+        !early.skipped.has("c:" + c.name) &&
+        results.some((r) => r.cases.find((x) => x.name === c.name)?.runs.some((x) => !x.ok && !x.error))
+      )
         await diagnose(w, c.name);
 }
 async function diagnose(w: Workspace, name: string) {
@@ -4852,26 +4961,101 @@ async function suggestCases(w: Workspace) {
     return draw();
   }
   a.busy = true;
+  a.phase = undefined;
   a.error = "";
   draw();
   try {
     const r = parseAdvice(await assistantJson(advisePrompt(suite, await mainText(w), resultsText(w), w.kind)), suite);
     const have = new Set(a.add.map((x) => x.name));
-    a.add.push(...r.add.filter((x) => !have.has(x.name)));
+    const fresh = r.add.filter((x) => !have.has(x.name));
     a.retire = r.retire;
+    if (fresh.length) {
+      // Each new suggestion is checked before it's shown, so a bad test is caught before anyone pays for a run.
+      a.phase = "checking";
+      draw();
+      await checkInto(w, fresh);
+      a.add.push(...fresh);
+    }
     if (!r.add.length && !r.retire.length) a.error = "The advisor has nothing to add: the cases cover the skill well.";
   } catch (e) {
     a.error = errorText(e);
   } finally {
     a.busy = false;
+    a.phase = undefined;
     draw();
   }
+}
+/** Drops a suggestion's results: they came from another version of it. */
+function dropResults(w: Workspace, name: string) {
+  for (const r of testResults.get(w.id)?.results ?? []) r.cases = r.cases.filter((c) => c.name !== name);
+}
+/** Checks suggestions with one request and applies its fixes, keeping the advisor's version for Undo. A failed check marks them "unchecked". */
+async function checkInto(w: Workspace, list: Suggested[]) {
+  try {
+    const m = parseCheck(await assistantJson(checkCasesPrompt(list, await mainText(w), w.kind)), list);
+    for (const x of list) {
+      const r = m.get(x.name) ?? { problems: [] };
+      if (r.fixed) {
+        const before = { input: x.input, expect: x.expect };
+        x.input = r.fixed.input;
+        x.expect = r.fixed.expect;
+        x.check = { state: "fixed", problems: r.problems, before };
+        dropResults(w, x.name);
+      } else x.check = r.problems.length ? { state: "flagged", problems: r.problems } : { state: "ok" };
+    }
+  } catch (e) {
+    const error = errorText(e);
+    for (const x of list) x.check = { state: "unchecked", error };
+  }
+}
+/** Checks the named suggestions again ("Check again"). */
+async function checkSuggestions(w: Workspace, names: string[]) {
+  const a = adviceOf(w);
+  if (a.busy || testing) return;
+  const list = a.add.filter((x) => names.includes(x.name));
+  if (!list.length) return;
+  a.busy = true;
+  a.phase = "checking";
+  draw();
+  try {
+    await checkInto(w, list);
+  } finally {
+    a.busy = false;
+    a.phase = undefined;
+    draw();
+  }
+}
+/** Restores the advisor's version of a suggestion the check fixed. */
+function undoCheck(w: Workspace, name: string) {
+  const x = adviceOf(w).add.find((y) => y.name === name);
+  if (!x || x.check?.state !== "fixed" || !x.check.before || testing) return;
+  x.input = x.check.before.input;
+  x.expect = x.check.before.expect;
+  x.check = { state: "undone", problems: x.check.problems };
+  dropResults(w, name);
+  diagOf(w).delete(name);
+  draw();
+}
+/** Takes the fixed case from a suggestion's early diagnosis, keeping its name; Undo brings the old one back. */
+function takeFixedCase(w: Workspace, name: string) {
+  const x = adviceOf(w).add.find((y) => y.name === name);
+  const d = diagOf(w).get(name)?.d;
+  if (!x || !d?.fixCase || testing) return;
+  const before = { input: x.input, expect: x.expect };
+  x.input = d.fixCase.input;
+  x.expect = d.fixCase.expect;
+  x.check = { state: "fixed", problems: [d.summary], before };
+  dropResults(w, name);
+  diagOf(w).delete(name);
+  draw();
 }
 async function keepSuggestion(w: Workspace, name: string) {
   const a = adviceOf(w);
   const x = a.add.find((y) => y.name === name);
   if (!x) return;
-  await changeSuite(w, "kept a suggested test case", (t) => appendCase(t, x), (f) => folderAppendCase(f, x));
+  // Only the case itself goes to the tests file, never the check's notes.
+  const c = { name: x.name, input: x.input, expect: x.expect };
+  await changeSuite(w, "kept a suggested test case", (t) => appendCase(t, c), (f) => folderAppendCase(f, c));
   a.add = a.add.filter((y) => y !== x);
   const u = uiOf(w);
   if (u.sel.delete("s:" + name)) u.sel.add("c:" + name);
@@ -4884,7 +5068,8 @@ function discardSuggestion(w: Workspace, name: string) {
   const u = uiOf(w);
   u.sel.delete("s:" + name);
   if (u.active === "s:" + name) u.active = "";
-  for (const r of testResults.get(w.id)?.results ?? []) r.cases = r.cases.filter((c) => c.name !== name);
+  dropResults(w, name);
+  diagOf(w).delete(name);
   draw();
 }
 async function retire(w: Workspace, r: Retire) {
@@ -4926,7 +5111,7 @@ const points = (d: number) => {
   const n = Math.round(d * 100);
   return n > 0 ? "+" + n : n < 0 ? "−" + -n : "±0";
 };
-function Cell(props: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number; base?: number | null }) {
+function Cell(props: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number; base?: number | null; skipped?: number }) {
   const { rate, base } = props;
   const main = <RateCell {...props} />;
   if (base === undefined || props.na || rate == null || (testing?.pending.get(props.cell) ?? 0) > 0) return main;
@@ -4943,7 +5128,7 @@ function Cell(props: { cell: string; runs: number; na?: boolean; rate: number | 
     </span>
   );
 }
-function RateCell({ cell, runs, na, rate, errors }: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number }) {
+function RateCell({ cell, runs, na, rate, errors, skipped }: { cell: string; runs: number; na?: boolean; rate: number | null; errors: number; skipped?: number }) {
   if (na) return <span className="rate na" title="Mocked tools run on the Anthropic API only">n/a</span>;
   if ((testing?.pending.get(cell) ?? 0) > 0)
     return testing!.started.has(cell) ? (
@@ -4951,13 +5136,18 @@ function RateCell({ cell, runs, na, rate, errors }: { cell: string; runs: number
     ) : (
       <span className="rate queued" title="Waiting to run">–</span>
     );
+  const skip = skipped ? `${skipped} runs skipped: the test looked wrong` : undefined;
   if (rate == null)
     return errors ? (
       <span className="rate none" title={`${errors} run${errors === 1 ? "" : "s"} couldn't complete`}>!</span>
     ) : (
-      <span className="rate empty" title={runs ? "" : "Not run yet"}>—</span>
+      <span className="rate empty" title={skip ?? (runs ? "" : "Not run yet")}>—</span>
     );
-  return <span className={"rate " + rateClass(rate)}>{pct(rate)}</span>;
+  return (
+    <span className={"rate " + rateClass(rate)} title={skip}>
+      {pct(rate)}
+    </span>
+  );
 }
 const CAUSE: Record<string, [string, string]> = { test: ["TEST", "The test is wrong"], skill: ["SKILL", "The skill is wrong"], both: ["BOTH", "Partly the test, partly the skill"] };
 function Verdict({ v }: { v: string }) {
@@ -4965,6 +5155,100 @@ function Verdict({ v }: { v: string }) {
     <span className={"verdict " + v} title={CAUSE[v][1]}>
       {CAUSE[v][0]}
     </span>
+  );
+}
+/** One case's YAML against another's, as - and + lines. */
+function CaseDiff({ from, to }: { from: Pick<Case, "name" | "input" | "expect">; to: Pick<Case, "name" | "input" | "expect"> }) {
+  return (
+    <pre className="diff">
+      {diffLines(caseYaml(from), caseYaml(to)).map((o, j) => (
+        <span key={j} className={o.type}>
+          {(o.type === "add" ? "+ " : o.type === "del" ? "- " : "  ") + o.text + "\n"}
+        </span>
+      ))}
+    </pre>
+  );
+}
+/** A suggestion's line from the check before a run, under its status in the Diagnosis column. */
+function CheckLine({ w, x }: { w: Workspace; x: Suggested }) {
+  const k = x.check;
+  if (!k) return null;
+  if (k.state === "ok") return <span className="muted">✓ Checked</span>;
+  if (k.state === "unchecked")
+    return (
+      <div className="row">
+        <span className="warn" title={k.error}>
+          Not checked
+        </span>
+        <button className="small" disabled={adviceOf(w).busy || !!testing} onClick={() => void checkSuggestions(w, [x.name])}>
+          Check again
+        </button>
+      </div>
+    );
+  const title = k.problems.join("\n");
+  if (k.state === "fixed")
+    return (
+      <div className="row">
+        <span className="good" title={title}>
+          Fixed by the check
+        </span>
+        {k.before && (
+          <button className="small" disabled={!!testing} onClick={() => undoCheck(w, x.name)}>
+            Undo
+          </button>
+        )}
+      </div>
+    );
+  return k.state === "flagged" ? (
+    <span className="warn" title={title}>
+      Check found a problem
+    </span>
+  ) : (
+    <span className="muted" title={title}>
+      Original kept
+    </span>
+  );
+}
+/** "What the check found", on a suggestion's Why tab. */
+function CheckFound({ w, x }: { w: Workspace; x: Suggested }) {
+  const k = x.check;
+  if (!k) return null;
+  const list = (ps: string[]) => (
+    <ul>
+      {ps.map((p, i) => (
+        <li key={i}>{p}</li>
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      <h4>What the check found</h4>
+      {k.state === "ok" ? (
+        <p>No problems found.</p>
+      ) : k.state === "unchecked" ? (
+        <>
+          <p className="warn">Couldn't check this case: {k.error}</p>
+          <button disabled={adviceOf(w).busy || !!testing} onClick={() => void checkSuggestions(w, [x.name])}>
+            Check again
+          </button>
+        </>
+      ) : (
+        <>
+          {list(k.problems)}
+          {k.state === "fixed" && k.before && (
+            <>
+              <p>The check changed the case:</p>
+              <CaseDiff from={{ name: x.name, ...k.before }} to={x} />
+              <button disabled={!!testing} onClick={() => undoCheck(w, x.name)}>
+                Undo the fix
+              </button>
+            </>
+          )}
+          {k.state === "flagged" && <p className="muted">The check couldn't fix it. Edit it on the Case tab, or discard it.</p>}
+          {k.state === "undone" && <p className="muted">You kept the advisor's original.</p>}
+        </>
+      )}
+    </>
   );
 }
 function SetupsPanel({ w, suite, text }: { w: Workspace; suite: Suite | null; text: string }) {
@@ -5110,7 +5394,11 @@ function CaseForm({ w, c, suggested }: { w: Workspace; c: Case; suggested: boole
     if (suggested) {
       const a = adviceOf(w);
       const x = a.add.find((y) => y.name === c.name);
-      if (x) Object.assign(x, { name: next.name, input: next.input, expect: next.expect });
+      if (x) {
+        Object.assign(x, { name: next.name, input: next.input, expect: next.expect });
+        // After the user's own edit, Undo can't go back past it.
+        if (x.check?.state === "fixed") delete x.check.before;
+      }
       const u = uiOf(w);
       if (u.active === "s:" + c.name) u.active = "s:" + next.name;
       return draw();
@@ -5255,8 +5543,9 @@ function RunsList({ w, name, configs }: { w: Workspace; name: string; configs: C
             <h4>
               {setupName(cfg)} <span className="muted">{cr?.na ? "can't run here" : pct(passRate(cr?.runs ?? []))}</span>
             </h4>
+            {cr?.skipped ? <p className="muted">{cr.skipped} runs were skipped because the test looked wrong.</p> : null}
             {!cr?.runs.length ? (
-              <p className="muted">{cr?.na ? "Mocked tools run on the Anthropic API only." : "Not run yet."}</p>
+              cr?.skipped ? null : <p className="muted">{cr?.na ? "Mocked tools run on the Anthropic API only." : "Not run yet."}</p>
             ) : (
               cr.runs.map((x, i) => {
                 const calls = toolCalls(x.tools);
@@ -5383,6 +5672,7 @@ function Inspector({ w, suite, configs, triggersOn }: { w: Workspace; suite: Sui
     const rates = (testResults.get(w.id)?.results ?? []).map((r) => passRate(r.cases.find((y) => y.name === name)?.runs ?? []));
     const ran = rates.some((r) => r != null);
     const gap = rates.some((r) => r != null && r < 1);
+    const early = diagOf(w).get(name)?.d;
     return (
       <aside className="inspector" aria-label={"Suggested case " + c.name}>
         {el}
@@ -5399,6 +5689,35 @@ function Inspector({ w, suite, configs, triggersOn }: { w: Workspace; suite: Sui
                     ? "It fails on some setups, so it catches a real gap: worth keeping."
                     : "It passes on every setup, so it may not add much."}
               </p>
+              <CheckFound w={w} x={x} />
+              {early && (
+                <>
+                  <h4>What the run showed</h4>
+                  <div className="row">
+                    <Verdict v={early.verdict} />
+                    <strong>{CAUSE[early.verdict][1]}</strong>
+                  </div>
+                  <p>{early.summary}</p>
+                  {early.groups.map((g, j) => (
+                    <div key={j} className="diag-group">
+                      <div className="row">
+                        <Verdict v={g.cause} />
+                        <strong>{g.setups.join(", ")}</strong>
+                      </div>
+                      <p>{g.why}</p>
+                    </div>
+                  ))}
+                  {early.fixCase && (
+                    <>
+                      <h4>Suggested change to the case</h4>
+                      <CaseDiff from={c} to={{ ...early.fixCase, name: c.name }} />
+                      <button className="primary" disabled={!!testing} onClick={() => takeFixedCase(w, name)}>
+                        Use the fixed case
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
             </>
           )}
           {tab === "Case" && <CaseForm w={w} c={c} suggested />}
@@ -5598,6 +5917,7 @@ function TestsView({ w }: { w: Workspace }) {
                 na={r?.na ?? !canRun(suite!, c, cfg)}
                 rate={passRate(r?.runs ?? [])}
                 errors={r?.runs.filter((x) => x.error).length ?? 0}
+                skipped={r?.skipped}
                 {...(arms && !suggested ? { base: passRate(r?.without ?? []) } : {})}
               />
             </td>
@@ -5609,6 +5929,16 @@ function TestsView({ w }: { w: Workspace }) {
               <span className={running ? "muted" : !ran ? "muted" : gap ? "good" : "warn"}>
                 {running ? "Running…" : !ran ? "Not run yet" : gap ? "Catches a real gap" : "Passes everywhere: may not add much"}
               </span>
+              {st?.d && !st.dismissed ? (
+                <button className="diag-link" onClick={() => ((u.active = k), (u.tab = "Why"), draw())}>
+                  <Verdict v={st.d.verdict} /> <span>{st.d.summary}</span>
+                </button>
+              ) : (
+                (() => {
+                  const x = a.add.find((y) => y.name === c.name);
+                  return x ? <CheckLine w={w} x={x} /> : null;
+                })()
+              )}
               <div className="row">
                 <button className="small keep" onClick={() => void keepSuggestion(w, c.name)}>
                   Keep
@@ -5690,7 +6020,8 @@ function TestsView({ w }: { w: Workspace }) {
               {testing ? (
                 <div className="live-panel" role="status">
                   <span className="live">
-                    <i aria-hidden="true" /> Live · {testing.label} · {testing.done} of {testing.total} runs
+                    <i aria-hidden="true" /> Live · {testing.label} ·{" "}
+                    {testing.paused ? "Paused for your choice" : `${testing.done} of ${testing.total} runs${testing.skipped ? ` · ${testing.skipped} skipped` : ""}`}
                   </span>
                   <progress value={testing.done} max={testing.total} aria-label="Test progress" />
                   {testing.partial && <small className="muted">Other rows show their last run</small>}
@@ -5871,7 +6202,7 @@ function TestsView({ w }: { w: Workspace }) {
                   <Plus size={14} /> Add case
                 </button>
                 <button className="advise" disabled={a.busy} onClick={() => void suggestCases(w)}>
-                  <Sparkles size={14} /> {a.busy ? "Suggesting…" : "Suggest more cases"}
+                  <Sparkles size={14} /> {a.busy ? (a.phase === "checking" ? "Checking…" : "Suggesting…") : "Suggest more cases"}
                 </button>
                 <button onClick={() => void openSuite(w)}>{folders ? "Open test settings" : "Open tests file"}</button>
                 {sug.length > 0 && <small className="muted">Suggested cases aren't saved to your tests until you keep them.</small>}
@@ -5904,7 +6235,10 @@ function TestsView({ w }: { w: Workspace }) {
                   {errors} runs couldn't complete and aren't counted in these numbers. Open a case's Runs to see why.
                 </p>
               )}
-              <p className="hint">Judging rubrics and diagnosing failures use the assistant's model; that cost isn't counted in the cost per run.</p>
+              <p className="hint">
+                Judging rubrics, checking suggested cases and diagnosing failures (after a run, or early when a test looks wrong) use the assistant's model; that cost
+                isn't counted in the cost per run.
+              </p>
             </div>
             {suite && u.active && <Inspector w={w} suite={suite} configs={configs} triggersOn={triggersOn} />}
           </div>
