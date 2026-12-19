@@ -51,7 +51,7 @@ Below "Why it was suggested" and "What the last run showed":
 
 ### Live panel
 - Running: `Live · All cases · 7 of 14 runs`. Once something is skipped: `Live · All cases · 7 of 12 runs · 2 skipped`.
-- Paused: `Live · All cases · Paused for your choice`. The progress bar holds its value, and **Stop** stays.
+- Paused: `Live · All cases · Paused for your choice`. The progress bar holds its value. **Stop** stays in the panel, but the dialog covers it, so it can't be clicked: stopping is done from the dialog.
 
 ### The dialog during a run
 ```
@@ -75,7 +75,7 @@ Answers without an invoice can't name a vendor, so the check is too strict.
 "Judging rubrics, checking suggested cases and diagnosing failures (after a run, or early when a test looks wrong) use the assistant's model; that cost isn't counted in the cost per run."
 
 ## User docs (`docs/design.md`)
-- **Scoped runs:** if a case fails twice early in a run, and a quick diagnosis says the test is wrong while runs of it are still waiting to start, the run pauses and asks: **Skip this case**, **Run them all** or **Stop the run**. A run with a skipped case doesn't update the skill's metrics.
+- **Scoped runs:** if a case fails twice early in a run, and a quick diagnosis says the test is wrong while runs of it are still waiting to start, the run pauses and asks: **Skip this case**, **Run them all** or **Stop the run**. A run that skipped a kept case doesn't update the skill's metrics.
 - **Diagnosis:** a case can be diagnosed early, during the run. A skipped case keeps that diagnosis, and it isn't diagnosed again.
 - **Test advisor:** suggestions are checked by the assistant's model before they appear. Fixes show as **Fixed by the check**, with a diff and **Undo**. A failed check shows **Not checked**, with **Check again**.
 - **Cost:** checking and early diagnosis use the assistant's model and aren't counted in the cost per run.

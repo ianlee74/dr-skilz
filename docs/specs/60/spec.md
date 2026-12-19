@@ -168,18 +168,23 @@ Each row is asked about at most once per run, and only one dialog shows at a tim
 **`runLanes` (`src/evals.ts`).** The new signature is `runLanes(jobs, laneOf, limit, work, stop?, opts?: { gate?: () => Promise<void> | void; skip?: (j) => boolean })`. Each lane worker loops:
 ```
 while (queue.length && !stop()) {
-  await opts?.gate?.();
-  if (stop()) break;
-  const j = queue.shift()!;
+  if (opts?.gate) {
+    await opts.gate();
+    if (stop()) break;
+  }
+  const j = queue.shift();
+  if (j === undefined) break;          // another worker took the last job while this one waited
   if (opts?.skip?.(j)) continue;
   await work(j);
 }
 ```
-Calls without `opts` behave exactly as today. Both existing tests in `tests/evals.test.mjs` (~417 and ~434) pass unchanged.
+- The gate is awaited only when one is passed, so calls without `opts` behave exactly as today: no extra await before each job.
+- When the gate resolves, every waiting worker resumes in the same pass. With fewer jobs left than workers, the `undefined` check stops the extra workers cleanly, so they never call `work(undefined)`.
+- Both existing tests in `tests/evals.test.mjs` (~417 and ~434) pass unchanged.
 
 ### 5. After the run
 - `stopped` keeps its meaning (`testing.stop`).
-- A run that skipped any row counts as **partial**:
+- A run that skipped any **kept** (`c:`) row counts as **partial**. Skipping only suggested rows doesn't, because `keptResults` already leaves suggestions out of the metrics. A partial run means:
   - `setMetrics` is not called;
   - `saveVersion` gets `partial = true` from `tally`'s fourth argument;
   - otherwise, as today when not stopped.
@@ -202,10 +207,16 @@ Calls without `opts` behave exactly as today. Both existing tests in `tests/eval
 
 ## Edge cases
 - **Every job has started before the second failure.** This is common: lane limits are 2–8 and runs per case are often 2–3. There is no early diagnosis and no pause, and post-run diagnosis runs as today. With small suites, the pause fires mostly for cases with many runs, several setups, or slow lanes. The docs say "when there are runs of it still to start".
-- **The existing renderer run** (`Run all · 16 runs`, `tests/renderer.mjs` ~1643) has 8 case jobs on the anthropic lane (limit 8), so all of them start at once. There is no early check and no extra request. Its assertions (`window.runs.length === 8`, then 12 and 16, and the TEST diagnosis on Blank) pass unchanged.
+- **The existing renderer runs.** Every test run in `tests/renderer.mjs` was checked:
+  - **`Run all · 16 runs` (~1643).** The anthropic lane (limit 8) holds 16 jobs: setup 0's 4 case jobs and 4 trigger jobs, then setup 1's. The case jobs are held by `window.hold`, and the trigger jobs aren't. The trigger workers therefore start setup 1's jobs almost at once, so all 8 case jobs have usually begun before Blank's failures land on release. "Usually" depends on timing, so make it certain: before releasing `window.hold`, the step waits for `window.runs.length === 8`, meaning every case job has started. Then there is no early check, no dialog and no extra request. The later assertions pass unchanged: 12 and 16 runs, and the TEST diagnosis on Blank.
+  - **Apply & rerun (~1708, 4 jobs)** and **Run selected on Two invoices (~1725, 4 jobs).** Both cases pass, so nothing fails and the trigger never fires.
+  - **The folder suite's Run selected (~2249, 2 jobs: 1 with, 1 without).** At most one run with the skill, so 2 failures can't happen.
+  - The Run page runs (~2028–2076) don't use `runTests`.
+  - The desktop smoke test (`tests/smoke.mjs`) has no test runs.
 - **Two cases flagged at the same moment** are asked about one after the other. If the first answer is Stop or Run them all, the second is never asked.
 - **The quick diagnosis returns after Stop** or after the run ends. It is ignored, and no dialog appears.
-- **Stop pressed while paused** can't happen, because the dialog is modal. Esc in the dialog means Stop the run.
+- **The Stop button while paused.** It stays in the live panel, but the modal dialog covers it, so it can't be clicked. Stopping is done from the dialog: **Stop the run**, Esc, or a click outside.
+- **Keeping a suggestion with a `check`.** `appendCase` (`src/evals.ts` ~263) copies only `name`, `input`, `expect` and `mocks`, and `folderAppendCase` writes a `CaseEdit`. So `check` never reaches the tests file. The implementer confirms this for `writeCase` in `src/folder.ts`, and strips `check` in `keepSuggestion` if it doesn't hold.
 - **Switching pages or workspaces while paused.** The dialog is global and modal, so the choice is made first.
 - **Skipping a case that also runs without the skill.** Its unstarted `without` jobs are skipped too. The baseline delta then covers only completed runs, as `passRate` already does.
 - **A skipped suggested case** keeps its partial results and its early diagnosis. Keep and Discard work as today.
@@ -234,7 +245,8 @@ Calls without `opts` behave exactly as today. Both existing tests in `tests/eval
 - `runLanes` with `opts.gate`:
   - while the gate's promise is pending, no new job starts, and jobs already running finish;
   - after it resolves, the rest run;
-  - `stop` set during the gate starts no more jobs.
+  - `stop` set during the gate starts no more jobs;
+  - a gate released with more workers waiting than jobs left (limit 4, 5 jobs, gate closed after the first 4 start): `runLanes` resolves, `work` sees exactly 5 jobs and never `undefined`.
 - The two existing `runLanes` tests pass unchanged.
 
 ### `tests/renderer.mjs`
@@ -243,6 +255,7 @@ The stub gains:
 - Holding in `runCase` from a given call on: `window.holdFrom = n` makes runCase calls numbered `n` and up await `window.hold2`.
 
 The steps:
+- **`Run all · 16 runs` (~1652).** Before releasing `window.hold`, add `await p.waitForFunction(() => window.runs.length === 8)`, as explained under Edge cases.
 - **Line ~1716** passes unchanged. The row then also shows "✓ Checked" after "Not run yet".
 - **Fix and Undo.** With `checkStub = "fix"`, a second press of **Suggest more cases** (after discarding Two invoices) shows the row with "Fixed by the check" and **Undo**. The Why tab shows the diff with `+ … rubric: Handles both invoices`. **Undo** returns the rubric to "Handles both", and the row reads "Original kept".
 - **Failed check.** With `checkStub = "fail"`, the row shows "Not checked" and **Check again**. With the stub reset, clicking it gives "✓ Checked".

@@ -12,7 +12,9 @@
    - add `skipped?: number` to `CaseResult`;
    - add `export const EARLY_FAILS = 2`.
 
-   Add the gate and skip tests to `tests/evals.test.mjs`.
+   - After the gate, take the next job with `queue.shift()`, and break if it comes back `undefined`. Await the gate only when one is passed.
+
+   Add the gate and skip tests to `tests/evals.test.mjs`, including a gate released with more waiting workers than jobs left.
    *Check:* `npm test` passes, including the two existing `runLanes` tests, unchanged.
 
 3. **Checking suggestions.** In `src/app.tsx`:
@@ -40,7 +42,7 @@
    *Check:* `npx tsc` passes.
 
 6. **After the run.** In `runTests`:
-   - a run with skipped rows is partial: no `setMetrics`, and `saveVersion` gets partial `tally`;
+   - a run that skipped any kept (`c:`) row is partial: no `setMetrics`, and `saveVersion` gets partial `tally`;
    - post-run diagnosis skips rows in `early.skipped`;
    - a rerun also clears `diagOf` for `s:` rows.
 
@@ -60,7 +62,8 @@
 8. **Renderer tests.** In `tests/renderer.mjs`:
    - add the `"You check new test cases"` stub branch with `window.checkStub`, and `window.holdFrom`/`window.hold2` to `runCase`;
    - add the steps from the spec: Checked on the existing suggestion row, Fix and Undo, failed check and Check again, and the mid-run pause with each of the three choices (ollama route, `runs: 5`, `holdFrom = 3`);
-   - check that the existing `Run all · 16 runs` steps and line ~1716 pass unchanged.
+   - in the existing `Run all · 16 runs` step, wait for `window.runs.length === 8` before releasing `window.hold`, so no case job is left unstarted when Blank fails;
+   - check that line ~1716 and the other runs (~1708, ~1725, ~2249) pass unchanged.
 
    *Check:* `npm run test:renderer` passes, then `npm run test:desktop`.
 
