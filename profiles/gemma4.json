@@ -1,0 +1,20 @@
+{
+  "id": "gemma4",
+  "name": "Gemma 4 (Ollama)",
+  "family": "Gemma",
+  "provider": "ollama",
+  "defaultEffort": null,
+  "effort": [],
+  "contextWindow": 128000,
+  "maxOutput": null,
+  "tokenizer": "Gemma",
+  "pricing": {
+    "input": 0,
+    "output": 0,
+    "verified": "2026-12-28",
+    "note": "Runs on your computer, so there's no per-token cost."
+  },
+  "thinking": "Has thinking and non-thinking modes.",
+  "source": "Ollama library page (ollama.com/library/gemma4); context is for the default E4B tag (12B, 26B and 31B tags have 256K)",
+  "updated": "2026-12-28T12:00Z"
+}

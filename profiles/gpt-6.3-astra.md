@@ -6,4 +6,4 @@
 - **Name the reader.** When the output is for other people, give the audience and purpose so internal reasoning stays out of the answer.
 - **Be specific about progress updates** in long tasks: how often and what to include.
 - **Keep prompts under 272K tokens.** Above that the long-context rate applies to the whole request.
-- **Effort runs low to max;** OpenAI doesn't state a default, so set it explicitly in your skill tests.
+- **Effort defaults to medium** and runs from low to max. Reasoning can't be turned off, so try low for simple skills.

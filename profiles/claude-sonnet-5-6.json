@@ -1,0 +1,26 @@
+{
+  "id": "claude-sonnet-5-6",
+  "name": "Claude Sonnet 5.6",
+  "family": "Sonnet",
+  "defaultEffort": "medium",
+  "pricing": {
+    "input": 2,
+    "output": 10,
+    "cacheRead": 0.1,
+    "verified": "2026-12-28"
+  },
+  "thinking": "Always on (adaptive) and can't be turned off; between_tools isn't accepted. Depth is set by effort, which defaults to medium.",
+  "provider": "anthropic",
+  "contextWindow": 1000000,
+  "maxOutput": 128000,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "tokenizer": "Claude (Opus 4.7 and later)",
+  "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
+  "updated": "2026-12-28T12:00Z"
+}

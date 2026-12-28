@@ -7,7 +7,7 @@
     "input": 8,
     "output": 40,
     "cacheRead": 0.2,
-    "verified": "2026-12-16"
+    "verified": "2026-12-28"
   },
   "thinking": "Always on (adaptive) and can't be turned off. Effort defaults to high; higher levels help unevenly.",
   "provider": "anthropic",
@@ -22,5 +22,5 @@
   ],
   "tokenizer": "Claude (Opus 4.7 and later)",
   "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
-  "updated": "2026-12-16T12:00Z"
+  "updated": "2026-12-28T12:00Z"
 }

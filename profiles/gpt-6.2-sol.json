@@ -18,10 +18,10 @@
     "input": 2,
     "output": 10,
     "cacheRead": 0.1,
-    "verified": "2026-12-16",
+    "verified": "2026-12-28",
     "note": "Short-context (up to 272K tokens) standard price. The default effort isn't stated on OpenAI's pages."
   },
-  "thinking": "Reasoning model. Default effort not stated by OpenAI.",
+  "thinking": "Reasoning model. Default effort not stated by OpenAI; none is rejected.",
   "source": "OpenAI model and pricing pages (developers.openai.com/api/docs); recommended in Codex",
-  "updated": "2026-12-16T12:00Z"
+  "updated": "2026-12-28T12:00Z"
 }

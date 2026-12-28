@@ -1,5 +1,7 @@
 # Writing for Claude Opus 5.5
 
+> **Superseded.** Claude Opus 5.6 costs the same and is Anthropic's suggested starting point. Opus 5.5 is still available, and is the alternative for organizations that can't accept Opus 5.6's 30-day data retention.
+
 - **Say what you want, not how to think.** Opus 5.5 always reasons before it answers. Step-by-step "think carefully" instructions written for older models add tokens and can make answers worse. Describe the goal, the audience and what a good answer looks like.
 - **Effort is the main dial.** The default is medium. Raise it for hard multi-step work, lower it for simple lookups. A skill that passes at low effort costs much less to run.
 - **Give the whole task up front.** It does its best work when the inputs, constraints and the shape of the output are all in the first message.

@@ -1,0 +1,20 @@
+{
+  "id": "qwen4",
+  "name": "Qwen 4 (Ollama)",
+  "family": "Qwen",
+  "provider": "ollama",
+  "defaultEffort": null,
+  "effort": [],
+  "contextWindow": 1000000,
+  "maxOutput": null,
+  "tokenizer": "Qwen",
+  "pricing": {
+    "input": 0,
+    "output": 0,
+    "verified": "2026-12-28",
+    "note": "Runs on your computer, so there's no per-token cost."
+  },
+  "thinking": "Reasoning levels off, low, high (default) and xhigh.",
+  "source": "Ollama library page (ollama.com/library/qwen4); the default tag is 35B-A3B, a 37 GB download",
+  "updated": "2026-12-28T12:00Z"
+}
