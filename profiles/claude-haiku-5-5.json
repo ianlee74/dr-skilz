@@ -7,7 +7,7 @@
     "input": 0.1,
     "output": 0.5,
     "cacheRead": 0.01,
-    "verified": "2026-12-16",
+    "verified": "2026-12-28",
     "note": "Prompts over 100K tokens cost $0.50 in, $2.50 out and $0.05 cache read per million."
   },
   "thinking": "On by default. Can be turned off at low, medium or high effort, but not at xhigh or max. Effort defaults to medium.",
@@ -23,5 +23,5 @@
   ],
   "tokenizer": "Claude (Opus 4.7 and later)",
   "source": "Anthropic models overview, pricing and per-model prompting pages (platform.claude.com/docs)",
-  "updated": "2026-12-16T12:00Z"
+  "updated": "2026-12-28T12:00Z"
 }

@@ -1,0 +1,20 @@
+{
+  "id": "qwen3.8",
+  "name": "Qwen3.8 (Ollama)",
+  "family": "Qwen",
+  "provider": "ollama",
+  "defaultEffort": null,
+  "effort": [],
+  "contextWindow": 256000,
+  "maxOutput": null,
+  "tokenizer": "Qwen",
+  "pricing": {
+    "input": 0,
+    "output": 0,
+    "verified": "2026-12-28",
+    "note": "Runs on your computer, so there's no per-token cost."
+  },
+  "thinking": "On by default; can be turned off per request.",
+  "source": "Ollama library page (ollama.com/library/qwen3.8); the default tag is 27B, an 18-19 GB download",
+  "updated": "2026-12-28T12:00Z"
+}

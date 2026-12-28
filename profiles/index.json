@@ -1,35 +1,55 @@
 [
   {
     "id": "claude-fable-5-2",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "claude-haiku-5-5",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "claude-opus-5-5",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
+  },
+  {
+    "id": "claude-opus-5-6",
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "claude-sonnet-5-5",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
+  },
+  {
+    "id": "claude-sonnet-5-6",
+    "updated": "2026-12-28T12:00Z"
+  },
+  {
+    "id": "gemma4",
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "gpt-5",
     "updated": "2026-12-16T12:00Z"
   },
   {
+    "id": "gpt-6-luna",
+    "updated": "2026-12-28T12:00Z"
+  },
+  {
     "id": "gpt-6-sol",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
+  },
+  {
+    "id": "gpt-6.1-terra",
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "gpt-6.2-sol",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "gpt-6.3-astra",
-    "updated": "2026-12-16T12:00Z"
+    "updated": "2026-12-28T12:00Z"
   },
   {
     "id": "llama3.2",
@@ -38,5 +58,13 @@
   {
     "id": "qwen3",
     "updated": "2026-12-16T12:00Z"
+  },
+  {
+    "id": "qwen3.8",
+    "updated": "2026-12-28T12:00Z"
+  },
+  {
+    "id": "qwen4",
+    "updated": "2026-12-28T12:00Z"
   }
 ]

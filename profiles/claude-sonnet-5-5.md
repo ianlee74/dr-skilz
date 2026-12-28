@@ -1,5 +1,7 @@
 # Writing for Claude Sonnet 5.5
 
+> **Superseded.** Claude Sonnet 5.6 costs the same and defaults to medium effort. Sonnet 5.5 is still available, and can still skip up-front thinking.
+
 - **Fast and capable for everyday work.** A good first choice for skills that run often.
 - **Effort defaults to high.** Try medium for multi-step tool use and low for chat-like skills; check the pass rate before you lower it.
 - **Be specific about the output.** State the format, length and what to leave out. Sonnet follows clear instructions closely.

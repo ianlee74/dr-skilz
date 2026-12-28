@@ -9,9 +9,10 @@ import { parseAnthropicPrices, ANTHROPIC_PRICES_COPY_READ } from "../desktop/pri
 import { openaiChatModels } from "../desktop/providers.ts";
 import { priceCells, priceLabel, priceSourceLabel } from "../src/profiles.ts";
 
-const { profiles } = loadProfiles(["profiles"]);
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 const TODAY = "2026-12-16";
+// Pin the Claude profiles' check date, so refreshing the shipped profiles doesn't change what these tests check.
+const profiles = loadProfiles(["profiles"]).profiles.map((p) => (p.provider === "anthropic" ? { ...p, pricing: { ...p.pricing, verified: TODAY } } : p));
 const PAGE = `# Pricing
 
 Some text.

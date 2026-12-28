@@ -19,10 +19,10 @@
     "input": 2,
     "output": 10,
     "cacheRead": 0.2,
-    "verified": "2026-12-16",
+    "verified": "2026-12-28",
     "note": "Short-context (up to 272K tokens) standard price. Longer prompts are billed at OpenAI's long-context rate. Superseded by GPT-6.1 Sol and GPT-6.2 Sol."
   },
   "thinking": "Reasoning model. Effort defaults to medium; none turns reasoning off.",
   "source": "OpenAI model and pricing pages (developers.openai.com/api/docs)",
-  "updated": "2026-12-16T12:00Z"
+  "updated": "2026-12-28T12:00Z"
 }

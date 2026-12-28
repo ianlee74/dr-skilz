@@ -6,4 +6,5 @@
 - **Turns can be long.** Hard tasks may take minutes. Set the length you want in the prompt; effort barely changes it.
 - **Ask it to finish.** At low or medium effort it can end a turn early; say that the whole task must be done.
 - **Choose absolute words carefully.** It treats "never" as a hard rule, so use it only where you mean it.
+- **Don't ask it to write out its reasoning.** That can be refused.
 - **No prefill.** Describe the format, or use structured output.

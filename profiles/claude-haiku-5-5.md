@@ -5,4 +5,5 @@
 - **Keep prompts under 100K tokens.** Longer prompts cost five times as much per token.
 - **Effort defaults to medium, and that's the right start.** At low effort, long prompts make it skip checks and stop early.
 - **Leave room for thinking.** Thinking is on by default and counts toward max output tokens.
+- **Don't ask it to write out its reasoning.** That can be refused; ask for the answer and a short justification instead.
 - **Test consistency.** Run each case several times; small models vary more between runs.
