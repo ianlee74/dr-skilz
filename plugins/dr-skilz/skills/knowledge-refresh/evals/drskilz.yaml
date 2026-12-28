@@ -1,0 +1,15 @@
+# Dr Skilz settings for these tests. The official `claude plugin eval` runner ignores this file.
+# Each case is a folder beside this file: prompt.md (the request) and graders/*.md (the checks).
+runs: 3
+configs:
+  - model: claude-haiku-5-5
+  - model: claude-sonnet-5-5
+    effort: medium
+  - model: claude-opus-5-5
+
+# baseline: false          # don't also run each case without the skill
+# files:                   # fixture files for every case: a path in the skill <- a file below evals/
+#   references/answers.md: files/sample-answers.md
+# skills:                  # other skills the skill relies on, copied into each run as skills/<name>/
+#   - ../other-skill
+# tools: and mocks: work as in the old cases.yaml (Anthropic API only).
