@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { mockFor, type DeclaredTool, type Mock, type SuiteTool } from "../src/evals.ts";
+import { stoppedError } from "../src/runlog.ts";
 
 /** One tool call in a run: what was asked, what came back, and whether a mock answered it. */
 export type ToolCall = { name: string; input: Record<string, unknown>; output: string; error?: boolean; mocked: boolean };
@@ -12,6 +13,8 @@ export type ToolCtx = {
   fetch: typeof fetch;
   /** How long `web_fetch` waits, in milliseconds (15 s unless a test shortens it). */
   timeoutMs?: number;
+  /** Stop: kills a running script and aborts a fetch. */
+  signal?: AbortSignal;
 };
 export type InputSchema = { type: "object"; properties?: Record<string, unknown>; required?: string[]; [k: string]: unknown };
 export type ToolDef = {
@@ -48,10 +51,11 @@ export function interpreter(file: string): [string, string[]] {
   if (ext === ".ps1") return [win ? "powershell" : "pwsh", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file]];
   throw Error(`Dr Skilz doesn't know how to run ${ext || "this"} files.`);
 }
-export async function runScript(dir: string, rel: string, args: string[] = [], stdin = "", timeout = 30_000): Promise<string> {
+export async function runScript(dir: string, rel: string, args: string[] = [], stdin = "", timeout = 30_000, stop?: AbortSignal): Promise<string> {
   const file = inside(dir, rel);
   if (!fs.existsSync(file)) throw Error(`${rel} doesn't exist.`);
   const [cmd, base] = interpreter(file);
+  if (stop?.aborted) return "[stopped]";
   return new Promise((resolve) => {
     const child = spawn(cmd, [...base, ...args.map(String)], { cwd: dir, env: cleanEnv(), windowsHide: true });
     let out = "",
@@ -60,23 +64,29 @@ export async function runScript(dir: string, rel: string, args: string[] = [], s
     child.stdout.on("data", (d) => (out = cap(out, d)));
     child.stderr.on("data", (d) => (err = cap(err, d)));
     const timer = setTimeout(() => child.kill(), timeout);
+    // Stop kills the script; the caller sees the signal and ends the run.
+    const onStop = () => child.kill();
+    stop?.addEventListener("abort", onStop);
     child.on("error", (e) => {
       clearTimeout(timer);
+      stop?.removeEventListener("abort", onStop);
       resolve(`Couldn't start ${cmd}: ${e.message}`);
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      const status = signal ? `stopped after ${timeout / 1000}s` : `exit code ${code}`;
+      stop?.removeEventListener("abort", onStop);
+      const status = stop?.aborted ? "stopped" : signal ? `stopped after ${timeout / 1000}s` : `exit code ${code}`;
       resolve(`[${status}]\n${out.slice(0, MAX_OUT)}${err ? "\n[stderr]\n" + err.slice(0, MAX_OUT) : ""}`);
     });
+    child.stdin.on("error", () => {});
     child.stdin.end(stdin);
   });
 }
 export function readFile(dir: string, input: Record<string, unknown>) {
   return fs.readFileSync(inside(dir, String(input.path ?? "")), "utf8").slice(0, 100_000);
 }
-export function scriptTool(dir: string, input: Record<string, unknown>) {
-  return runScript(dir, String(input.path ?? ""), Array.isArray(input.args) ? (input.args as string[]) : [], String(input.stdin ?? ""));
+export function scriptTool(dir: string, input: Record<string, unknown>, stop?: AbortSignal) {
+  return runScript(dir, String(input.path ?? ""), Array.isArray(input.args) ? (input.args as string[]) : [], String(input.stdin ?? ""), undefined, stop);
 }
 
 export const WEB_LIMITS = { redirects: 5, timeoutMs: 15_000, bytes: 1_000_000, chars: 100_000 };
@@ -107,15 +117,19 @@ async function readCapped(res: Response, max: number) {
  * no cookies or credentials, a time limit, and at most 1 MB read and 100,000 characters returned.
  * A non-2xx status is returned as text, not thrown.
  */
-export async function webFetch(raw: unknown, f: typeof fetch, timeoutMs = WEB_LIMITS.timeoutMs): Promise<string> {
+export async function webFetch(raw: unknown, f: typeof fetch, timeoutMs = WEB_LIMITS.timeoutMs, stop?: AbortSignal): Promise<string> {
   let url: URL;
   try {
     url = new URL(String(raw ?? ""));
   } catch {
     throw Error(`web_fetch needs a full http:// or https:// URL, not “${String(raw ?? "")}”.`);
   }
+  if (stop?.aborted) throw stoppedError();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  // Stop aborts the fetch too.
+  const onStop = () => ctl.abort();
+  stop?.addEventListener("abort", onStop);
   try {
     for (let hop = 0; ; hop++) {
       if (url.protocol !== "http:" && url.protocol !== "https:") throw Error(`web_fetch only fetches http:// and https:// URLs, not ${url.protocol} ones.`);
@@ -135,10 +149,12 @@ export async function webFetch(raw: unknown, f: typeof fetch, timeoutMs = WEB_LI
       return `[HTTP ${res.status}]\n${text.slice(0, WEB_LIMITS.chars)}${notes.length ? "\n" + notes.join("\n") : ""}`;
     }
   } catch (e) {
+    if (stop?.aborted) throw stoppedError();
     if (ctl.signal.aborted) throw Error(`web_fetch stopped after ${timeoutMs / 1000} s`);
     throw e;
   } finally {
     clearTimeout(timer);
+    stop?.removeEventListener("abort", onStop);
   }
 }
 
@@ -162,14 +178,14 @@ export const RUN_SCRIPT: ToolDef = {
     required: ["path"],
   },
   risky: true,
-  live: (input, ctx) => scriptTool(ctx.dir, input),
+  live: (input, ctx) => scriptTool(ctx.dir, input, ctx.signal),
 };
 export const WEB_FETCH: ToolDef = {
   name: "web_fetch",
   description: "Fetch a web page or URL with GET and get its HTTP status and text.",
   input_schema: { type: "object", properties: { url: { type: "string", description: "A full http:// or https:// URL" } }, required: ["url"] },
   risky: true,
-  live: (input, ctx) => webFetch(input.url, ctx.fetch, ctx.timeoutMs),
+  live: (input, ctx) => webFetch(input.url, ctx.fetch, ctx.timeoutMs, ctx.signal),
 };
 /** A tool the suite declares. With a script it runs that script with the input as JSON on stdin. */
 export function declaredTool(t: DeclaredTool): ToolDef {
@@ -179,7 +195,7 @@ export function declaredTool(t: DeclaredTool): ToolDef {
     description: t.description || t.name,
     input_schema: { ...t.input, type: "object" },
     risky: !!script,
-    ...(script ? { live: (input: Record<string, unknown>, ctx: ToolCtx) => runScript(ctx.dir, script, [], JSON.stringify(input)) } : {}),
+    ...(script ? { live: (input: Record<string, unknown>, ctx: ToolCtx) => runScript(ctx.dir, script, [], JSON.stringify(input), undefined, ctx.signal) } : {}),
   };
 }
 /**

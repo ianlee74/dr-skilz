@@ -68,7 +68,7 @@ export const BUILTIN_TOOLS = ["read_file", "run_script", "web_fetch"];
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 /** `na`: the case can't run on this setup (mocked tools need the Anthropic API). `without`: runs without the skill (the baseline). */
-export type CaseResult = { name: string; runs: RunResult[]; na?: boolean; without?: RunResult[] };
+export type CaseResult = { name: string; runs: RunResult[]; na?: boolean; without?: RunResult[]; skipped?: number };
 export type TriggerResult = { prompt: string; should: "use" | "skip"; picks: boolean[]; errors?: string[] };
 export type ConfigResult = { config: Config; cases: CaseResult[]; triggers: TriggerResult[] };
 export type Summary = { pass: number; runs: number; time: number; tokens: number; cost: number | null; triggerPass: number | null; errors: number };
@@ -763,7 +763,14 @@ export function parseDiagnosis(reply: string): Diagnosis {
     out.fixSkill = { after: String(j.fixSkill.after ?? ""), add: j.fixSkill.add };
   return out;
 }
-export type Suggested = Pick<Case, "name" | "input" | "expect"> & { why: string };
+/** What the check before a run found for a suggested case. In memory only. */
+export type SuggestionCheck =
+  | { state: "ok" }
+  | { state: "fixed"; problems: string[]; before?: Pick<Case, "input" | "expect"> }
+  | { state: "flagged"; problems: string[] }
+  | { state: "undone"; problems: string[] }
+  | { state: "unchecked"; error: string };
+export type Suggested = Pick<Case, "name" | "input" | "expect"> & { why: string; check?: SuggestionCheck };
 export type Retire = { kind: "case" | "trigger"; name: string; why: string };
 export type Advice = { add: Suggested[]; retire: Retire[] };
 export function advisePrompt(suite: Suite, skill: string, results: string, kind: "skill" | "prompt" | "folder" = "skill") {
@@ -802,6 +809,50 @@ export function parseAdvice(reply: string, suite: Suite): Advice {
     .filter((r: Retire) => (r.kind === "case" ? names.has(r.name) : prompts.has(r.name)));
   return { add, retire };
 }
+/** A prompt that checks new suggested cases, without running them, for checks a good answer could fail. */
+export function checkCasesPrompt(cases: Suggested[], skill: string, kind: "skill" | "prompt" | "folder" = "skill") {
+  const what = kind === "prompt" ? "prompt" : "skill";
+  const list = cases.map((c) => `${caseYaml(c)}\n# Why it was suggested: ${c.why || "(not given)"}`).join("\n\n");
+  return `You check new test cases for an AI ${what} before they run. For each case, decide whether a GOOD answer from this ${what} could fail it. That happens when:
+- an "includes" word is one a correct answer may not use (too literal);
+- an "excludes" word is one a correct answer might use;
+- "includes" and "excludes" contradict each other, or contradict the rubric;
+- the rubric asks for something the ${what} doesn't do and a user wouldn't reasonably expect;
+- the input lacks what the expected answer needs (for example, asking for an invoice's vendor with no invoice);
+- the case is impossible to judge.
+A case that tests a real rule of the ${what}, or a reasonable user expectation, is NOT a problem: those are the gaps these cases are meant to find.
+
+The ${what}:
+"""
+${skill.slice(0, 12000)}
+"""
+
+The new cases:
+${list}
+
+Reply with only JSON:
+{"cases": [{"name": the case's name exactly as given, "problems": [one plain sentence each; empty when there are none], "fixed": the whole corrected case {"name", "input", "expect": {"includes": [], "excludes": [], "rubric": ""}} when it has problems you can fix, else null}]}`;
+}
+export type CheckResult = { problems: string[]; fixed?: Pick<Case, "name" | "input" | "expect"> };
+/** Reads the check's reply, by case name. Unknown names are ignored; a case missing from the reply has no problems. */
+export function parseCheck(reply: string, cases: Pick<Case, "name" | "input" | "expect">[]): Map<string, CheckResult> {
+  const j = json(reply);
+  const out = new Map<string, CheckResult>(cases.map((c) => [c.name, { problems: [] }]));
+  const byName = new Map(cases.map((c) => [c.name, c]));
+  for (const e of Array.isArray(j?.cases) ? j.cases : []) {
+    if (!e || typeof e.name !== "string" || !byName.has(e.name)) continue;
+    const orig = byName.get(e.name)!;
+    const problems: string[] = (Array.isArray(e.problems) ? e.problems : []).map((p: unknown) => String(p ?? "").trim()).filter(Boolean);
+    const r: CheckResult = { problems };
+    if (problems.length && e.fixed && typeof e.fixed === "object") {
+      const { input, expect } = readCase(e.fixed, 0);
+      const fixed = { name: orig.name, input, expect };
+      if (input.trim() && caseYaml(fixed) !== caseYaml(orig)) r.fixed = fixed;
+    }
+    out.set(e.name, r);
+  }
+  return out;
+}
 export { stringify };
 /** The skill's average gain on one setup: pass rate with it minus without it, over cases run both ways. */
 export function meanDelta(r: ConfigResult): number | null {
@@ -822,13 +873,23 @@ export function meanDelta(r: ConfigResult): number | null {
  */
 export const LANE_LIMITS: Record<string, number> = { anthropic: 8, openai: 4, "claude-code": 4, codex: 4, ollama: 2 };
 export const DEFAULT_LANE = 3;
+/** Failed runs of a case, with the skill, after which a run checks early whether the test itself is wrong. */
+export const EARLY_FAILS = 2;
 export const laneLimit = (route: string) => LANE_LIMITS[route] ?? DEFAULT_LANE;
 
 /**
  * Runs jobs in lanes: jobs in one lane run at most `limit(lane)` at a time, in order, and lanes run side by side.
  * `stop` is checked before each job starts; jobs already started finish.
+ * `opts.gate`, when given, is awaited before each job is taken (a pause); `opts.skip` drops a job without running it.
  */
-export async function runLanes<J>(jobs: J[], laneOf: (j: J) => string, limit: (lane: string) => number, work: (j: J) => Promise<void>, stop: () => boolean = () => false) {
+export async function runLanes<J>(
+  jobs: J[],
+  laneOf: (j: J) => string,
+  limit: (lane: string) => number,
+  work: (j: J) => Promise<void>,
+  stop: () => boolean = () => false,
+  opts?: { gate?: () => Promise<void> | void; skip?: (j: J) => boolean },
+) {
   const lanes = new Map<string, J[]>();
   for (const j of jobs) {
     const k = laneOf(j);
@@ -837,7 +898,16 @@ export async function runLanes<J>(jobs: J[], laneOf: (j: J) => string, limit: (l
   await Promise.all(
     [...lanes].flatMap(([k, queue]) =>
       Array.from({ length: Math.max(1, Math.min(limit(k), queue.length)) }, async () => {
-        while (queue.length && !stop()) await work(queue.shift()!);
+        while (queue.length && !stop()) {
+          if (opts?.gate) {
+            await opts.gate();
+            if (stop()) break;
+          }
+          const j = queue.shift();
+          if (j === undefined) break; // another worker took the last job while this one waited
+          if (opts?.skip?.(j)) continue;
+          await work(j);
+        }
       }),
     ),
   );

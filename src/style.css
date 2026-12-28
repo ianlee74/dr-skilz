@@ -3604,10 +3604,12 @@ body.resizing * {
   font: 12px var(--mono, ui-monospace, monospace);
 }
 /* Run ------------------------------------------------------------------------ */
+/* Wide enough for the whole options row on one line, Mocks from included (#56). */
 .run-form {
-  max-width: 900px;
+  max-width: 1120px;
 }
-.run-form .field:first-child {
+/* Only the Input field: the Model field is the first child of .run-options and stays in line. */
+.run-form > .field:first-child {
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
@@ -3624,13 +3626,83 @@ body.resizing * {
   font-size: 13.5px;
   resize: vertical;
 }
-.run-options .field {
-  margin: 0;
+/* Attachments (#56). */
+.run-input-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.run-input-head button.attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+}
+.run-form textarea.dragging {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.attachments {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.attachments .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bar);
+  font-size: 12.5px;
+}
+.attachments .chip .size {
+  color: var(--muted);
+}
+.attachments .chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+}
+.attachments .chip button:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.run-form p.attach-warn {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+}
+/* Every control on the options row is one height and centred on one line (#56). */
+.run-options {
+  --run-control-h: 30px;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.run-options .field.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
 }
 .run-options .field > span {
   font-size: 12.5px;
   color: var(--muted);
+  line-height: var(--run-control-h);
 }
 .run select {
   background: var(--bar);
@@ -3640,6 +3712,41 @@ body.resizing * {
   padding: 5px 8px;
   font: inherit;
   font-size: 13px;
+}
+.run-options select {
+  box-sizing: border-box;
+  height: var(--run-control-h);
+  padding-top: 0;
+  padding-bottom: 0;
+  /* A long model or case name can't push the Run button onto a second line. */
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+.run-options .segmented {
+  box-sizing: border-box;
+  height: var(--run-control-h);
+}
+.run-options .segmented button {
+  height: 100%;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.run-options button.run-go {
+  box-sizing: border-box;
+  height: var(--run-control-h);
+  padding: 0 14px;
+  margin-left: auto;
+  border: 1px solid transparent;
+}
+.run-options button.run-go.danger {
+  background: none;
+  color: var(--bad);
+  border-color: var(--bad);
+  font-weight: 600;
+}
+.run-options button.run-go.danger:hover {
+  background: var(--bad);
+  color: var(--paper);
 }
 .segmented {
   display: inline-flex;
@@ -3700,6 +3807,55 @@ button.link {
 .run-result {
   max-width: 900px;
   margin-top: 18px;
+}
+/* The live run panel and its log (#56). */
+.run-panel {
+  max-width: 900px;
+  margin-top: 18px;
+}
+.run-panel .running {
+  margin-top: 0;
+}
+.run-stats {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+.run-log {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 12.5px/1.5 var(--mono, ui-monospace, monospace);
+}
+.run-ev {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.run-ev .t {
+  color: var(--muted);
+  margin-right: 6px;
+}
+.run-ev.tool-error,
+.run-ev.denied {
+  color: var(--warn);
+}
+.run-ev.note {
+  color: var(--muted);
+  font-style: italic;
+}
+.run-log-details {
+  margin-bottom: 10px;
+}
+.run-log-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 4px;
 }
 .run-meta {
   font-size: 13px;

@@ -72,6 +72,8 @@ try {
     window.drskilz = {
       mac: navigator.platform.startsWith("Mac"),
       listen: (f) => (window.command = f),
+      // #56: tests push Run page log events through window.runProgress(id, event).
+      progress: (f) => (window.runProgress = f),
       persist: (s) => {
         window.session = structuredClone(s);
         sessionStorage.session = JSON.stringify(s);
@@ -181,6 +183,24 @@ try {
           if (q.includes('{"name": a short kebab-case name'))
             return reply(JSON.stringify({ name: "Receipt Reader", files: { "SKILL.md": "---\nname: receipt-reader\ndescription: Reads receipts.\n---\n# Receipt reader\n", "evals/cases.yaml": "cases:\n  - name: one\n    input: a receipt\n    expect:\n      rubric: ok\n" } }));
           if (q.includes("You grade answers")) return reply('{"pass": true, "reason": "Valid JSON."}');
+          // #60: the check before suggestions appear. "fix" fixes Two invoices, "fail" throws; checkHold holds the reply.
+          if (q.includes("You check new test cases")) {
+            (window.chatLog ||= []).push("check");
+            if (window.checkHold) await window.checkHold;
+            if (window.checkStub === "fail") throw new Error("Check failed");
+            const names = [...q.matchAll(/^- name: (.+)$/gm)].map((m) => m[1]);
+            return reply(
+              JSON.stringify({
+                cases: names.map((name) =>
+                  window.checkStub === "fix" && name === "Two invoices"
+                    ? { name, problems: ["The rubric doesn't say what handling both means."], fixed: { name, input: "Two invoices from ACME", expect: { rubric: "Handles both invoices" } } }
+                    : { name, problems: [], fixed: null },
+                ),
+              }),
+            );
+          }
+          if (q.includes("A test case for an AI skill failed")) (window.chatLog ||= []).push("diagnose");
+          if (q.includes("You review the test suite")) (window.chatLog ||= []).push("advise");
           if (q.includes("A test case for an AI skill failed"))
             return reply(
               JSON.stringify({
@@ -262,9 +282,17 @@ try {
         if (a === "countTokens") return 321;
         if (a === "refreshProfiles") return b ? { updated: ["claude-opus-5-5"], problems: [] } : null;
         if (a === "route") return window.routeAs || "anthropic";
+        if (a === "cancelRun") {
+          (window.cancelled ||= []).push(b);
+          return null;
+        }
         if (a === "runCase") {
           (window.runs ||= []).push(b);
           if (window.hold) await window.hold;
+          // #60: hold runCase calls numbered holdFrom and up (counted in window.runs) until hold2 resolves.
+          if (window.holdFrom && window.runs.length >= window.holdFrom && window.hold2) await window.hold2;
+          // The Run page's runs report one step to the live log.
+          if (b.runId && window.runProgress) window.runProgress(b.runId, { t: 300, kind: "status", text: "Turn 1" });
           // The Run page's requests (typed there) mention the status page; tests send the cases' inputs.
           if (b.input.includes("status page")) {
             if (window.routeAs === "claude-code") return { text: "Answer from Claude Code.", model: b.model, usage: { input: 10, output: 5 }, ms: 900, stop: "end_turn" };
@@ -1641,12 +1669,15 @@ try {
     assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · \d+ of 16 runs/);
     assert.equal(await p.locator(".run-bar").count(), 0);
     await p.locator(".matrix .rate.running").first().waitFor();
+    // #60: every case run has started before any fails, so the early check has nothing to pause.
+    await p.waitForFunction(() => window.runs.length === 8);
     await p.evaluate(() => {
       window.hold = null;
       window.release();
     });
     await p.locator(".live-panel").waitFor({ state: "detached" });
     await p.locator(".run-bar").waitFor();
+    assert.equal(await p.locator("dialog.confirm[open]").count(), 0, "no early-check dialog");
     const runs = await p.evaluate(() => window.runs);
     assert.equal(runs.length, 8);
     assert.equal(runs[0].scripts, true);
@@ -1703,10 +1734,53 @@ try {
     assert.match(await matrixRow("Blank").innerText(), /rubric · 4 runs\s+100%\s+100%/);
     assert.match(await matrixRow("ACME invoice").innerText(), /100%\s+100%/);
     // The advisor suggests cases, which run only when picked and join the tests only when kept.
+    // #60: each new suggestion is checked first, and its row appears only once the check has replied.
+    await p.evaluate(() => {
+      window.chatLog = [];
+      window.checkHold = new Promise((r) => (window.releaseCheck = r));
+    });
     await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await p.getByRole("button", { name: "Checking…" }).waitFor();
+    assert.equal(await matrixRow("Two invoices").count(), 0, "no row before the check replies");
+    await p.evaluate(() => {
+      window.checkHold = null;
+      window.releaseCheck();
+    });
     await matrixRow("Two invoices").waitFor();
+    assert.deepEqual(await p.evaluate(() => window.chatLog), ["advise", "check"]);
     assert.match(await matrixRow("Two invoices").innerText(), /Suggested\s+Two invoices\s+Nothing checks more than one invoice\.[\s\S]*Not run yet/);
+    assert.match(await matrixRow("Two invoices").innerText(), /Not run yet\s+✓ Checked/);
     assert.match(await matrixRow("Trigger tests").innerText(), /Advisor: 1 to retire/);
+    await p
+      .getByText("Judging rubrics, checking suggested cases and diagnosing failures (after a run, or early when a test looks wrong) use the assistant's model; that cost isn't counted in the cost per run.")
+      .waitFor();
+    // A fix from the check is applied and shown as a diff, and Undo brings back the advisor's version.
+    await matrixRow("Two invoices").getByRole("button", { name: "Discard" }).click();
+    await matrixRow("Two invoices").waitFor({ state: "detached" });
+    await p.evaluate(() => (window.checkStub = "fix"));
+    await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await matrixRow("Two invoices").getByText("Fixed by the check").waitFor();
+    assert.match(await matrixRow("Two invoices").innerText(), /Not run yet\s+Fixed by the check\s+Undo/);
+    await matrixRow("Two invoices").locator(".case-name").click();
+    const sugInsp = p.getByRole("complementary", { name: "Suggested case Two invoices" });
+    await sugInsp.getByText("What the check found").waitFor();
+    assert.match(await sugInsp.innerText(), /The rubric doesn't say what handling both means\./);
+    assert.match(await sugInsp.locator(".diff").innerText(), /- {5}rubric: Handles both\n[\s\S]*\+ {5}rubric: Handles both invoices/);
+    await sugInsp.getByRole("button", { name: "Undo the fix" }).click();
+    await matrixRow("Two invoices").getByText("Original kept").waitFor();
+    assert.match(await sugInsp.innerText(), /You kept the advisor's original\./);
+    await sugInsp.getByRole("tab", { name: "Case" }).click();
+    assert.equal(await sugInsp.getByLabel("Judge passes it when").inputValue(), "Handles both");
+    await sugInsp.getByRole("button", { name: "Close" }).click();
+    // A failed check still shows the suggestion, as not checked, with Check again.
+    await matrixRow("Two invoices").getByRole("button", { name: "Discard" }).click();
+    await matrixRow("Two invoices").waitFor({ state: "detached" });
+    await p.evaluate(() => (window.checkStub = "fail"));
+    await p.getByRole("button", { name: "Suggest more cases" }).click();
+    await matrixRow("Two invoices").getByText("Not checked").waitFor();
+    await p.evaluate(() => (window.checkStub = undefined));
+    await matrixRow("Two invoices").getByRole("button", { name: "Check again" }).click();
+    await matrixRow("Two invoices").getByText("✓ Checked").waitFor();
     // Run all ticked every row; Clear empties the selection.
     assert.match(await p.locator(".run-bar").innerText(), /3 of 4 selected/);
     await p.locator(".run-bar").getByRole("button", { name: "Clear" }).click();
@@ -1932,12 +2006,51 @@ try {
     const run = p.locator(".view.run");
     await run.waitFor();
     assert.equal(await run.locator("h2").innerText(), "Run invoice-extractor");
-    await run.getByText("The answer and every tool call show here.").waitFor();
+    await run.getByText("The answer, a live log and every tool call show here.").waitFor();
     assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch Edit tools");
     await run.getByText("send_note has no script, so it's only offered in mocked runs.").waitFor();
     await run.getByText("A mock for send_mail is never used: no tool by that name is offered.").waitFor();
     assert.equal(await run.getByRole("button", { name: "Live" }).getAttribute("aria-pressed"), "true");
     assert.equal(await run.getByLabel("Mocks from").count(), 0, "Mocks from shows only in Mocked mode");
+    // #56: every control on the options row has the same top and height.
+    const runRowBoxes = () =>
+      p.evaluate(() =>
+        [...document.querySelectorAll(".run-options select, .run-options .segmented, .run-options button.run-go")].map((e) => {
+          const r = e.getBoundingClientRect();
+          return { what: e.getAttribute("aria-label") || e.className, top: r.top, height: r.height };
+        }),
+      );
+    const assertRunRowAligned = async (what) => {
+      // Wide enough for one line: every control shares one top and one height.
+      await p.setViewportSize({ width: 2200, height: 800 });
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      let boxes = await runRowBoxes();
+      assert.ok(boxes.length >= 3, what + ": controls found " + JSON.stringify(boxes));
+      for (const b of boxes) {
+        assert.ok(Math.abs(b.top - boxes[0].top) <= 1, `${what}: ${b.what} top ${b.top} vs ${boxes[0].top} ${JSON.stringify(boxes)}`);
+        assert.ok(Math.abs(b.height - boxes[0].height) <= 1, `${what}: ${b.what} height ${b.height} vs ${boxes[0].height}`);
+      }
+      // Narrower, the row wraps, and each wrapped line still lines up.
+      await p.setViewportSize({ width: 1280, height: 800 });
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      boxes = await runRowBoxes();
+      for (const a of boxes)
+        for (const b of boxes) {
+          assert.ok(Math.abs(a.height - b.height) <= 1, `${what} (wrapped): ${a.what} and ${b.what} heights`);
+          const d = Math.abs(a.top - b.top);
+          assert.ok(d <= 1 || d >= a.height, `${what} (wrapped): ${a.what} and ${b.what} are on one line but ${d}px apart`);
+        }
+      assert.equal(await run.getByRole("group", { name: "Tools" }).count(), 1, what + ": the Tools group keeps its name");
+    };
+    await run.getByLabel("Effort").waitFor();
+    await assertRunRowAligned("Live");
+    // A model without effort levels has no Effort control, and the row still lines up.
+    const modelBefore = await run.getByLabel("Model").inputValue();
+    await run.getByLabel("Model").selectOption("gpt-6-sol");
+    await run.getByLabel("Effort").waitFor({ state: "detached" });
+    await assertRunRowAligned("Live, no Effort");
+    await run.getByLabel("Model").selectOption(modelBefore);
+    await run.getByLabel("Effort").waitFor();
     const runCount = () => p.evaluate(() => window.runs.length);
     let ranBefore = await runCount();
     await run.getByLabel("Input").fill("Check the status page");
@@ -1970,12 +2083,72 @@ try {
     assert.deepEqual(await run.locator(".tool-calls summary").allInnerTexts(), ["read_file references/fields.md live", "web_fetch https://status.example.com live"]);
     await run.locator(".tool-calls summary").nth(1).click();
     assert.match(await run.locator(".tool-calls details").nth(1).innerText(), /Input\s*\{\s*"url": "https:\/\/status\.example\.com"\s*\}\s*Output\s*\[HTTP 200\]\nAll systems normal\./);
+    // #56: the finished run keeps its log, collapsed above the answer.
+    assert.equal(await run.locator(".run-log-details summary").innerText(), "Log (1 event)");
+    assert.equal(await run.locator(".run-log-details").getAttribute("open"), null);
+    // #56: while a run is busy, a live log and stats show, and Stop ends it at once.
+    ranBefore = await runCount();
+    // (Braces: evaluate would otherwise wait for the held promise itself.)
+    const holdRuns = () =>
+      p.evaluate(() => {
+        window.hold = new Promise((r) => (window.release = r));
+      });
+    await holdRuns();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
+    const runId = await p.evaluate(() => window.runs.at(-1).runId);
+    assert.ok(typeof runId === "string" && runId.length > 8, "each run has an id");
+    const stop = run.getByRole("button", { name: "Stop" });
+    await stop.waitFor();
+    assert.equal(await stop.getAttribute("title"), "Stop this run (Esc)");
+    assert.match(await run.locator(".run-stats").innerText(), /^Running on Claude Haiku 5\.5 · \d+\.\d s · — tokens · —$/);
+    await p.evaluate((id) => {
+      window.runProgress(id, { t: 1200, kind: "status", text: "Turn 1" });
+      window.runProgress(id, { t: 2500, kind: "usage", text: "", usage: { input: 3000, output: 200 } });
+      window.runProgress(id, { t: 3000, kind: "tool", text: "read_file SKILL.md" });
+      window.runProgress(id, { t: 3100, kind: "tool-error", text: "web_fetch https://x.test: offline" });
+      window.runProgress("someone-else", { t: 0, kind: "tool", text: "not this run" });
+    }, runId);
+    await p.waitForFunction(() => document.querySelectorAll(".run-log li").length === 3);
+    assert.deepEqual(await run.locator(".run-log li").allInnerTexts(), ["+00:01 Turn 1", "+00:03 read_file SKILL.md", "+00:03 ⚠ web_fetch https://x.test: offline"]);
+    assert.equal(await run.locator(".run-log").getAttribute("role"), "log");
+    assert.match(await run.locator(".run-stats").innerText(), /^Running on Claude Haiku 5\.5 · \d+\.\d s · 3\.2k tokens · ~\$0\.\d+$/);
+    await stop.click();
+    assert.deepEqual(await p.evaluate(() => window.cancelled), [runId]);
+    await run.getByText(/^Stopped after \d+\.\d s · 3\.2k tokens · ~\$0\.\d+$/).waitFor();
+    assert.match(await run.locator(".run-log li").last().innerText(), /^\+00:\d\d Stopped by you\.$/);
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    // The held answer and later events arrive after Stop and are dropped.
+    await p.evaluate((id) => {
+      window.hold = null;
+      window.release();
+      window.runProgress(id, { t: 9000, kind: "tool", text: "too late" });
+    }, runId);
+    await p.waitForTimeout(150);
+    await run.getByText(/^Stopped after/).waitFor();
+    assert.equal(await run.getByText("too late").count(), 0);
+    assert.equal(await run.locator("pre.answer").count(), 0, "the stopped run's late answer isn't shown");
+    // Esc with the focus on the Run page stops a busy run too.
+    await holdRuns();
+    await run.getByRole("button", { name: "Run", exact: true }).click();
+    await stop.waitFor();
+    const escId = await p.evaluate(() => window.runs.at(-1).runId);
+    assert.notEqual(escId, runId);
+    await stop.focus();
+    await p.keyboard.press("Escape");
+    await run.getByRole("button", { name: "Run", exact: true }).waitFor();
+    assert.deepEqual(await p.evaluate(() => window.cancelled), [runId, escId]);
+    await p.evaluate(() => {
+      window.hold = null;
+      window.release();
+    });
     // Mocked: the suite's mocks plus the chosen case's, never scripts or live tools, and no consent.
     ranBefore = await runCount();
     await run.getByRole("button", { name: "Mocked" }).click();
     assert.equal(await run.locator(".tools-offered").innerText(), "Tools offered: read_file, run_script, web_fetch, send_note Edit tools");
     assert.equal(await run.getByText("send_note has no script").count(), 0);
     await run.getByLabel("Mocks from").selectOption("ACME invoice");
+    await assertRunRowAligned("Mocked");
     await run.getByRole("button", { name: "Run", exact: true }).click();
     await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
     sent = await p.evaluate(() => window.runs.at(-1));
@@ -2009,7 +2182,7 @@ try {
     await p.waitForFunction((n) => window.runs.length === n + 1, ranBefore);
     sent = await p.evaluate(() => window.runs.at(-1));
     assert.deepEqual([sent.mode, "tools" in sent, "mocks" in sent, sent.scripts], ["live", false, false, true]);
-    await run.getByText("Claude Code doesn't report its tool calls.").waitFor();
+    await run.getByText("Claude Code doesn't report its tool calls in detail; see the log.").waitFor();
     assert.equal(await run.locator("pre.answer").innerText(), "Answer from Claude Code.");
     // On OpenAI or Ollama it's a plain chat: no tools, no scripts and nothing to consent to.
     await p.evaluate(() => (window.routeAs = "openai"));
@@ -2077,6 +2250,88 @@ try {
     await p.keyboard.press("Escape");
     await p.click(".notes-dialog button.primary");
     await p.waitForSelector(".notes-dialog", { state: "detached" });
+    // #60: when a case's first failures point to a bad test, the run pauses and asks: skip it, run them all, or stop.
+    await p.evaluate(() => {
+      const r = "/skills/bad-test";
+      Object.assign(window.disk, {
+        [r + "/SKILL.md"]: "# Bad test\n\nReturn the vendor of the invoice.\n",
+        [r + "/evals/cases.yaml"]: "runs: 5\nconfigs:\n  - model: claude-haiku-5-5\ncases:\n  - name: Blank\n    input: nothing here\n    expect:\n      includes: [vendor]\n",
+      });
+      window.pickResult = { root: r, kind: "skill" };
+      // Ollama's lane runs 2 at a time, so the case's later runs are still waiting when the first two fail.
+      window.routeAs = "ollama";
+    });
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    await p.locator(".switcher button", { hasText: "Open skill folder" }).click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("bad-test"));
+    await p.locator(".skill-side nav button", { hasText: "Tests" }).click();
+    const badRow = p.locator(".matrix tbody tr", { hasText: "Blank" });
+    await badRow.waitFor();
+    const testVersions = () =>
+      p.evaluate(() => (JSON.parse(sessionStorage.histories || "{}")["/skills/bad-test"]?.versions ?? []).filter((v) => v.kind === "tests").length);
+    const pausedRun = async () => {
+      await p.evaluate(() => {
+        window.runs = [];
+        window.chatLog = [];
+        window.holdFrom = 3;
+        window.hold2 = new Promise((r) => (window.release2 = r));
+      });
+      // Run all ticks the row, so later runs read "Run selected".
+      await p.getByRole("button", { name: /^(Run all|Run selected) · 5 runs$/ }).click();
+      await p.waitForSelector("dialog.confirm[open]");
+      assert.equal(await p.locator("#confirm-title").innerText(), "“Blank” looks like a bad test");
+      assert.match(await p.locator("#confirm-detail").innerText(), /can't name a vendor[\s\S]* 1 of its runs haven't started yet\.$/);
+      assert.deepEqual(await p.locator("dialog.confirm .actions button").allInnerTexts(), ["Stop the run", "Run them all", "Skip this case"]);
+      assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · Paused for your choice/);
+    };
+    const releaseHeld = async () => {
+      await p.evaluate(() => {
+        window.hold2 = null;
+        window.release2();
+      });
+      await p.locator(".run-bar").waitFor();
+    };
+    // Skip this case: its unstarted run is dropped, the cell says so, and the early diagnosis isn't paid for twice.
+    await pausedRun();
+    await p.locator("dialog.confirm").getByRole("button", { name: "Skip this case" }).click();
+    await p.waitForFunction(() => /· 1 skipped/.test(document.querySelector(".live-panel")?.textContent ?? ""));
+    assert.match(await p.locator(".live-panel").innerText(), /Live · All cases · 2 of 4 runs · 1 skipped/);
+    await releaseHeld();
+    assert.equal(await p.evaluate(() => window.runs.length), 4);
+    assert.equal(await badRow.locator(".rate").getAttribute("title"), "1 runs skipped: the test looked wrong");
+    await badRow.getByText("TEST").waitFor();
+    await p.waitForTimeout(200);
+    assert.deepEqual(await p.evaluate(() => window.chatLog), ["diagnose"]);
+    await badRow.locator(".case-name").click();
+    const badInsp = p.getByRole("complementary", { name: "Case Blank" });
+    await badInsp.getByRole("tab", { name: "Runs" }).click();
+    await badInsp.getByText("1 runs were skipped because the test looked wrong.").waitFor();
+    await badInsp.getByRole("button", { name: "Close" }).click();
+    // Run them all: every run happens, nothing more is asked, and the case is diagnosed again after the run.
+    const versionsBefore = await testVersions();
+    await pausedRun();
+    await p.locator("dialog.confirm").getByRole("button", { name: "Run them all" }).click();
+    await releaseHeld();
+    assert.equal(await p.evaluate(() => window.runs.length), 5);
+    await p.waitForFunction(() => window.chatLog.length === 2);
+    assert.equal(await p.locator("dialog.confirm[open]").count(), 0);
+    assert.equal(await badRow.locator(".rate").getAttribute("title"), null);
+    await p.waitForFunction((n) => (JSON.parse(sessionStorage.histories || "{}")["/skills/bad-test"]?.versions ?? []).filter((v) => v.kind === "tests").length > n, versionsBefore);
+    // Esc means Stop the run: nothing more starts, and no version is saved.
+    const versionsStop = await testVersions();
+    await pausedRun();
+    await p.keyboard.press("Escape");
+    await releaseHeld();
+    assert.equal(await p.evaluate(() => window.runs.length), 4);
+    await p.waitForTimeout(300);
+    assert.equal(await testVersions(), versionsStop);
+    await p.evaluate(() => {
+      window.routeAs = undefined;
+      window.holdFrom = undefined;
+    });
+    await p.locator(".skill-side nav button", { hasText: "Edit" }).click();
+    await p.waitForSelector(".ProseMirror");
     // A model without a profile runs the assistant; its cost shows as unknown.
     await p.keyboard.press("ControlOrMeta+,");
     await p.getByRole("tab", { name: "AI providers", exact: true }).click();
@@ -2342,6 +2597,62 @@ try {
     await p.waitForSelector(".ProseMirror");
     await p.keyboard.press("ControlOrMeta+/");
     await p.waitForSelector("#source .cm-content");
+    // #56: a skill with no scripts/ on Claude Code still asks before live tools, and runs with its unsaved edits.
+    await p.evaluate(() => {
+      window.pickResult = { root: "/skills/code-review", kind: "skill" };
+      window.routeAs = "claude-code";
+    });
+    await p.keyboard.press("ControlOrMeta+p");
+    await p.waitForSelector(".switcher");
+    await p.locator(".switcher button", { hasText: "Open skill folder" }).click();
+    await p.waitForFunction(() => document.querySelector(".skill-switch")?.textContent.includes("code-review"));
+    await p.waitForSelector(".ProseMirror");
+    await p.click(".ProseMirror");
+    await p.keyboard.press("ControlOrMeta+End");
+    await p.keyboard.type(" Check tests first.");
+    await p.locator("header .crumb b").waitFor();
+    await p.locator(".skill-side nav button", { hasText: "Run" }).click();
+    const cr = p.locator(".view.run");
+    await cr.getByText("Claude Code runs with its own tools", { exact: false }).waitFor();
+    await cr.getByLabel("Input").fill("Review this change");
+    let crBefore = await p.evaluate(() => window.runs.length);
+    await cr.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForSelector("dialog.confirm[open]");
+    assert.equal(await p.locator("#confirm-title").innerText(), "Let this run use live tools?");
+    assert.match(
+      await p.locator("dialog.confirm").innerText(),
+      /Claude Code can edit files and run commands on this computer\. It starts in a temporary copy of the skill folder and its file changes there are thrown away, but commands aren't confined to that folder\. This isn't a security sandbox: only allow skills you trust\./,
+    );
+    await p.getByRole("button", { name: "Allow live tools" }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, crBefore);
+    const crSent = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual([crSent.root, crSent.live, crSent.scripts, crSent.mode], ["/skills/code-review", true, true, "live"]);
+    assert.match(crSent.files["SKILL.md"], /Check tests first\./, "the unsaved edit is sent");
+    assert.doesNotMatch(await p.evaluate(() => window.disk["/skills/code-review/SKILL.md"]), /Check tests first/, "and not saved");
+    await cr.getByText("Claude Code doesn't report its tool calls in detail; see the log.").waitFor();
+    // #56: attach files through the picker; oversized and binary files are refused with a reason.
+    await cr.locator("#run-attach").setInputFiles([
+      { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Release notes\n") },
+      { name: "diagram.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]) },
+      { name: "big.txt", mimeType: "text/plain", buffer: Buffer.alloc(1024 * 1024 + 1, 97) },
+      { name: "report.pdf", mimeType: "application/pdf", buffer: Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 0xff]) },
+    ]);
+    await cr.locator(".attachments .chip").nth(1).waitFor();
+    assert.deepEqual(await cr.locator(".attachments .chip .name").allInnerTexts(), ["notes.txt", "diagram.png"]);
+    assert.deepEqual(await cr.locator(".attachments .chip .size").allInnerTexts(), ["14 B", "7 B"]);
+    assert.deepEqual(await cr.locator(".attach-warn").allInnerTexts(), ["⚠ big.txt is larger than 1 MB.", "⚠ report.pdf isn't a text file or a PNG, JPEG, GIF or WebP image."]);
+    await cr.getByRole("button", { name: "Remove notes.txt" }).click();
+    assert.deepEqual(await cr.locator(".attachments .chip .name").allInnerTexts(), ["diagram.png"]);
+    assert.equal(await cr.locator(".attach-warn").count(), 0);
+    crBefore = await p.evaluate(() => window.runs.length);
+    await cr.getByRole("button", { name: "Run", exact: true }).click();
+    await p.waitForFunction((n) => window.runs.length === n + 1, crBefore);
+    const withFiles = await p.evaluate(() => window.runs.at(-1));
+    assert.deepEqual(withFiles.attachments, [{ name: "diagram.png", mime: "image/png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]).toString("base64") }]);
+    // Attachments stay for the next run until removed.
+    await cr.getByRole("button", { name: "Run", exact: true }).waitFor();
+    assert.equal(await cr.locator(".attachments .chip").count(), 1);
+    await p.evaluate(() => (window.routeAs = undefined));
     console.log("Renderer passed");
   } catch (e) {
     console.log("FAIL:", e.stack?.slice(0, 1500));
