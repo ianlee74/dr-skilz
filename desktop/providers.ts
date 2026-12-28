@@ -70,17 +70,17 @@ const PROVIDER_NAMES: Record<ProviderId, string> = {
 export type CliTools = { find: (name: Cli) => string | null; spawn: Spawner };
 export const DEFAULT_OLLAMA = "http://localhost:11434";
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
-  anthropic: "claude-opus-5-5",
+  anthropic: "claude-opus-5-6",
   openai: "gpt-6.2-sol",
   ollama: "llama3.2",
 };
 /** A model a provider lists: its id and, when the provider gives one, its name. */
 export type ListedModel = { id: string; name?: string };
 /** The models Claude Code runs (it has no list to read). */
-export const CLAUDE_CODE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+export const CLAUDE_CODE_MODELS = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"];
 const SUBSCRIPTION = { anthropic: "claude-code", openai: "codex" } as const;
 // Models that accept server-side refusal fallbacks.
-const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"]);
+const FALLBACK_MODELS = new Set(["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"]);
 
 export class Providers {
   private file: string;

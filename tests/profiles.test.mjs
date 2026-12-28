@@ -5,6 +5,8 @@ import path from "node:path";
 import os from "node:os";
 import { loadProfiles } from "../desktop/profiles.ts";
 import { cost, money, validProfile } from "../src/profiles.ts";
+import { CLAUDE_CODE_MODELS, DEFAULT_MODELS } from "../desktop/providers.ts";
+import { empty } from "../src/model.ts";
 test("shipped profiles load with guidance and no problems", () => {
   const { profiles, problems } = loadProfiles(["profiles"]);
   assert.deepEqual(problems, []);
@@ -65,4 +67,9 @@ test("newer profiles are downloaded into app data and bad ones are skipped", asy
   assert.equal(r.problems.length, 1);
   const merged = loadProfiles(["profiles", out]).profiles.find((p) => p.id === "claude-opus-5-5");
   assert.equal(merged.guide, "# New guidance");
+});
+test("every default and Claude Code model has a shipped profile", () => {
+  const ids = new Set(loadProfiles(["profiles"]).profiles.map((p) => p.id));
+  for (const id of [empty.assistantModel, ...Object.values(DEFAULT_MODELS), ...CLAUDE_CODE_MODELS]) assert.ok(ids.has(id), id + " has a profile");
+  assert.ok(CLAUDE_CODE_MODELS.includes(empty.assistantModel), "a Claude subscription can run the default model");
 });

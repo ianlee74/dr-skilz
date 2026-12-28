@@ -4194,7 +4194,7 @@ function ReviewView({ w }: { w: Workspace }) {
 // Tokens & cost ------------------------------------------------------------
 async function countExact(w: Workspace, rel: string, text: string) {
   const target = profileOf(w.target);
-  const model = target?.provider === "anthropic" ? target.id : "claude-opus-5-5";
+  const model = target?.provider === "anthropic" ? target.id : "claude-opus-5-6";
   counting = true;
   draw();
   try {
