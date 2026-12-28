@@ -64,7 +64,7 @@ export const empty: Session = {
   custom: "",
   hidden: false,
   assistant: true,
-  assistantModel: "claude-opus-5-5",
+  assistantModel: "claude-opus-5-6",
   assistantWidth: 360,
   full: false,
   spell: true,
